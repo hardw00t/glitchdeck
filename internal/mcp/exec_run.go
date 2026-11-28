@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +31,9 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		Command          []string `json:"command"`
 		TapePath         *string  `json:"tape_path"`
 		TapeYAML         *string  `json:"tape_yaml"`
+		Mode             string   `json:"mode"`
+		TapeOut          string   `json:"tape_out"`
+		RedactSecrets    bool     `json:"redact_secrets"`
 		Cwd              string   `json:"cwd"`
 		Target           string   `json:"target"`
 		TLS              bool     `json:"tls"`
@@ -42,6 +47,31 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	}
 	if (a.TapePath == nil) == (a.TapeYAML == nil) {
 		return nil, nil, tapeChoiceError()
+	}
+	if a.Mode == "record" && a.TapeOut == "" {
+		return nil, nil, &paramError{Field: "arguments.tape_out", Reason: "required"}
+	}
+	if a.Mode != "record" && (a.TapeOut != "" || a.RedactSecrets) {
+		field := "arguments.tape_out"
+		if a.TapeOut == "" {
+			field = "arguments.redact_secrets"
+		}
+		return nil, nil, &paramError{Field: field, Reason: "invalid_value"}
+	}
+	if a.TapeOut != "" {
+		if filepath.IsAbs(a.TapeOut) {
+			base, err := filepath.Abs(s.opts.Workdir)
+			if err != nil {
+				return nil, fail("INVALID_PATH", "could not resolve workdir"), nil
+			}
+			a.TapeOut, err = filepath.Rel(base, a.TapeOut)
+			if err != nil {
+				return nil, fail("INVALID_PATH", "tape_out escapes workdir"), nil
+			}
+		}
+		if !filepath.IsLocal(a.TapeOut) || strings.ContainsRune(a.TapeOut, 0) {
+			return nil, fail("INVALID_PATH", "tape_out escapes workdir"), nil
+		}
 	}
 	for i, arg := range a.Command {
 		if strings.ContainsRune(arg, 0) {
@@ -66,24 +96,35 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		if !filepath.IsLocal(name) || strings.ContainsRune(name, 0) {
 			return nil, fail("INVALID_PATH", "tape_path escapes workdir"), nil
 		}
-		data, readErr := s.readTapeBytes(name)
-		if readErr != nil {
-			return nil, fail("INVALID_PATH", "tape_path must name a readable regular file of at most 1 MiB within workdir"), nil
+		if a.Mode == "" {
+			data, readErr := s.readTapeBytes(name)
+			if readErr != nil {
+				return nil, fail("INVALID_PATH", "tape_path must name a readable regular file of at most 1 MiB within workdir"), nil
+			}
+			t, err = tape.Decode(bytes.NewReader(data))
+		} else {
+			f, openErr := s.openTapeFile(name, 0)
+			if openErr != nil {
+				return nil, fail("INVALID_PATH", "tape_path must name a readable regular file within workdir"), nil
+			}
+			t, err = tape.Decode(f)
+			f.Close()
 		}
-		t, err = tape.Decode(bytes.NewReader(data))
 	}
 	if err != nil {
 		return nil, fail("TAPE_INVALID", "tape failed validation; use tape_validate for details"), nil
 	}
-	serverAllow := make(map[string]struct{})
-	for _, entries := range s.opts.UpstreamAllow {
-		for item := range strings.SplitSeq(entries, ",") {
-			serverAllow[strings.ToLower(strings.TrimSpace(item))] = struct{}{}
+	if a.Mode != "replay" {
+		serverAllow := make(map[string]struct{})
+		for _, entries := range s.opts.UpstreamAllow {
+			for item := range strings.SplitSeq(entries, ",") {
+				serverAllow[strings.ToLower(strings.TrimSpace(item))] = struct{}{}
+			}
 		}
-	}
-	for i, entry := range t.UpstreamAllow {
-		if _, ok := serverAllow[strings.ToLower(strings.TrimSpace(entry))]; !ok {
-			return nil, fail("EGRESS_POLICY", fmt.Sprintf("tape upstream_allow entry %d is not permitted by the server --upstream-allow policy", i+1)), nil
+		for i, entry := range t.UpstreamAllow {
+			if _, ok := serverAllow[strings.ToLower(strings.TrimSpace(entry))]; !ok {
+				return nil, fail("EGRESS_POLICY", fmt.Sprintf("tape upstream_allow entry %d is not permitted by the server --upstream-allow policy", i+1)), nil
+			}
 		}
 	}
 	t.UpstreamAllow = nil
@@ -91,7 +132,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		a.Target = t.Target
 	}
 	requireAllow := false
-	if a.Target != "" && a.Target != "demo" {
+	if a.Mode != "replay" && a.Target != "" && a.Target != "demo" {
 		target, err := proxy.ParseExplicitTarget(a.Target)
 		if err != nil {
 			return nil, fail("TARGET_INVALID", err.Error()), nil
@@ -106,11 +147,32 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	}
 	o := execrun.Options{
 		Command: a.Command, TapePath: name, Dir: dir, Target: a.Target, Listen: "127.0.0.1:0",
+		Mode: a.Mode, TapeOut: a.TapeOut, RedactSecrets: a.RedactSecrets,
 		Timeout: time.Duration(a.TimeoutSec) * time.Second, Grace: execGrace, JSON: true, DetachStdio: true, TailBytes: 64 << 10,
 		UpstreamAllow: s.opts.UpstreamAllow, RequireUpstreamAllow: requireAllow, TLS: a.TLS,
 		TLSPassthrough: a.TLSPassthrough, AllowZeroTraffic: a.AllowZeroTraffic, Seed: a.Seed,
 	}
-	return func(ctx context.Context) map[string]any { return execResult(execrun.Run(ctx, t, o)) }, nil, nil
+	return func(ctx context.Context) map[string]any {
+		if o.Mode == "record" {
+			root, err := os.OpenRoot(filepath.Clean(s.opts.Workdir))
+			if err != nil {
+				return fail("INVALID_PATH", "could not open workdir")
+			}
+			defer root.Close()
+			destination, err := execrun.OpenDestinationIn(root, o.TapeOut)
+			if err != nil {
+				return fail("INVALID_PATH", "tape_out must name a file in an existing directory within workdir")
+			}
+			defer destination.Close()
+			o.TapeDestination = destination
+			// The standard HTTP transport can log raw unsolicited response bytes.
+			logger := log.Default()
+			previous := logger.Writer()
+			logger.SetOutput(io.Discard)
+			defer logger.SetOutput(previous)
+		}
+		return execResult(execrun.Run(ctx, t, o))
+	}, nil, nil
 }
 
 func execResult(e execrun.Envelope) map[string]any {
@@ -124,15 +186,20 @@ func execResult(e execrun.Envelope) map[string]any {
 			message = "command exceeded its timeout"
 		case "LEAKED_PIDS":
 			message = "child processes remain"
+		case "EXPORT_BLOCKED", "egress_denied_only":
+			message = problem["message"]
 		}
 		e.Error = map[string]string{"code": problem["code"], "message": message}
 	}
 	x := e.Exec
+	if x == nil {
+		x = &execrun.Exec{}
+	}
 	result := map[string]any{
 		"schema_version": e.SchemaVersion, "command": e.Command, "ok": e.OK, "exit_code": e.ExitCode,
 		"tape": e.Tape, "duration_ms": e.DurationMS, "summary": e.Summary,
 		"faults_triggered": e.FaultsTriggered, "assertions": e.Assertions, "diff": e.Diff, "error": e.Error,
-		"exec": x, "child_exit": x.ExitCode, "timed_out": x.TimedOut, "traffic": x.Traffic,
+		"exec": e.Exec, "child_exit": x.ExitCode, "timed_out": x.TimedOut, "traffic": x.Traffic,
 		"stdout": x.StdoutTail, "stdout_bytes": x.StdoutBytes, "stdout_truncated": x.StdoutTruncated,
 		"stderr": x.StderrTail, "stderr_bytes": x.StderrBytes, "stderr_truncated": x.StderrTruncated,
 		"leaked_pids": append([]int{}, x.LeakedPIDs...), "warnings": append([]string{}, x.Warnings...),

@@ -1106,6 +1106,22 @@ func (s *Server) readTape(path string) (tape.Tape, error) {
 }
 
 func (s *Server) readTapeBytes(path string) ([]byte, error) {
+	f, err := s.openTapeFile(path, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, errors.New("tape exceeds 1 MiB")
+	}
+	return data, nil
+}
+
+func (s *Server) openTapeFile(path string, maxSize int64) (*os.File, error) {
 	base := s.opts.Workdir
 	if base == "" {
 		base = "."
@@ -1132,22 +1148,16 @@ func (s *Server) readTapeBytes(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("tape must be a regular file")
 	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+	if maxSize > 0 && info.Size() > maxSize {
+		f.Close()
 		return nil, errors.New("tape must be a regular file of at most 1 MiB")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > 1<<20 {
-		return nil, errors.New("tape exceeds 1 MiB")
-	}
-	return data, nil
+	return f, nil
 }
 
 func (s *Server) writeTape(path string, data []byte) error {

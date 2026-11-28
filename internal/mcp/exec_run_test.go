@@ -3,9 +3,16 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -54,6 +61,7 @@ func TestExecDisabledDoesNotRun(t *testing.T) {
 	marker := filepath.Join(dir, "created")
 	for _, args := range []map[string]any{
 		{"command": []string{"sh", "-c", "touch created"}, "tape_yaml": execTape},
+		{"command": []string{"sh", "-c", "touch created"}, "tape_yaml": execTape, "mode": "record", "tape_out": "record.yaml"},
 		{"command": []string{"sh", "-c", "touch created"}, "tape_path": "missing.yaml"},
 	} {
 		r := execSingle(t, Options{Workdir: dir}, args)
@@ -63,6 +71,102 @@ func TestExecDisabledDoesNotRun(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("command created marker or stat failed: %v", err)
+	}
+}
+
+func TestExecRecordReplayExportGate(t *testing.T) {
+	if os.Getenv("GD_MCP_CASSETTE_CHILD") == "1" {
+		proxyURL, err := url.Parse(os.Getenv("GLITCHDECK_PROXY_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		resp, err := client.Get(os.Getenv("GLITCHDECK_TARGET") + "/payment")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("status %d: %v", resp.StatusCode, err)
+		}
+		fmt.Print(string(body))
+		return
+	}
+	t.Setenv("GD_MCP_CASSETTE_CHILD", "1")
+	var accepts atomic.Int32
+	mock := func(body string) *httptest.Server {
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, body)
+		}))
+		s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				accepts.Add(1)
+			}
+		}
+		s.Start()
+		t.Cleanup(s.Close)
+		return s
+	}
+	dir := t.TempDir()
+	opts := Options{Workdir: dir, AllowExec: true}
+	command := []string{os.Args[0], "-test.run=^TestExecRecordReplayExportGate$"}
+	record := func(target, output string, redact bool) execReply {
+		return execSingle(t, opts, map[string]any{
+			"command": command, "mode": "record", "tape_out": output, "redact_secrets": redact,
+			"tape_yaml": "version: 2\ntarget: " + target + "\n",
+		})
+	}
+	up := mock("recorded response")
+	if r := record(up.URL, "recorded.yaml", false); r.Result.Content["ok"] != true || accepts.Load() != 1 {
+		t.Fatalf("record: %+v, accepts: %d", r, accepts.Load())
+	}
+	up.Close()
+	accepts.Store(0)
+	r := execSingle(t, opts, map[string]any{"command": command, "mode": "replay", "tape_path": "recorded.yaml"})
+	if r.Result.Content["ok"] != true || !strings.Contains(fmt.Sprint(r.Result.Content["stdout"]), "recorded response") || accepts.Load() != 0 {
+		t.Fatalf("replay: %+v, accepts: %d", r, accepts.Load())
+	}
+
+	secret := "sk-" + "ant-" + strings.Repeat("z", 24)
+	up = mock(secret)
+	r = record(up.URL, "blocked.yaml", false)
+	b, _ := json.Marshal(r)
+	if !r.Result.IsError || execErrorCode(r) != "EXPORT_BLOCKED" || strings.Contains(string(b), secret) {
+		t.Fatalf("expected blocked export without a credential: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "blocked.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("blocked output was written: %v", err)
+	}
+	if r = record(up.URL, filepath.Join(dir, "redacted.yaml"), true); r.Result.Content["ok"] != true {
+		t.Fatalf("redacted export: %+v", r)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "redacted.yaml"))
+	if err != nil || strings.Contains(string(b), secret) || !strings.Contains(string(b), "REDACTED") {
+		t.Fatalf("output not redacted: %v", err)
+	}
+}
+
+func TestExecRecordPathConfinement(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "escape")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	opts := Options{Workdir: dir, AllowExec: true}
+	for _, output := range []string{"../outside.yaml", filepath.Join(outside, "outside.yaml"), "escape/outside.yaml"} {
+		r := execSingle(t, opts, map[string]any{"command": []string{"unused"}, "mode": "record", "tape_yaml": execTape, "tape_out": output})
+		if !r.Result.IsError || execErrorCode(r) != "INVALID_PATH" {
+			t.Fatalf("path %q accepted: %+v", output, r)
+		}
+	}
+}
+
+func TestExecRecordRequiresOutput(t *testing.T) {
+	r := execSingle(t, Options{Workdir: t.TempDir(), AllowExec: true}, map[string]any{
+		"command": []string{"unused"}, "tape_yaml": execTape, "mode": "record",
+	})
+	if r.Error == nil || r.Error.Code != -32602 || r.Error.Data["field"] != "arguments.tape_out" {
+		t.Fatalf("response: %+v", r)
 	}
 }
 

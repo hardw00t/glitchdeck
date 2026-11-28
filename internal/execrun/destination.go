@@ -19,6 +19,18 @@ type Destination struct {
 }
 
 func OpenDestination(path string) (*Destination, error) {
+	return openDestination(path, os.OpenRoot)
+}
+
+// OpenDestinationIn pins an output parent resolved within root.
+func OpenDestinationIn(root *os.Root, path string) (*Destination, error) {
+	if !filepath.IsLocal(path) {
+		return nil, fs.ErrInvalid
+	}
+	return openDestination(path, root.OpenRoot)
+}
+
+func openDestination(path string, openRoot func(string) (*os.Root, error)) (*Destination, error) {
 	parent, name := filepath.Split(path)
 	if parent == "" {
 		parent = "."
@@ -26,7 +38,7 @@ func OpenDestination(path string) (*Destination, error) {
 	if name == "" || name == "." || name == ".." || !filepath.IsLocal(name) {
 		return nil, fs.ErrInvalid
 	}
-	root, err := os.OpenRoot(parent)
+	root, err := openRoot(parent)
 	if err != nil {
 		return nil, err
 	}

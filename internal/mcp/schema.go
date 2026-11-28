@@ -44,7 +44,13 @@ func tools() []map[string]any {
 		{"tape_validate", "Validate a tape without running it; supply exactly one of tape_path or tape_yaml", object(schema{"tape_path": str, "tape_yaml": schema{"type": "string", "maxLength": 1048576}})},
 		{"tape_export", "Export recorded traffic", object(schema{"name": schema{"type": "string", "minLength": 1}, "out_path": str, "format": choice("v3", "v2", "v1"), "redact_secrets": boolean}, "name")},
 		{"demo_trigger", "Drive the demo", object(schema{"action": choice("checkout", "webhook", "ticker", "state", "reset"), "order_id": str, "amount_cents": uint, "frames": bounded("integer", 1, 50)}, "action")},
-		{"exec_run", "Run a test command through a fault tape (requires --allow-exec); check ok. Maximum wall time is under 320 seconds. This grants arbitrary command execution, not a sandbox.", object(schema{"command": schema{"type": "array", "minItems": 1, "maxItems": 256, "items": schema{"type": "string", "minLength": 1, "maxLength": 4096}}, "tape_path": str, "tape_yaml": schema{"type": "string", "maxLength": 1048576}, "cwd": str, "target": str, "tls": boolean, "tls_passthrough": schema{"type": "array", "items": str, "maxItems": 32}, "allow_zero_traffic": boolean, "seed": uint, "timeout_sec": bounded("integer", 1, 300)}, "command")},
+		{"exec_run", "Run a test command through a fault tape (requires --allow-exec); check ok. Record requires tape_out within the workdir; replay uses local cassettes. Maximum wall time is under 320 seconds. This grants arbitrary command execution, not a sandbox.", object(schema{
+			"command":   schema{"type": "array", "minItems": 1, "maxItems": 256, "items": schema{"type": "string", "minLength": 1, "maxLength": 4096}},
+			"tape_path": str, "tape_yaml": schema{"type": "string", "maxLength": 1048576},
+			"mode": choice("record", "replay"), "tape_out": schema{"type": "string", "minLength": 1}, "redact_secrets": boolean,
+			"cwd": str, "target": str, "tls": boolean, "tls_passthrough": schema{"type": "array", "items": str, "maxItems": 32},
+			"allow_zero_traffic": boolean, "seed": uint, "timeout_sec": bounded("integer", 1, 300),
+		}, "command")},
 	}
 	out := make([]map[string]any, 0, len(specs))
 	for _, v := range specs {
