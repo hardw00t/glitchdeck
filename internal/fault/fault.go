@@ -132,6 +132,10 @@ func Validate(c Config) error {
 			schema = limitParams
 			switch String(r.Fault.Params, "provider", "none") {
 			case "none", "openai", "anthropic", "gemini":
+			case "stripe":
+				if Int(r.Fault.Params, "status", 429) != 429 {
+					return invalidRule(r.ID, "status", `param "status": stripe requires 429`)
+				}
 			default:
 				return invalidParam(r.ID, r.Fault.Type, "provider", "")
 			}

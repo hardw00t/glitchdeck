@@ -15,9 +15,11 @@ func rateLimitResponse(h http.Header, params map[string]any, status int, seq uin
 		seconds = max(1, (ms+999)/1000)
 	}
 	h.Set("Retry-After", strconv.Itoa(fault.Int(params, "retry_after_sec", seconds)))
-	h.Set("X-Glitchdeck-Fault", "rate-limit")
 	provider := fault.String(params, "provider", "none")
-	if _, ok := params["retry_after_ms"]; ok && provider != "gemini" {
+	if provider != "stripe" {
+		h.Set("X-Glitchdeck-Fault", "rate-limit")
+	}
+	if _, ok := params["retry_after_ms"]; ok && provider != "gemini" && provider != "stripe" {
 		// Retry-After-Ms is not yet verified against the live Anthropic API.
 		h.Set("Retry-After-Ms", strconv.Itoa(ms))
 	}
@@ -39,6 +41,9 @@ func rateLimitResponse(h http.Header, params map[string]any, status int, seq uin
 			h.Set("Anthropic-Ratelimit-Requests-Reset", now.UTC().Add(time.Duration(reset)*time.Second).Format(time.RFC3339))
 		}
 		h.Set("Request-Id", "req_glitchdeck_"+strconv.FormatUint(seq, 10))
+	case "stripe":
+		// https://docs.stripe.com/api/errors, https://docs.stripe.com/error-codes, https://docs.stripe.com/rate-limits
+		h.Set("Stripe-Rate-Limited-Reason", "global-rate")
 	}
 	if body != "" {
 		return body
@@ -58,6 +63,8 @@ func rateLimitResponse(h http.Header, params map[string]any, status int, seq uin
 			code = "UNAVAILABLE"
 		}
 		body = `{"error":{"code":` + strconv.Itoa(status) + `,"message":"Resource has been exhausted (e.g. check quota).","status":"` + code + `"}}`
+	case "stripe":
+		body = `{"error":{"code":"rate_limit","doc_url":"https://docs.stripe.com/error-codes/rate-limit","message":"Too many requests hit the API too quickly. We recommend an exponential backoff of your requests.","type":"invalid_request_error"}}`
 	default:
 		return body
 	}

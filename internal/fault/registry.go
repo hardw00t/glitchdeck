@@ -131,7 +131,7 @@ func init() {
 		}
 		if name == "rate-limit" {
 			provider := p["provider"]
-			provider.Enum = []string{"none", "openai", "anthropic", "gemini"}
+			provider.Enum = []string{"none", "openai", "anthropic", "gemini", "stripe"}
 			p["provider"] = provider
 		}
 		Registry[name] = spec

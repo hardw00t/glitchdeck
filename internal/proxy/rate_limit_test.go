@@ -24,11 +24,13 @@ func TestRateLimitProviderWire(t *testing.T) {
 		headers        string
 	}{
 		{"legacy", "", 429, "legacy", "legacy", ""},
+		{"none", "none", 429, "", "", ""},
 		{"openai", "openai", 429, "", `{"error":{"message":"Rate limit reached (glitchdeck)","type":"requests","param":null,"code":"rate_limit_exceeded"}}`, "X-Ratelimit-Limit-Requests: 2\nX-Ratelimit-Remaining-Requests: 0\nX-Ratelimit-Reset-Requests: 20s\nX-Ratelimit-Reset-Tokens: 20s\nX-Request-Id: req_glitchdeck_1\n"},
 		{"anthropic 429", "anthropic", 429, "", `{"type":"error","error":{"type":"rate_limit_error","message":"Rate limit reached (glitchdeck)"}}`, "Anthropic-Ratelimit-Requests-Remaining: 0\nRequest-Id: req_glitchdeck_1\n"},
 		{"anthropic 529", "anthropic", 529, "", `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, "Anthropic-Ratelimit-Requests-Remaining: 0\nRequest-Id: req_glitchdeck_1\n"},
 		{"gemini 429", "gemini", 429, "", `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}`, ""},
 		{"gemini 503", "gemini", 503, "", `{"error":{"code":503,"message":"Resource has been exhausted (e.g. check quota).","status":"UNAVAILABLE"}}`, ""},
+		{"stripe", "stripe", 429, "", `{"error":{"code":"rate_limit","doc_url":"https://docs.stripe.com/error-codes/rate-limit","message":"Too many requests hit the API too quickly. We recommend an exponential backoff of your requests.","type":"invalid_request_error"}}`, "Stripe-Rate-Limited-Reason: global-rate\n"},
 		{"body override", "gemini", 429, "overridden", "overridden", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,11 +64,14 @@ func TestRateLimitProviderWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "Retry-After: 2\n"
-			if tc.provider != "" && tc.provider != "gemini" {
+			if tc.provider != "" && tc.provider != "gemini" && tc.provider != "stripe" {
 				want += "Retry-After-Ms: 0\n"
 			}
-			want += tc.headers + "X-Glitchdeck-Fault: rate-limit\n"
-			if tc.explicit == "" {
+			want += tc.headers
+			if tc.provider != "stripe" {
+				want += "X-Glitchdeck-Fault: rate-limit\n"
+			}
+			if tc.explicit == "" && tc.provider != "none" {
 				want = "Content-Type: application/json\n" + want
 			}
 			lines := strings.Split(strings.TrimSuffix(want, "\n"), "\n")

@@ -1,0 +1,12 @@
+version: 2
+name: stripe-api-rate-limit
+target: demo
+rules:
+  - id: stripe-limit
+    enabled: true
+    match: {method: POST, path_prefix: /v1/payment_intents}
+    fault: {type: rate-limit, params: {provider: stripe, retry_after_ms: 200}}
+script:
+  - {name: create, http: {method: POST, path: /v1/payment_intents}}
+expect:
+  faults: [{rule: stripe-limit, min_applied: 1}]

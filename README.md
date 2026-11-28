@@ -223,7 +223,7 @@ These examples opt in to command execution; omit `--allow-exec` to leave it disa
 | --- | --- |
 | `tcp-rst` | Reset the TCP connection before headers or after a byte budget |
 | `dup-webhook` | Replay a buffered request in staggered (`sequential`), simultaneous (`concurrent`), or commit-then-retry (`timeout_retry`) mode |
-| `rate-limit` | Return a status and `Retry-After`. Explicit `retry_after_sec` wins; otherwise round `retry_after_ms` up to whole seconds (minimum 1), or use 5 seconds if neither is set. `provider`, `reset_sec`, and `burst` add provider envelopes and retry-storm behavior. |
+| `rate-limit` | Return a status and `Retry-After`. Explicit `retry_after_sec` wins; otherwise round `retry_after_ms` up to whole seconds (minimum 1), or use 5 seconds if neither is set. `provider` accepts `none`, `openai`, `anthropic`, `gemini`, or `stripe`; `reset_sec` and `burst` configure provider reset and retry-storm behavior. Stripe uses HTTP 429 and `Stripe-Rate-Limited-Reason: global-rate`. |
 | `byte-trickle` | Pace response chunks and optionally stall once |
 | `latency-wave` | Add seeded sine, spike, or jitter delay |
 | `ws-glitch` | Drop, delay, corrupt, truncate, or abnormally close `data`, `control`, or `all` frames |
