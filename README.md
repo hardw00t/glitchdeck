@@ -86,7 +86,7 @@ Set `expect: {fail_on_denied_only: true}` in a v2 or v3 tape to fail `exec` or `
 
 #### Java (JDK HttpClient)
 
-Run the truststore setup **inside** the `glitchdeck exec --tls` child, where the per-run CA exists. For example, save this as `run-java.sh` and use `-- sh run-java.sh`:
+Run the truststore setup **inside** the `glitchdeck exec --tls` child, where the per-run CA exists. This CA-only truststore is for intercepted HTTPS; it replaces the JVM's default roots. Save the launcher as `run-java.sh` and use `-- sh run-java.sh`:
 
 ```sh
 set -eu
@@ -98,7 +98,20 @@ java -Djavax.net.ssl.trustStore="$dir/trust.p12" \
   -Djavax.net.ssl.trustStorePassword=changeit App.java
 ```
 
-`HttpClient` does not read `HTTPS_PROXY`; set the proxy explicitly for the HTTPS requests under test:
+For mixed traffic, including `--tls-passthrough` where the client sees the upstream certificate, copy the JVM's default `cacerts` instead of starting with an empty store. Use the same JDK for `java` and `keytool`:
+
+```sh
+set -eu
+dir=$(mktemp -d)
+trap 'rm -f "$dir/cacerts"; rmdir "$dir"' EXIT
+cp "${JAVA_HOME:?set JAVA_HOME to your JDK}/lib/security/cacerts" "$dir/cacerts"
+keytool -importcert -noprompt -alias glitchdeck -file "$GLITCHDECK_CA_CERT" \
+  -keystore "$dir/cacerts" -storepass changeit
+java -Djavax.net.ssl.trustStore="$dir/cacerts" \
+  -Djavax.net.ssl.trustStorePassword=changeit App.java
+```
+
+`HttpClient` does not read `HTTPS_PROXY`. The fixed `ProxySelector` below also ignores the child's `NO_PROXY`, including entries from `--no-proxy`. Scope this client to the target under test; for mixed destinations, use a selector that returns `Proxy.NO_PROXY` for hosts in `NO_PROXY`.
 
 ```java
 var proxy = java.net.URI.create(System.getenv("HTTPS_PROXY"));
@@ -120,6 +133,8 @@ for ca in reqwest::Certificate::from_pem_bundle(&pem)? {
 }
 let client = client.build()?;
 ```
+
+An explicit `Proxy::https` does not automatically honor `NO_PROXY` or `--no-proxy`. To honor the child's bypass list, add `.no_proxy(reqwest::NoProxy::from_env())` to the proxy above, or omit `.proxy(proxy)` and let reqwest use its default environment proxy handling.
 
 ### Record and replay HTTP cassettes
 
