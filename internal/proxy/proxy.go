@@ -377,7 +377,7 @@ type TrafficStats struct {
 func (s TrafficStats) DeniedOnly() bool {
 	denied := s.EgressDenied - s.ReplayAdmissionDenied - s.replicaDialDenied
 	return denied > 0 && denied == s.RequestsTotal-s.InterceptedOK &&
-		s.InnerUsable+s.InterceptedEmpty+s.PassthroughOK+s.BlindOK == 0
+		s.InterceptedEmpty+s.PassthroughOK+s.BlindOK == 0
 }
 
 func (p *Proxy) TrafficStats() TrafficStats {

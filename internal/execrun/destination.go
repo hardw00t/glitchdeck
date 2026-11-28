@@ -128,11 +128,15 @@ func (d *Destination) Write(data []byte) error {
 		return err
 	}
 	name := ".glitchdeck-" + hex.EncodeToString(token[:])
-	file, err := d.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	staging := d.root
+	if d.scope != nil {
+		staging = d.scope
+	}
+	file, err := staging.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	defer d.root.Remove(name)
+	defer staging.Remove(name)
 	_, writeErr := file.Write(data)
 	closeErr := file.Close()
 	if writeErr != nil {
@@ -142,7 +146,7 @@ func (d *Destination) Write(data []byte) error {
 		return closeErr
 	}
 	if d.scope != nil {
-		return d.scope.Rename(filepath.Join(filepath.Dir(d.scopedPath), name), d.scopedPath)
+		return d.scope.Rename(name, d.scopedPath)
 	}
 	return d.root.Rename(name, d.name)
 }

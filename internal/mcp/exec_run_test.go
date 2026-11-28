@@ -11,9 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
 const execTape = "version: 2\ntarget: demo\n"
@@ -109,12 +112,12 @@ func TestExecRecordReplayExportGate(t *testing.T) {
 		return s
 	}
 	dir := t.TempDir()
-	opts := Options{Workdir: dir, AllowExec: true, UpstreamAllow: []string{"unrelated.example.test"}}
+	opts := Options{Workdir: dir, AllowExec: true, UpstreamAllow: []string{"127.0.0.1,unrelated.example.test"}}
 	command := []string{os.Args[0], "-test.run=^TestExecRecordReplayExportGate$"}
 	record := func(target, output string, redact bool) execReply {
 		return execSingle(t, opts, map[string]any{
 			"command": command, "mode": "record", "tape_out": output, "redact_secrets": redact,
-			"tape_yaml": "version: 2\ntarget: " + target + "\n",
+			"tape_yaml": "version: 2\ntarget: " + target + "\nupstream_allow: [127.0.0.1]\n",
 		})
 	}
 	up := mock("recorded response")
@@ -122,8 +125,12 @@ func TestExecRecordReplayExportGate(t *testing.T) {
 		t.Fatalf("record: %+v, accepts: %d", r, accepts.Load())
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "recorded.yaml"))
-	if err != nil || strings.Contains(string(b), "unrelated.example.test") {
-		t.Fatalf("recording exposed unrelated server policy: %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := tape.Decode(bytes.NewReader(b))
+	if err != nil || !slices.Equal(recorded.UpstreamAllow, []string{"127.0.0.1"}) {
+		t.Fatalf("recording allowlist = %v, want only the input tape entries: %v", recorded.UpstreamAllow, err)
 	}
 	replay := func(wantAccepts int32) {
 		t.Helper()

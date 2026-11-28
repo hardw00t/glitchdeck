@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -88,6 +89,42 @@ func TestH2PriorKnowledgeFaultFrames(t *testing.T) {
 				return
 			}
 		})
+	}
+}
+
+func TestDeniedOnlyWhenH2FaultMasksDialDenial(t *testing.T) {
+	target, err := ParseTarget("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fault.Config{Rules: []fault.Rule{{ID: "reset", Enabled: true, Fault: fault.Fault{
+		Type: "h2-glitch", Params: map[string]any{"code": "CANCEL", "before_headers": false},
+	}}}}
+	p := New(target, cfg, nil)
+	ctx := context.WithValue(t.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	ctx = context.WithValue(ctx, reverseTargetKey{}, true)
+	p.transportFor(ctx, true).DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &transportDialError{errEgressDenied}
+	}
+	addr := listenProxy(t, p)
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	tr := &http.Transport{Protocols: protocols}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	resp, err := client.Post("http://"+addr+"/", "", nil)
+	if err == nil {
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "CANCEL") {
+		t.Fatalf("expected CANCEL reset: %v", err)
+	}
+	if err := p.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if stats := p.TrafficStats(); stats.EgressDenied != 1 || stats.InnerUsable != 1 || !stats.DeniedOnly() {
+		t.Fatalf("a reset applied to the only denied request must not pass denied-only: %+v", stats)
 	}
 }
 

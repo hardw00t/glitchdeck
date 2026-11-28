@@ -63,7 +63,10 @@ func TestRateLimitProviderWire(t *testing.T) {
 			if err := h.Write(&got); err != nil {
 				t.Fatal(err)
 			}
-			want := "Retry-After: 2\n"
+			want := ""
+			if tc.provider != "stripe" {
+				want = "Retry-After: 2\n"
+			}
 			if tc.provider != "" && tc.provider != "gemini" && tc.provider != "stripe" {
 				want += "Retry-After-Ms: 0\n"
 			}

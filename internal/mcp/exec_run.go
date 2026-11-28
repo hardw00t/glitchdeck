@@ -130,7 +130,9 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			}
 		}
 	}
-	t.UpstreamAllow = nil
+	if a.Mode != "record" {
+		t.UpstreamAllow = nil
+	}
 	if a.Target == "" {
 		a.Target = t.Target
 	}

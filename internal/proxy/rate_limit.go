@@ -10,13 +10,13 @@ import (
 
 func rateLimitResponse(h http.Header, params map[string]any, status int, seq uint64, now time.Time) string {
 	ms := fault.Int(params, "retry_after_ms", 0)
-	seconds := 5
-	if _, ok := params["retry_after_ms"]; ok {
-		seconds = max(1, (ms+999)/1000)
-	}
-	h.Set("Retry-After", strconv.Itoa(fault.Int(params, "retry_after_sec", seconds)))
 	provider := fault.String(params, "provider", "none")
 	if provider != "stripe" {
+		seconds := 5
+		if _, ok := params["retry_after_ms"]; ok {
+			seconds = max(1, (ms+999)/1000)
+		}
+		h.Set("Retry-After", strconv.Itoa(fault.Int(params, "retry_after_sec", seconds)))
 		h.Set("X-Glitchdeck-Fault", "rate-limit")
 	}
 	if _, ok := params["retry_after_ms"]; ok && provider != "gemini" && provider != "stripe" {
