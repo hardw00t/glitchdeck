@@ -84,6 +84,43 @@ Proxy authentication is opt-in with `--proxy-auth`. macOS process cleanup covers
 
 Set `expect: {fail_on_denied_only: true}` in a v2 or v3 tape to fail `exec` or `test` and list denied hosts when all intercepted requests are egress-denied. This explicit expectation also applies with `exec --allow-zero-traffic`; it does not fail an empty run or a mix of allowed and denied requests.
 
+#### Java (JDK HttpClient)
+
+Run the truststore setup **inside** the `glitchdeck exec --tls` child, where the per-run CA exists. For example, save this as `run-java.sh` and use `-- sh run-java.sh`:
+
+```sh
+set -eu
+dir=$(mktemp -d)
+trap 'rm -f "$dir/trust.p12"; rmdir "$dir"' EXIT
+keytool -importcert -noprompt -alias glitchdeck -file "$GLITCHDECK_CA_CERT" \
+  -storetype PKCS12 -keystore "$dir/trust.p12" -storepass changeit
+java -Djavax.net.ssl.trustStore="$dir/trust.p12" \
+  -Djavax.net.ssl.trustStorePassword=changeit App.java
+```
+
+`HttpClient` does not read `HTTPS_PROXY`; set the proxy explicitly for the HTTPS requests under test:
+
+```java
+var proxy = java.net.URI.create(System.getenv("HTTPS_PROXY"));
+var client = java.net.http.HttpClient.newBuilder()
+    .proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress(proxy.getHost(), proxy.getPort())))
+    .build();
+```
+
+#### Rust (reqwest)
+
+With reqwest 0.12 and the `rustls-tls` feature, explicitly add the run's CA to the client. `SSL_CERT_FILE` is the merged PEM bundle; use `GLITCHDECK_CA_CERT` instead to add only the interception CA. An explicit proxy avoids bypassing loopback fixtures:
+
+```rust
+let pem = std::fs::read(std::env::var("SSL_CERT_FILE")?)?;
+let proxy = reqwest::Proxy::https(std::env::var("HTTPS_PROXY")?)?;
+let mut client = reqwest::Client::builder().proxy(proxy);
+for ca in reqwest::Certificate::from_pem_bundle(&pem)? {
+    client = client.add_root_certificate(ca);
+}
+let client = client.build()?;
+```
+
 ### Record and replay HTTP cassettes
 
 - **Passthrough** (`--mode passthrough`, the default): use the live upstream and apply the tape's faults.

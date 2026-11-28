@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -89,3 +90,35 @@ jobs:
         run: |
           [[ "$OUTCOME" == failure && "$EXIT_CODE" == 1 && -s "$REPORT" && "$SUMMARY_BYTES" -gt 0 ]]
           python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["command"] == "exec" and r["exit_code"] == 1' "$REPORT"
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$env:RUNNER_TEMP/glitchdeck.exe" ./cmd/glitchdeck
+      - run: go test -tags smoke -count=1 ./test/ci -args -smoke-sse "$env:RUNNER_TEMP/glitchdeck.exe" python windows_smoke.py
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: go build -o "$RUNNER_TEMP/glitchdeck" ./cmd/glitchdeck
+      - run: go test -tags smoke -count=1 ./test/ci -args "$RUNNER_TEMP/glitchdeck" sh java-smoke.sh
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/glitchdeck" ./cmd/glitchdeck
+      - run: cargo +stable build --locked --manifest-path test/ci/rust-smoke/Cargo.toml --target-dir "$RUNNER_TEMP/rust-smoke"
+      - run: go test -tags smoke -count=1 ./test/ci -args "$RUNNER_TEMP/glitchdeck" "$RUNNER_TEMP/rust-smoke/debug/glitchdeck-rust-smoke"

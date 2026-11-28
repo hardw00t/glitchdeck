@@ -1,0 +1,9 @@
+version: 2
+name: https-runtime-smoke
+rules:
+  - id: http-delay
+    enabled: true
+    match: {method: GET, path_prefix: /plain}
+    fault: {type: latency-wave, params: {base_ms: 1}}
+expect:
+  faults: [{rule: http-delay, min_applied: 1}]

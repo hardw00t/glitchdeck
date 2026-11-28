@@ -1,0 +1,15 @@
+version: 2
+name: https-sse-runtime-smoke
+rules:
+  - id: http-delay
+    enabled: true
+    match: {method: GET, path_prefix: /plain}
+    fault: {type: latency-wave, params: {base_ms: 1}}
+  - id: sse-cut
+    enabled: true
+    match: {method: GET, path_prefix: /events}
+    fault: {type: sse-glitch, params: {action: eof_early, after_events: 1, http_clean: true}}
+expect:
+  faults:
+    - {rule: http-delay, min_applied: 1}
+    - {rule: sse-cut, min_applied: 1}
