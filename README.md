@@ -82,6 +82,8 @@ Proxy authentication is opt-in with `--proxy-auth`. macOS process cleanup covers
 
 `exec.traffic.dial_failed` counts dial failures visible to a request or replay, not background connection attempts abandoned by the transport. A counted reverse-target dial failure makes `exec` fail even with `--allow-zero-traffic` and names the target's host and port. `exec.traffic.egress_denied_hosts` and stderr list up to 10 denied hostnames, including in runs that also reach allowed hosts.
 
+Set `expect: {fail_on_denied_only: true}` in a v2 or v3 tape to fail `exec` or `test` and list denied hosts when all intercepted requests are egress-denied. This explicit expectation also applies with `exec --allow-zero-traffic`; it does not fail an empty run or a mix of allowed and denied requests.
+
 ### Record and replay HTTP cassettes
 
 - **Passthrough** (`--mode passthrough`, the default): use the live upstream and apply the tape's faults.

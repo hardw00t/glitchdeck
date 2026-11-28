@@ -942,7 +942,17 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if childStats.TLSRejected > 0 && innerOK {
 		warn(fmt.Sprintf("warning: tls_rejected: %d handshake(s) failed for hosts %s", childStats.TLSRejected, tlsHosts))
 	}
-	if !o.AllowZeroTraffic {
+	if t.Expect.FailOnDeniedOnly && childStats.DeniedOnly() {
+		if o.Mode == "record" {
+			hosts, err := tape.PrepareExport(tape.Tape{UpstreamAllow: childStats.EgressDeniedHosts}, true)
+			if err == nil {
+				safeRecordMessage = "all intercepted requests were egress denied (hosts: " + strings.Join(hosts.UpstreamAllow, ", ") + ")"
+			}
+			return finish(1, "egress_denied_only", errors.New("all intercepted requests were egress denied"))
+		}
+		e.Diff = append(e.Diff, fmt.Sprintf("egress_denied_only: all intercepted requests were egress denied (hosts: %s)", deniedList))
+		failed = true
+	} else if !o.AllowZeroTraffic {
 		if tlsOnly {
 			line := fmt.Sprintf("tls_rejected_only: %d CONNECT tunnel(s) reached glitchdeck but the client rejected the interception certificate (hosts: %s); trust $GLITCHDECK_CA_CERT in the client, or add pinned hosts to --tls-passthrough", childStats.TLSRejected, tlsHosts)
 			e.Diff = append(e.Diff, strings.Join(append([]string{line}, hint(o, o.Command, parsed, childStats)...), "; "))

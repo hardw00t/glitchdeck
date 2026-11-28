@@ -42,6 +42,17 @@ func TestDecodeRejectsInvalidChildExit(t *testing.T) {
 	}
 }
 
+func TestDecodeDeniedOnlyRequiresBoolean(t *testing.T) {
+	for _, value := range []string{"true", "false", "yes", `"true"`, "null", "1"} {
+		doc := "version: 2\ntarget: demo\nexpect: {fail_on_denied_only: " + value + "}\n"
+		_, err := Decode(strings.NewReader(doc))
+		valid := value == "true" || value == "false"
+		if valid && err != nil || !valid && (err == nil || !strings.Contains(err.Error(), "fail_on_denied_only")) {
+			t.Errorf("value %s: %v", value, err)
+		}
+	}
+}
+
 func TestDecodeFaultBoundsRequireIntegerScalars(t *testing.T) {
 	const base = "version: 2\nrules: [{id: r, fault: {type: tcp-rst}}]\n"
 	for _, tc := range []struct {

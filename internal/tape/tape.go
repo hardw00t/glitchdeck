@@ -223,6 +223,17 @@ func decode(r io.Reader, cassetteLimit, rawLimit int) (Tape, error) {
 			}
 		}
 	}
+	if len(doc.Content) != 0 {
+		value := yamlField(yamlField(doc.Content[0], "expect"), "fail_on_denied_only")
+		if value != nil {
+			if value.Kind == yaml.AliasNode {
+				value = value.Alias
+			}
+			if value.ShortTag() != "!!bool" {
+				return t, fmt.Errorf("expect.fail_on_denied_only must be a boolean")
+			}
+		}
+	}
 	d := yaml.NewDecoder(bytes.NewReader(raw))
 	d.KnownFields(true)
 	if err := d.Decode(&t); err != nil {
@@ -388,7 +399,7 @@ func validate(t Tape) error {
 		}
 	}
 	if t.Version == 1 {
-		if t.TLSMITM || len(t.UpstreamAllow) != 0 || len(t.TLSPassthrough) != 0 || t.Expect.ChildExit != nil || len(t.Expect.Faults) != 0 {
+		if t.TLSMITM || len(t.UpstreamAllow) != 0 || len(t.TLSPassthrough) != 0 || t.Expect.ChildExit != nil || len(t.Expect.Faults) != 0 || t.Expect.FailOnDeniedOnly {
 			return fmt.Errorf("new keys require version: 2")
 		}
 		if v2RuleSet(t.Rules) {
@@ -764,6 +775,16 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		report.RequestsTotal = p.RequestsTotal()
 		report.AppliedFaults = p.AppliedFaults()
 		report.FrameErrors, report.FrameErrorsOmitted = frameErrors.Snapshot()
+		if t.Expect.FailOnDeniedOnly {
+			if stats := p.TrafficStats(); stats.DeniedOnly() {
+				message := "all intercepted requests were egress denied (hosts: " + strings.Join(stats.EgressDeniedHosts, ", ") + ")"
+				if runErr != nil {
+					runErr = fmt.Errorf("%w; %s", runErr, message)
+				} else {
+					results = append(results, Result{Name: "egress_denied_only", Failures: []string{message}})
+				}
+			}
+		}
 		if replay {
 			if err := p.CassetteFailure(); err != nil {
 				report.CassetteError = err

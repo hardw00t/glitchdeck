@@ -371,6 +371,13 @@ type TrafficStats struct {
 	EgressDeniedHosts     []string `json:"egress_denied_hosts,omitempty"`
 }
 
+// DeniedOnly excludes synthetic replicas and CONNECTs that carried intercepted requests.
+func (s TrafficStats) DeniedOnly() bool {
+	denied := s.EgressDenied - s.ReplayAdmissionDenied
+	return denied > 0 && denied == s.RequestsTotal-s.InterceptedOK &&
+		s.InnerUsable+s.InterceptedEmpty+s.PassthroughOK+s.BlindOK == 0
+}
+
 func (p *Proxy) TrafficStats() TrafficStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()

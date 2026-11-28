@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -163,6 +164,78 @@ func TestTapeExitCodes(t *testing.T) {
 				t.Fatalf("unexpected verdict %q", output)
 			}
 		})
+	}
+}
+
+func TestDeniedOnlyExpectation(t *testing.T) {
+	if mode := os.Getenv("GD_DENIED_ONLY_CHILD"); mode != "" {
+		proxyURL, err := url.Parse(os.Getenv("GLITCHDECK_PROXY_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		resp, err := client.Get("http://denied.example.test/check")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status: %d", resp.StatusCode)
+		}
+		if mode == "mixed" {
+			resp, err := http.Get(proxyURL.String() + "/api/state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status: %d", resp.StatusCode)
+			}
+		}
+		os.Exit(0)
+	}
+	const steps = "script: [{name: denied, http: {url: 'http://denied.example.test/check'}}]\n"
+	for _, command := range []string{"exec", "test"} {
+		for _, tc := range []struct {
+			expect, extra string
+			fail          bool
+		}{
+			{"", "", false},
+			{"expect: {fail_on_denied_only: false}\n", "", false},
+			{"expect: {fail_on_denied_only: true}\n", "", true},
+			{"expect: {fail_on_denied_only: true}\n", "assertions: [{name: allowed, http_get: /api/state, expect_status: 200}]\n", false},
+		} {
+			for _, format := range []string{"human", "json"} {
+				input := filepath.Join(t.TempDir(), "input.yaml")
+				if err := os.WriteFile(input, []byte("version: 2\ntarget: demo\n"+steps+tc.expect+tc.extra), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"-test.run=^TestFix3CLIHelper$", "--", command}
+				if format == "json" {
+					args = append(args, "--json")
+				}
+				if command == "exec" {
+					args = append(args, "--tape", input, "--allow-zero-traffic", "--", os.Args[0], "-test.run=^TestDeniedOnlyExpectation$")
+				} else {
+					args = append(args, input)
+				}
+				cmd := exec.Command(os.Args[0], args...)
+				mode := "denied"
+				if tc.extra != "" {
+					mode = "mixed"
+				}
+				cmd.Env = append(os.Environ(), "GD_DENIED_ONLY_CHILD="+mode)
+				out, err := cmd.Output()
+				var exit *exec.ExitError
+				if tc.fail {
+					if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "egress_denied_only") || !strings.Contains(string(out), "denied.example.test") {
+						t.Fatalf("%s %s %q: %v, %s", command, format, tc.expect, err, out)
+					}
+				} else if err != nil || strings.Contains(string(out), "egress_denied_only") {
+					t.Fatalf("%s %s %q: %v, %s", command, format, tc.expect, err, out)
+				}
+			}
+		}
 	}
 }
 

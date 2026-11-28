@@ -42,8 +42,9 @@ type GRPC struct {
 	TimeoutMS  int    `yaml:"timeout_ms,omitempty" json:"timeout_ms,omitempty"`
 }
 type Expect struct {
-	ChildExit any           `yaml:"child_exit,omitempty" json:"child_exit,omitempty"`
-	Faults    []FaultExpect `yaml:"faults,omitempty" json:"faults,omitempty"`
+	ChildExit        any           `yaml:"child_exit,omitempty" json:"child_exit,omitempty"`
+	Faults           []FaultExpect `yaml:"faults,omitempty" json:"faults,omitempty"`
+	FailOnDeniedOnly bool          `yaml:"fail_on_denied_only,omitempty" json:"fail_on_denied_only,omitempty"`
 }
 type FaultExpect struct {
 	Rule       string  `yaml:"rule" json:"rule"`
