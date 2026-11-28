@@ -995,11 +995,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_ = http.NewResponseController(w).Flush()
 			}
 			if flushPlanned && (plan.BeforeHdrs || n >= plan.AfterBytes) {
-				// HTTP/2 Flush can return before the buffered frame reaches the tap.
+				// A peer can close as soon as it reads the frame, before the tap
+				// records the write. Only the plan completion settles that result.
 				select {
 				case <-planDone:
-				case <-meta.Tap.Done():
-				case <-ctx.Done():
+				case <-session.Done():
+					p.mu.Lock()
+					current := gen == p.generation
+					p.mu.Unlock()
+					// Reset discards this generation; Close still reports it.
+					if current {
+						<-planDone
+					}
 				}
 			}
 			if plan.Applied.Load() {

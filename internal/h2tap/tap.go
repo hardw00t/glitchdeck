@@ -265,12 +265,13 @@ func (c *Conn) ArmContext(ctx context.Context, stream uint32, plan Plan) <-chan 
 	go func() {
 		select {
 		case <-ctx.Done():
-			c.mu.Lock()
-			c.forgetPlan(stream)
-			c.mu.Unlock()
-		case <-done:
 		case <-c.done:
+		case <-done:
+			return
 		}
+		c.mu.Lock()
+		c.forgetPlan(stream)
+		c.mu.Unlock()
 	}()
 	return done
 }

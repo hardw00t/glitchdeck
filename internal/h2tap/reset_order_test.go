@@ -1,8 +1,10 @@
 package h2tap
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -81,5 +83,27 @@ func TestResetAfterAlreadyForwardedAndPendingData(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("reset did not complete")
+	}
+}
+
+func TestArmedPlanSettlesWhenConnectionCloses(t *testing.T) {
+	server, client := net.Pipe()
+	defer client.Close()
+	tap := New(server)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var applied atomic.Bool
+	done := tap.ArmContext(ctx, 1, Plan{Kind: "rst", BeforeHdrs: true, Applied: &applied})
+
+	if err := tap.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+		if applied.Load() {
+			t.Fatal("closing without a response frame applied the fault")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("closing the connection left the fault plan pending")
 	}
 }
