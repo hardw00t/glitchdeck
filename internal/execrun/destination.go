@@ -24,17 +24,79 @@ func OpenDestination(path string) (*Destination, error) {
 	return openDestination(path, os.OpenRoot)
 }
 
-// OpenDestinationIn pins an output parent resolved within root.
-func OpenDestinationIn(root *os.Root, path string) (*Destination, error) {
-	if !filepath.IsLocal(path) {
+// OpenDestinationIn pins an output parent beneath root without accepting symlink components.
+func OpenDestinationIn(root *os.Root, path string) (_ *Destination, err error) {
+	parent, name := filepath.Split(path)
+	if !filepath.IsLocal(path) || name == "" || name == "." || strings.ContainsRune(path, 0) {
 		return nil, fs.ErrInvalid
 	}
-	destination, err := openDestination(path, root.OpenRoot)
+	for part := range strings.SplitSeq(filepath.ToSlash(path), "/") {
+		if part == ".." {
+			return nil, fs.ErrInvalid
+		}
+	}
+
+	pinned := root
+	defer func() {
+		if err != nil && pinned != root {
+			pinned.Close()
+		}
+	}()
+	var parentInfo fs.FileInfo
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Clean(parent)), "/") {
+		info, err := pinned.Lstat(part)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			return nil, fs.ErrInvalid
+		}
+		next, err := pinned.OpenRoot(part)
+		if err != nil {
+			return nil, err
+		}
+		if pinned != root {
+			pinned.Close()
+		}
+		pinned = next
+		parentInfo, err = pinned.Stat(".")
+		if err != nil || !os.SameFile(info, parentInfo) {
+			return nil, fs.ErrInvalid
+		}
+	}
+
+	// Match the resolved paths to the handles; OpenRoot alone is not the check.
+	realRoot, err := filepath.EvalSymlinks(root.Name())
 	if err != nil {
+		return nil, fs.ErrInvalid
+	}
+	rootInfo, err := root.Stat(".")
+	if err != nil {
+		return nil, fs.ErrInvalid
+	}
+	if info, err := os.Stat(realRoot); err != nil || !os.SameFile(info, rootInfo) {
+		return nil, fs.ErrInvalid
+	}
+	realParent, err := filepath.EvalSymlinks(filepath.Join(realRoot, parent))
+	if err != nil {
+		return nil, fs.ErrInvalid
+	}
+	if relative, err := filepath.Rel(realRoot, realParent); err != nil || !filepath.IsLocal(relative) {
+		return nil, fs.ErrInvalid
+	}
+	if info, err := os.Stat(realParent); err != nil || !os.SameFile(info, parentInfo) {
+		return nil, fs.ErrInvalid
+	}
+
+	info, err := pinned.Lstat(name)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fs.ErrInvalid
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	destination.scope, destination.scopedPath = root, path
-	return destination, nil
+	return &Destination{root: pinned, name: name, scope: root, scopedPath: path}, nil
 }
 
 func openDestination(path string, openRoot func(string) (*os.Root, error)) (*Destination, error) {

@@ -60,6 +60,16 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	}
 	if a.TapeOut != "" {
 		if filepath.IsAbs(a.TapeOut) {
+			// Rel cleans the input, so reject traversal and invalid final names first.
+			_, name := filepath.Split(a.TapeOut)
+			if name == "" || name == "." {
+				return nil, fail("INVALID_PATH", "tape_out must name a file within workdir"), nil
+			}
+			for part := range strings.SplitSeq(filepath.ToSlash(a.TapeOut), "/") {
+				if part == ".." {
+					return nil, fail("INVALID_PATH", "tape_out must not contain a parent directory component"), nil
+				}
+			}
 			base, err := filepath.Abs(s.opts.Workdir)
 			if err != nil {
 				return nil, fail("INVALID_PATH", "could not resolve workdir"), nil

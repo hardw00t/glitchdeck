@@ -164,16 +164,53 @@ func TestExecRecordReplayExportGate(t *testing.T) {
 }
 
 func TestExecRecordPathConfinement(t *testing.T) {
-	dir, outside := t.TempDir(), t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(dir, "escape")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	opts := Options{Workdir: dir, AllowExec: true}
-	for _, output := range []string{"../outside.yaml", filepath.Join(outside, "outside.yaml"), "escape/outside.yaml"} {
-		r := execSingle(t, opts, map[string]any{"command": []string{"unused"}, "mode": "record", "tape_yaml": execTape, "tape_out": output})
-		if !r.Result.IsError || execErrorCode(r) != "INVALID_PATH" {
-			t.Fatalf("path %q accepted: %+v", output, r)
+	base, outside := t.TempDir(), t.TempDir()
+	dir := filepath.Join(base, "work")
+	for _, sub := range []string{"a", "sub"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
+			t.Fatal(err)
 		}
+	}
+	target := filepath.Join(outside, "original.yaml")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for link, dest := range map[string]string{"escape": outside, "a/escape": outside, "link.yaml": target, "local": "sub"} {
+		if err := os.Symlink(dest, filepath.Join(dir, link)); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	record := func(output string) execReply {
+		return execSingle(t, Options{Workdir: dir, AllowExec: true}, map[string]any{
+			"command": []string{os.Args[0], "-test.run=^$"}, "mode": "record",
+			"tape_yaml": execTape, "tape_out": output, "allow_zero_traffic": true,
+		})
+	}
+	for _, output := range []string{
+		"../x.yaml", "a/../../x.yaml", filepath.Join(outside, "outside.yaml"),
+		"escape/outside.yaml", "a/escape/x.yaml", "link.yaml", "local/out.yaml",
+		"sub/../out.yaml", dir + "/sub/../out.yaml", dir + "/sub/.",
+		"sub", "sub/", "sub/.", "out\x00.yaml",
+	} {
+		r := record(output)
+		if !r.Result.IsError || execErrorCode(r) != "INVALID_PATH" {
+			t.Errorf("path %q: expected INVALID_PATH, got %v", output, execErrorCode(r))
+		}
+	}
+	for _, path := range []string{filepath.Join(base, "x.yaml"), filepath.Join(outside, "x.yaml"), filepath.Join(outside, "outside.yaml")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected outside file %q: %v", path, err)
+		}
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "original" {
+		t.Errorf("outside file changed: %q, %v", got, err)
+	}
+	r := record("sub/out.yaml")
+	if r.Result.IsError || r.Result.Content["ok"] != true {
+		t.Fatalf("nested recording failed: %+v", r)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "sub", "out.yaml")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("nested recording not written: %v", err)
 	}
 }
 

@@ -62,3 +62,56 @@ func TestDestinationDetectsAliases(t *testing.T) {
 		t.Fatalf("alias not detected: %v %v", same, err)
 	}
 }
+
+func TestOpenDestinationInConfinement(t *testing.T) {
+	base, outside := t.TempDir(), t.TempDir()
+	dir := filepath.Join(base, "work")
+	for _, sub := range []string{"a", "sub"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(outside, "original.yaml")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for link, dest := range map[string]string{"escape": outside, "a/escape": outside, "link.yaml": target, "local": "sub"} {
+		if err := os.Symlink(dest, filepath.Join(dir, link)); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, path := range []string{
+		"../x.yaml", "a/../../x.yaml", filepath.Join(outside, "outside.yaml"),
+		"escape/outside.yaml", "a/escape/x.yaml", "link.yaml", "local/out.yaml",
+		"sub/../out.yaml", "sub", "sub/", "sub/.", "", ".", "out\x00.yaml",
+	} {
+		if d, err := OpenDestinationIn(root, path); err == nil {
+			d.Close()
+			t.Errorf("accepted path %q", path)
+		}
+	}
+	for _, path := range []string{filepath.Join(base, "x.yaml"), filepath.Join(outside, "x.yaml"), filepath.Join(outside, "outside.yaml")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected outside file %q: %v", path, err)
+		}
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "original" {
+		t.Errorf("outside file changed: %q, %v", got, err)
+	}
+	d, err := OpenDestinationIn(root, "sub/out.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.Write([]byte("recording")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "sub", "out.yaml")); err != nil || string(got) != "recording" {
+		t.Fatalf("nested recording: %q, %v", got, err)
+	}
+}
