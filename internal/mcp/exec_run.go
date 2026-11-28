@@ -112,6 +112,9 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		}
 	}
 	if err != nil {
+		if a.Mode != "" && a.TapePath != nil {
+			return nil, fail("TAPE_INVALID", "tape failed validation; use glitchdeck validate for details"), nil
+		}
 		return nil, fail("TAPE_INVALID", "tape failed validation; use tape_validate for details"), nil
 	}
 	if a.Mode != "replay" {
@@ -165,6 +168,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			}
 			defer destination.Close()
 			o.TapeDestination = destination
+			o.OmitRecordAllow = true
 			// The standard HTTP transport can log raw unsolicited response bytes.
 			logger := log.Default()
 			previous := logger.Writer()

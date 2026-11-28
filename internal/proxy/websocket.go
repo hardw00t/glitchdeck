@@ -89,7 +89,7 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 	}
 	up, err := p.dial(dialCtx, "tcp", addr)
 	if err != nil {
-		p.noteDialResult(ctx, gen, q.URL.Host, reverse, false, err)
+		p.noteDialResult(ctx, gen, q.URL.Host, reverse, innerDial, err)
 		if errors.Is(err, errEgressDenied) {
 			p.publishDeniedRequest(gen, seq, 502, p.deniedHost(q.URL.Host), nil, 0, 0)
 		}

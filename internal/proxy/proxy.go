@@ -231,6 +231,7 @@ type Proxy struct {
 	connectEgressDenied   atomic.Int64
 	innerEgressDenied     atomic.Int64
 	replayDenied          int64
+	replicaDialDenied     int64
 	deniedHosts           []string
 	dialFailed            atomic.Int64
 	reverseDialFailed     atomic.Int64
@@ -369,11 +370,12 @@ type TrafficStats struct {
 
 	ReplayAdmissionDenied int64    `json:"-"`
 	EgressDeniedHosts     []string `json:"egress_denied_hosts,omitempty"`
+	replicaDialDenied     int64
 }
 
 // DeniedOnly excludes synthetic replicas and CONNECTs that carried intercepted requests.
 func (s TrafficStats) DeniedOnly() bool {
-	denied := s.EgressDenied - s.ReplayAdmissionDenied
+	denied := s.EgressDenied - s.ReplayAdmissionDenied - s.replicaDialDenied
 	return denied > 0 && denied == s.RequestsTotal-s.InterceptedOK &&
 		s.InnerUsable+s.InterceptedEmpty+s.PassthroughOK+s.BlindOK == 0
 }
@@ -390,7 +392,8 @@ func (p *Proxy) TrafficStats() TrafficStats {
 		PassthroughOK: p.passthroughOK.Load(), BlindOK: p.blindOK.Load(),
 		EgressDenied: p.connectEgressDenied.Load() + innerDenied + p.replayDenied, InnerEgressDenied: innerDenied,
 		ReplayAdmissionDenied: p.replayDenied, EgressDeniedHosts: slices.Clone(p.deniedHosts),
-		DialFailed: p.dialFailed.Load(), ReverseDialFailed: reverseFailed}
+		replicaDialDenied: p.replicaDialDenied,
+		DialFailed:        p.dialFailed.Load(), ReverseDialFailed: reverseFailed}
 }
 func (p *Proxy) SetSeq(n uint64)       { p.gate.Lock(); p.seq.Store(n); p.gate.Unlock() }
 func (p *Proxy) ActiveWebSockets() int { p.gate.Lock(); defer p.gate.Unlock(); return p.activeWS }
@@ -460,6 +463,7 @@ func (p *Proxy) ResetWith(fn func()) {
 	p.connectEgressDenied.Store(0)
 	p.innerEgressDenied.Store(0)
 	p.replayDenied = 0
+	p.replicaDialDenied = 0
 	p.deniedHosts = nil
 	p.dialFailed.Store(0)
 	p.reverseDialFailed.Store(0)
@@ -1295,7 +1299,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		resp, err = transport.RoundTrip(q)
-		p.noteRoundTripDial(incoming.Context(), gen, q.URL.Host, reverse, err)
+		p.noteRoundTripDial(incoming.Context(), gen, q.URL.Host, reverse, innerDial, err)
 	}
 	if errors.Is(err, errEgressDenied) {
 		dialDenied, deniedHost = true, p.deniedHost(q.URL.Host)

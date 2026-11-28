@@ -191,6 +191,7 @@ func TestValidateV220Parameters(t *testing.T) {
 		`{type: rate-limit, params: {burst: 0}}`,
 		`{type: rate-limit, params: {retry_after_ms: 1.5}}`,
 		`{type: rate-limit, params: {provider: azure}}`,
+		`{type: rate-limit, params: {provider: stripe, body: plain text}}`,
 		`{type: sse-glitch, params: {done_events: []}}`,
 		`{type: sse-glitch, params: {done_events: [` + strings.Repeat("x,", 16) + `x]}}`,
 		`{type: sse-glitch, params: {done_events: [""]}}`,

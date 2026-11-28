@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ type Options struct {
 	TapeOut              string
 	TapeDestination      *Destination
 	RedactSecrets        bool
+	OmitRecordAllow      bool
 	Target               string
 	Listen               string
 	UI                   string
@@ -182,6 +184,8 @@ type helperReport struct {
 	SpawnCode  int    `json:"spawn_code"`
 	SpawnError string `json:"spawn_error"`
 }
+
+var lowerAWSKeyID = regexp.MustCompile(`akia[a-z0-9]{16}`)
 
 func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	var safeRecordMessage string
@@ -946,7 +950,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		if o.Mode == "record" {
 			hosts, err := tape.PrepareExport(tape.Tape{UpstreamAllow: childStats.EgressDeniedHosts}, true)
 			if err == nil {
-				safeRecordMessage = "all intercepted requests were egress denied (hosts: " + strings.Join(hosts.UpstreamAllow, ", ") + ")"
+				names := lowerAWSKeyID.ReplaceAllString(strings.Join(hosts.UpstreamAllow, ", "), "REDACTED")
+				safeRecordMessage = "all intercepted requests were egress denied (hosts: " + names + ")"
 			}
 			return finish(1, "egress_denied_only", errors.New("all intercepted requests were egress denied"))
 		}

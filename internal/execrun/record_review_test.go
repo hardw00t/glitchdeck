@@ -83,3 +83,31 @@ func TestRecordRejectsInvalidOutputBeforeReplacingDestination(t *testing.T) {
 		t.Fatalf("invalid output replaced destination: %+v, %q, %v", result, data, err)
 	}
 }
+
+func TestConfinedRecordingDoesNotPublishToMovedParent(t *testing.T) {
+	workdir, outside := t.TempDir(), t.TempDir()
+	parent := filepath.Join(workdir, "output")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(workdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	destination, err := OpenDestinationIn(root, filepath.Join("output", "tape.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destination.Close()
+	moved := filepath.Join(outside, "moved")
+	if err := os.Rename(parent, moved); err != nil {
+		t.Skipf("cannot move open directory: %v", err)
+	}
+	if err := destination.Write([]byte("recording")); err == nil {
+		t.Fatal("published after output parent moved outside workdir")
+	}
+	if entries, err := os.ReadDir(moved); err != nil || len(entries) != 0 {
+		t.Fatalf("moved output directory changed: %v, %v", entries, err)
+	}
+}

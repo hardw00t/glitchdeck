@@ -131,7 +131,15 @@ type transportDialError struct{ error }
 
 func (e *transportDialError) Unwrap() error { return e.error }
 
-func (p *Proxy) noteRoundTripDial(client context.Context, gen uint64, authority string, reverse bool, err error) {
+type dialKind uint8
+
+const (
+	innerDial dialKind = iota
+	connectDial
+	replicaDial
+)
+
+func (p *Proxy) noteRoundTripDial(client context.Context, gen uint64, authority string, reverse bool, kind dialKind, err error) {
 	if err == nil {
 		return
 	}
@@ -139,12 +147,12 @@ func (p *Proxy) noteRoundTripDial(client context.Context, gen uint64, authority 
 	if !errors.As(err, &dial) {
 		return
 	}
-	p.noteDialResult(client, gen, authority, reverse, false, dial.error)
+	p.noteDialResult(client, gen, authority, reverse, kind, dial.error)
 }
 
 // dial_failed counts only request- or replay-visible failures. Background
 // attempts abandoned by the transport never write counters themselves.
-func (p *Proxy) noteDialResult(client context.Context, gen uint64, authority string, reverse, connect bool, err error) string {
+func (p *Proxy) noteDialResult(client context.Context, gen uint64, authority string, reverse bool, kind dialKind, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -154,7 +162,10 @@ func (p *Proxy) noteDialResult(client context.Context, gen uint64, authority str
 		return "client_cancel"
 	}
 	if errors.Is(err, errEgressDenied) {
-		p.countEgressDenial(connect)
+		p.countEgressDenial(kind == connectDial)
+		if kind == replicaDial {
+			p.replicaDialDenied++
+		}
 		p.retainDeniedHost(p.deniedHost(authority))
 		return "egress_denied"
 	}

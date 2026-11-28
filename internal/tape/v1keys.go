@@ -144,6 +144,12 @@ func yamlField(n *yaml.Node, key string) *yaml.Node {
 			if k != nil && k.Value == key {
 				return n.Content[i+1]
 			}
+			if k != nil && k.ShortTag() == "!!binary" {
+				var decoded string
+				if k.Decode(&decoded) == nil && decoded == key {
+					return n.Content[i+1]
+				}
+			}
 		}
 		for i := len(n.Content) - 2; i >= 0; i -= 2 {
 			if n.Content[i].Tag == "!!merge" {

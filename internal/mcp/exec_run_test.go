@@ -109,7 +109,7 @@ func TestExecRecordReplayExportGate(t *testing.T) {
 		return s
 	}
 	dir := t.TempDir()
-	opts := Options{Workdir: dir, AllowExec: true}
+	opts := Options{Workdir: dir, AllowExec: true, UpstreamAllow: []string{"unrelated.example.test"}}
 	command := []string{os.Args[0], "-test.run=^TestExecRecordReplayExportGate$"}
 	record := func(target, output string, redact bool) execReply {
 		return execSingle(t, opts, map[string]any{
@@ -121,17 +121,26 @@ func TestExecRecordReplayExportGate(t *testing.T) {
 	if r := record(up.URL, "recorded.yaml", false); r.Result.Content["ok"] != true || accepts.Load() != 1 {
 		t.Fatalf("record: %+v, accepts: %d", r, accepts.Load())
 	}
+	b, err := os.ReadFile(filepath.Join(dir, "recorded.yaml"))
+	if err != nil || strings.Contains(string(b), "unrelated.example.test") {
+		t.Fatalf("recording exposed unrelated server policy: %v", err)
+	}
+	replay := func(wantAccepts int32) {
+		t.Helper()
+		r := execSingle(t, opts, map[string]any{"command": command, "mode": "replay", "tape_path": "recorded.yaml"})
+		if r.Result.Content["ok"] != true || !strings.Contains(fmt.Sprint(r.Result.Content["stdout"]), "recorded response") || accepts.Load() != wantAccepts {
+			t.Fatalf("replay: %+v, accepts: %d", r, accepts.Load())
+		}
+	}
+	replay(1)
 	up.Close()
 	accepts.Store(0)
-	r := execSingle(t, opts, map[string]any{"command": command, "mode": "replay", "tape_path": "recorded.yaml"})
-	if r.Result.Content["ok"] != true || !strings.Contains(fmt.Sprint(r.Result.Content["stdout"]), "recorded response") || accepts.Load() != 0 {
-		t.Fatalf("replay: %+v, accepts: %d", r, accepts.Load())
-	}
+	replay(0)
 
 	secret := "sk-" + "ant-" + strings.Repeat("z", 24)
 	up = mock(secret)
-	r = record(up.URL, "blocked.yaml", false)
-	b, _ := json.Marshal(r)
+	r := record(up.URL, "blocked.yaml", false)
+	b, _ = json.Marshal(r)
 	if !r.Result.IsError || execErrorCode(r) != "EXPORT_BLOCKED" || strings.Contains(string(b), secret) {
 		t.Fatalf("expected blocked export without a credential: %+v", r)
 	}
@@ -141,7 +150,7 @@ func TestExecRecordReplayExportGate(t *testing.T) {
 	if r = record(up.URL, filepath.Join(dir, "redacted.yaml"), true); r.Result.Content["ok"] != true {
 		t.Fatalf("redacted export: %+v", r)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "redacted.yaml"))
+	b, err = os.ReadFile(filepath.Join(dir, "redacted.yaml"))
 	if err != nil || strings.Contains(string(b), secret) || !strings.Contains(string(b), "REDACTED") {
 		t.Fatalf("output not redacted: %v", err)
 	}

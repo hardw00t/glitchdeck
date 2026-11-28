@@ -44,10 +44,12 @@ func writeRecording(recording *ui.Recording, input tape.Tape, o Options) error {
 	doc.Assertions = append([]tape.Assertion(nil), input.Assertions...)
 	doc.TLSMITM = doc.TLSMITM || o.TLS
 	doc.UpstreamAllow = append([]string(nil), input.UpstreamAllow...)
-	for _, group := range o.UpstreamAllow {
-		for entry := range strings.SplitSeq(group, ",") {
-			if !strings.EqualFold(strings.TrimSpace(entry), "any") {
-				doc.UpstreamAllow = append(doc.UpstreamAllow, entry)
+	if !o.OmitRecordAllow {
+		for _, group := range o.UpstreamAllow {
+			for entry := range strings.SplitSeq(group, ",") {
+				if !strings.EqualFold(strings.TrimSpace(entry), "any") {
+					doc.UpstreamAllow = append(doc.UpstreamAllow, entry)
+				}
 			}
 		}
 	}

@@ -115,6 +115,29 @@ func TestRestrictedConfiguredReverseDialCountsAsDenial(t *testing.T) {
 	}
 }
 
+func TestDeniedOnlyCountsClientRequestsNotReplicas(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("restricted request reached upstream")
+	}))
+	defer upstream.Close()
+	target, _ := url.Parse(upstream.URL)
+	cfg := fault.Config{Rules: []fault.Rule{{ID: "copy", Enabled: true, Fault: fault.Fault{
+		Type: "dup-webhook", Params: map[string]any{"mode": "concurrent", "count": 2},
+	}}}}
+	p := New(target, cfg, nil)
+	defer p.Close()
+	p.SetOptions(Options{RequireUpstreamAllow: true})
+	r := dialAccountingRequest(http.MethodPost)
+	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 8080}))
+	p.ServeHTTP(httptest.NewRecorder(), r)
+	if err := p.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if stats := p.TrafficStats(); stats.EgressDenied != 2 || !stats.DeniedOnly() {
+		t.Fatalf("one client request and a denied replica: %+v", stats)
+	}
+}
+
 func dialAccountingRequest(method string) *http.Request {
 	r := httptest.NewRequest(method, "/webhook", strings.NewReader("{}"))
 	r.Host = "127.0.0.1:8080"

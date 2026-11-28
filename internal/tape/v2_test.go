@@ -51,6 +51,10 @@ func TestDecodeDeniedOnlyRequiresBoolean(t *testing.T) {
 			t.Errorf("value %s: %v", value, err)
 		}
 	}
+	doc := "version: 2\n!!binary ZXhwZWN0: {fail_on_denied_only: yes}\n"
+	if _, err := Decode(strings.NewReader(doc)); err == nil || !strings.Contains(err.Error(), "fail_on_denied_only") {
+		t.Fatalf("binary-tagged expect key: %v", err)
+	}
 }
 
 func TestDecodeFaultBoundsRequireIntegerScalars(t *testing.T) {

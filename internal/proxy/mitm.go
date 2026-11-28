@@ -102,7 +102,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		stop := context.AfterFunc(ctx, cancel)
 		upstream, err = p.dial(dialCtx, "tcp", r.Host)
 		stop()
-		failure := p.noteDialResult(dialCtx, gen, r.Host, false, true, err)
+		failure := p.noteDialResult(dialCtx, gen, r.Host, false, connectDial, err)
 		cancel()
 		if err != nil {
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)

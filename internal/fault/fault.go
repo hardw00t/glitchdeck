@@ -136,6 +136,9 @@ func Validate(c Config) error {
 				if Int(r.Fault.Params, "status", 429) != 429 {
 					return invalidRule(r.ID, "status", `param "status": stripe requires 429`)
 				}
+				if String(r.Fault.Params, "body", "") != "" {
+					return invalidRule(r.ID, "body", `param "body": stripe uses the Stripe error envelope`)
+				}
 			default:
 				return invalidParam(r.ID, r.Fault.Type, "provider", "")
 			}

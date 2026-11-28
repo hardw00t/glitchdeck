@@ -14,8 +14,10 @@ import (
 
 // Destination retains the supplied parent directory across child execution.
 type Destination struct {
-	root *os.Root
-	name string
+	root       *os.Root
+	name       string
+	scope      *os.Root
+	scopedPath string
 }
 
 func OpenDestination(path string) (*Destination, error) {
@@ -27,7 +29,12 @@ func OpenDestinationIn(root *os.Root, path string) (*Destination, error) {
 	if !filepath.IsLocal(path) {
 		return nil, fs.ErrInvalid
 	}
-	return openDestination(path, root.OpenRoot)
+	destination, err := openDestination(path, root.OpenRoot)
+	if err != nil {
+		return nil, err
+	}
+	destination.scope, destination.scopedPath = root, path
+	return destination, nil
 }
 
 func openDestination(path string, openRoot func(string) (*os.Root, error)) (*Destination, error) {
@@ -103,6 +110,19 @@ func (d *Destination) Same(other *Destination, input ...os.FileInfo) (bool, erro
 }
 
 func (d *Destination) Write(data []byte) error {
+	if d.scope != nil {
+		original, err := d.root.Stat(".")
+		if err != nil {
+			return err
+		}
+		current, err := d.scope.Stat(filepath.Dir(d.scopedPath))
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(original, current) {
+			return fs.ErrInvalid
+		}
+	}
 	var token [16]byte
 	if _, err := rand.Read(token[:]); err != nil {
 		return err
@@ -120,6 +140,9 @@ func (d *Destination) Write(data []byte) error {
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if d.scope != nil {
+		return d.scope.Rename(filepath.Join(filepath.Dir(d.scopedPath), name), d.scopedPath)
 	}
 	return d.root.Rename(name, d.name)
 }

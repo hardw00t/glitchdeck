@@ -225,7 +225,7 @@ These examples opt in to command execution; omit `--allow-exec` to leave it disa
 | --- | --- |
 | `tcp-rst` | Reset the TCP connection before headers or after a byte budget |
 | `dup-webhook` | Replay a buffered request in staggered (`sequential`), simultaneous (`concurrent`), or commit-then-retry (`timeout_retry`) mode |
-| `rate-limit` | Return a status and `Retry-After`. Explicit `retry_after_sec` wins; otherwise round `retry_after_ms` up to whole seconds (minimum 1), or use 5 seconds if neither is set. `provider` accepts `none`, `openai`, `anthropic`, `gemini`, or `stripe`; `reset_sec` and `burst` configure provider reset and retry-storm behavior. Stripe uses HTTP 429 and `Stripe-Rate-Limited-Reason: global-rate`. |
+| `rate-limit` | Return a status and `Retry-After`. Explicit `retry_after_sec` wins; otherwise round `retry_after_ms` up to whole seconds (minimum 1), or use 5 seconds if neither is set. `provider` accepts `none`, `openai`, `anthropic`, `gemini`, or `stripe`; `reset_sec` and `burst` configure provider reset and retry-storm behavior. Stripe requires HTTP 429 and uses its own JSON body and `Stripe-Rate-Limited-Reason: global-rate`. |
 | `byte-trickle` | Pace response chunks and optionally stall once |
 | `latency-wave` | Add seeded sine, spike, or jitter delay |
 | `ws-glitch` | Drop, delay, corrupt, truncate, or abnormally close `data`, `control`, or `all` frames |
@@ -247,7 +247,7 @@ The ten tools are `proxy_start`, `proxy_stop`, `fault_set`, `fault_clear`, `wire
 
 `exec_run` takes an argv array, not a shell command string; inspect `ok` in its report for assertion failures. Live remote targets require the server's `--upstream-allow`; an MCP call can never widen it. The `cwd` is resolved within the workdir, but a writable symlink can be swapped between validation and process start (TOCTOU). Windows process cleanup is best-effort and does not guarantee stopping grandchildren.
 
-Omit `mode` for passthrough, or use `"record"` with `tape_out` inside the workdir (relative paths are resolved from the server workdir, not `cwd`). Record uses the CLI export gate: detected secrets block the write with `EXPORT_BLOCKED`; set `redact_secrets: true` to redact supported secrets before writing. Use `"replay"` with the recorded `tape_path` to serve cassettes without proxy egress, including for remote origins. Replay does not restrict direct sockets opened by the child.
+Omit `mode` for passthrough, or use `"record"` with `tape_out` inside the workdir (relative paths are resolved from the server workdir, not `cwd`). Record uses the CLI export gate: detected secrets block the write with `EXPORT_BLOCKED`; set `redact_secrets: true` to redact supported secrets before writing. Use `"replay"` with the recorded `tape_path` to serve cassettes without proxy egress, including for remote origins. Run replay on a trusted host: its loopback listeners are accessible to other local processes, and replay does not restrict direct sockets opened by the child.
 
 `tape_export` returns v3 YAML when it contains cassettes and v2 otherwise. Request `format: "v1"` or `"v2"` to omit cassettes from inline output; the scanner still checks them before conversion. The workdir-rooted `out_path` option is limited to request-only recordings; recordings with cassettes are inline only. Incomplete exports report `replayable: false`.
 

@@ -307,7 +307,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		transport := p.transportFor(replayCtx, r.ProtoMajor == 2 && q.URL.Scheme == "http")
 		resp, err = transport.RoundTrip(q)
 		if origin, _ := r.Context().Value(replayDialOriginKey{}).(*replayDialOrigin); origin != nil && (origin.client.Err() == nil || origin.completed.Load()) {
-			p.noteRoundTripDial(replayCtx, gen, q.URL.Host, origin.reverse, err)
+			p.noteRoundTripDial(replayCtx, gen, q.URL.Host, origin.reverse, replicaDial, err)
 		}
 	}
 	if clock != nil {
