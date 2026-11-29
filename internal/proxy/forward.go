@@ -39,6 +39,7 @@ type Options struct {
 	RequireUpstreamAllow bool
 	AllowLoopbackEgress  bool
 	SuppressStderr       bool
+	SigningEnabled       bool
 	CassetteUpstream     func(*http.Request) (*http.Response, error)
 	RewriteRequest       func(*http.Request)
 }
@@ -407,6 +408,7 @@ func (p *Proxy) transportFor(ctx context.Context, h2c bool) *http.Transport {
 func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
 	t := &http.Transport{
 		DisableCompression: true,
+		DisableKeepAlives:  p.options.SigningEnabled || p.signingConfigured,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := p.dialWithPolicy(ctx, network, address, restrict)
 			if err != nil {

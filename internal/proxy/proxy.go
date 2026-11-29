@@ -89,10 +89,18 @@ func (e *CassetteError) Error() string {
 func (p *Proxy) CassetteFailure() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err, ok := p.cassetteFailure.(*CassetteError); ok && err.Path != "" {
+		if sensitive := p.SigningSensitive(); sensitive.Active() && sensitive.Matches(err.Path) {
+			return &CassetteError{Kind: err.Kind, Method: err.Method}
+		}
+	}
 	return p.cassetteFailure
 }
 
 func (p *Proxy) failCassette(kind, method, path string) *CassetteError {
+	if sensitive := p.SigningSensitive(); sensitive.Active() && sensitive.Matches(path) {
+		path = ""
+	}
 	err := &CassetteError{Kind: kind, Method: method, Path: path}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -274,6 +282,7 @@ type Proxy struct {
 	ShouldCaptureResponse func(uint64) bool
 	OnResponse            func(ResponseRecord)
 	signingSensitive      atomic.Pointer[signing.Sensitive]
+	signingConfigured     bool // guarded by mu; stays enabled for the proxy lifetime
 	ReserveResponseBytes  func(uint64, int) int
 	ReserveRequestBytes   func(uint64, int) int
 	OnClientFrame         func(uint64, []byte)
@@ -351,6 +360,18 @@ func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
 			}
 		}
 	}
+	if slices.ContainsFunc(c.Rules, func(rule fault.Rule) bool {
+		_, ok := rule.Fault.Params["signing"]
+		return rule.Fault.Type == "dup-webhook" && ok
+	}) {
+		p.mu.Lock()
+		if !p.signingConfigured {
+			p.signingConfigured = true
+			closeIdleTransports(p.transports)
+			p.transports = [8]*http.Transport{}
+		}
+		p.mu.Unlock()
+	}
 	registerSigningKeys(&c, p.SigningSensitive())
 	p.cfg.Store(&c)
 	return p.seq.Load() + 1
@@ -391,12 +412,16 @@ func (p *Proxy) TrafficStats() TrafficStats {
 	connects, requests := p.connects.Load(), int64(p.requests.Load())
 	innerDenied := p.innerEgressDenied.Load()
 	reverseFailed := p.reverseDialFailed.Load()
+	hosts := slices.Clone(p.deniedHosts)
+	if sensitive := p.SigningSensitive(); len(hosts) != 0 && sensitive.Active() {
+		hosts = slices.DeleteFunc(hosts, sensitive.Matches)
+	}
 	return TrafficStats{RequestsTotal: requests, Connects: connects, InnerRequests: requests - connects,
 		InterceptedOK: p.interceptedOK.Load(), TLSRejected: p.tlsRejected.Load(),
 		InnerUsable: p.innerUsable.Load(), InterceptedEmpty: p.interceptedEmpty.Load(),
 		PassthroughOK: p.passthroughOK.Load(), BlindOK: p.blindOK.Load(),
 		EgressDenied: p.connectEgressDenied.Load() + innerDenied + p.replayDenied, InnerEgressDenied: innerDenied,
-		ReplayAdmissionDenied: p.replayDenied, EgressDeniedHosts: slices.Clone(p.deniedHosts),
+		ReplayAdmissionDenied: p.replayDenied, EgressDeniedHosts: hosts,
 		replicaDialDenied: p.replicaDialDenied,
 		DialFailed:        p.dialFailed.Load(), ReverseDialFailed: reverseFailed}
 }
@@ -559,18 +584,14 @@ func (p *Proxy) Drain(ctx context.Context) error {
 
 type reverseTargetKey struct{}
 
-func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding string) string {
-	reason := "encoding_unsupported:" + encoding
+func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule) string {
+	reason := "encoding_unsupported"
 	p.mu.Lock()
 	if gen != p.generation {
 		p.mu.Unlock()
 		return reason
 	}
 	stats := p.stats[rule.ID]
-	// Upstream-controlled encodings cannot grow a rule's stats indefinitely.
-	if len(stats.SkipReasons) >= 16 && stats.SkipReasons[reason] == 0 {
-		reason = "encoding_unsupported:other"
-	}
 	stats.skip(reason)
 	p.stats[rule.ID] = stats
 	first := !p.sseEncodingWarned[rule.ID]
@@ -583,7 +604,7 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding string
 	report := first && !p.options.SuppressStderr
 	p.mu.Unlock()
 	if report {
-		fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding %s is not decodable (stdlib supports gzip/deflate)\n", rule.ID, encoding)
+		fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", rule.ID)
 	}
 	return reason
 }
@@ -902,6 +923,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var streamedBytes atomic.Int64
 	var previewMu sync.Mutex
 	var preview []byte
+	previewComplete := false
 	var upstreamHeaders http.Header
 	var grpcStatus *int
 	grpcSource, grpcMessage := "proxy", ""
@@ -917,9 +939,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				p.publishDeniedRequest(gen, seq, status, deniedHost, nil, streamedBytes.Load(), n)
 				return
 			}
-			previewMu.Lock()
-			snippet := string(preview)
-			previewMu.Unlock()
+			sensitive := p.SigningSensitive()
+			active := sensitive.Active()
+			var snippet string
+			if active {
+				if previewComplete && scannablePreview(r) {
+					snippet = p.signingPreview(string(body), true)
+				}
+				snippet = snippet[:min(len(snippet), 256)]
+			} else {
+				previewMu.Lock()
+				snippet = string(preview)
+				previewMu.Unlock()
+			}
 			if isGRPC {
 				p.grpcEvent(gen, seq, r, status, grpcStatus, grpcSource, grpcMessage, kind, action, h2Error, ruleID, applied, grpcIn.Count(), grpcOut.Count(), start)
 			}
@@ -934,9 +966,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.publish(gen, "http_req", map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,
-				"fault": kind, "replay_index": 0, "request_headers": inspectorHeaders(r.Header),
+				"fault": kind, "replay_index": 0, "request_headers": inspectorHeaders(r.Header, sensitive, active),
 				"applied": applied, "rule_id": ruleID,
-				"response_headers": inspectorHeaders(upstreamHeaders), "body_snippet": snippet,
+				"response_headers": inspectorHeaders(upstreamHeaders, sensitive, active), "body_snippet": snippet,
 				"proto": r.Proto, "protocol": protocol, "scheme": scheme, "host": host, "stream_id": streamID, "sse": isSSE,
 				"sse_events": sseEvents, "grpc_status": grpcStatus, "fault_action": action, "fault_skipped": skip, "end": end, "run_id": runID, "tunnel": tunnel,
 			})
@@ -1121,6 +1153,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, message, status)
 			return
 		}
+		previewComplete = true
 		if isGRPC {
 			_, _ = grpcIn.Write(body)
 		}
@@ -1636,7 +1669,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				resp.Header.Set("X-Glitchdeck-Decoded", decoded)
 			default:
-				skip = p.skipUnsupportedSSE(gen, rule, encoding)
+				skip = p.skipUnsupportedSSE(gen, rule)
+				encoding = skip
+				upstreamHeaders = upstreamHeaders.Clone()
+				upstreamHeaders.Set("Content-Encoding", skip)
 				rule = nil
 			}
 		}
@@ -1833,10 +1869,10 @@ func (w flushWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func inspectorHeaders(h http.Header) map[string]string {
+func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) map[string]string {
 	var out map[string]string
 	for _, k := range [...]string{"Accept", "Content-Type", "Content-Length", "Content-Encoding", "Retry-After", "X-Glitchdeck-Fault"} {
-		if v := h.Get(k); v != "" {
+		if v := h.Get(k); v != "" && (!active || !sensitive.Matches(v)) {
 			if out == nil {
 				out = make(map[string]string)
 			}

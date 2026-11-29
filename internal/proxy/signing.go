@@ -3,12 +3,53 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"mime"
+	"net/http"
+	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
+
+func (p *Proxy) signingPreview(body string, complete bool) string {
+	if sensitive := p.SigningSensitive(); sensitive.Active() {
+		if !complete || sensitive.Matches(body) {
+			return ""
+		}
+		if strings.ContainsRune(body, '\\') {
+			// Decode each token so duplicate JSON keys cannot hide an earlier value.
+			decoder := json.NewDecoder(strings.NewReader(body))
+			decoder.UseNumber()
+			for {
+				token, err := decoder.Token()
+				if err != nil {
+					break
+				}
+				if text, ok := token.(string); ok && sensitive.Matches(text) {
+					return ""
+				}
+			}
+		}
+	}
+	return body
+}
+
+func scannablePreview(r *http.Request) bool {
+	if encoding := strings.TrimSpace(r.Header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return false
+	}
+	if unscannableEncoding(r.Header, r.TransferEncoding) {
+		return false
+	}
+	if contentType := r.Header.Get("Content-Type"); contentType != "" {
+		media, _, err := mime.ParseMediaType(contentType)
+		return err == nil && (media == "text/plain" || media == "application/x-www-form-urlencoded" ||
+			media == "application/json" || strings.HasSuffix(media, "+json"))
+	}
+	return true
+}
 
 func (p *Proxy) resetSigningRegistry() {
 	registry := new(signing.Sensitive)

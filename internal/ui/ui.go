@@ -34,6 +34,7 @@ type Options struct {
 	Target, Listen, UI, DemoURL, ProxyAuth string
 	Recording                              *Recording
 	IgnoreJSONPaths                        []string
+	BlockLiveSigning                       bool
 }
 
 type control struct {
@@ -269,7 +270,12 @@ func (c *control) changed(cfg fault.Config) map[string]any {
 	return state
 }
 
+var errLiveSigning = errors.New("live signing requires child output protection; start exec with a signing-enabled tape")
+
 func (c *control) set(cfg fault.Config) (map[string]any, error) {
+	if c.BlockLiveSigning && (tape.Tape{Rules: cfg.Rules}).HasSigning() {
+		return nil, errLiveSigning
+	}
 	if err := fault.Validate(cfg); err != nil {
 		return nil, err
 	}
@@ -427,6 +433,10 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 
 func (c *control) importTape(w http.ResponseWriter, r *http.Request) {
 	doc, err := tape.Decode(http.MaxBytesReader(w, r.Body, maxInput))
+	if c.BlockLiveSigning && doc.HasSigning() {
+		respondConfig(w, nil, errLiveSigning)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return

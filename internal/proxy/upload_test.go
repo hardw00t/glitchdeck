@@ -443,3 +443,65 @@ func TestUploadInspectorBytesAndPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestSigningRequestPreviewScreensBeforeTruncation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	defer upstream.Close()
+	target, _ := url.Parse(upstream.URL)
+	bus := telemetry.New()
+	p := New(target, fault.Config{Rules: []fault.Rule{{
+		ID: "buffered", Enabled: true, Match: fault.Match{PathPrefix: "/buffered"},
+		Fault: fault.Fault{Type: "dup-webhook", Params: map[string]any{"count": 2}},
+	}}}, bus)
+	defer p.Close()
+	digest := strings.Repeat("c", 64)
+	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
+	endpoint := "http://" + listenProxy(t, p)
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, tc := range []struct{ name, path, body, want string }{
+		{"streaming", "/streaming", strings.Repeat("x", 240) + digest, ""},
+		{"buffered", "/buffered", strings.Repeat("x", 240) + digest, ""},
+		{"escaped JSON", "/buffered", `{"value":"` + strings.Repeat("x", 230) + strings.ReplaceAll(digest, "c", `\u0063`) + `","value":"safe"}`, ""},
+		{"safe JSON", "/buffered", `{"value":"safe"}`, `{"value":"safe"}`},
+		{"opaque multipart", "/buffered", "body in an unscannable representation", ""},
+	} {
+		bus.Clear()
+		req, err := http.NewRequestWithContext(t.Context(), "POST", endpoint+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal("could not construct upload")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tc.name == "opaque multipart" {
+			req.Header.Set("Content-Type", "multipart/mixed; boundary=part")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal("upload failed")
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected upload status: %d", resp.StatusCode)
+		}
+		if err := p.Wait(t.Context()); err != nil {
+			t.Fatal("proxy did not finish request")
+		}
+		found := false
+		for _, event := range bus.History(10) {
+			var row struct {
+				Index   int    `json:"replay_index"`
+				Preview string `json:"body_snippet"`
+			}
+			if event.Type == "http_req" && json.Unmarshal(event.Data, &row) == nil && row.Index == 0 {
+				found = true
+				if row.Preview != tc.want {
+					t.Errorf("%s: request preview was not safely screened", tc.name)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing request event")
+		}
+	}
+}

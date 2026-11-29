@@ -62,6 +62,51 @@ func encodedSSEEnd(t *testing.T, p *Proxy, bus *telemetry.Bus) map[string]any {
 	return nil
 }
 
+func TestSigningSSEPreviewScreensBeforeClipping(t *testing.T) {
+	digest := strings.Repeat("d", 64)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		meta := strings.Repeat("x", 240) + digest
+		_, _ = io.WriteString(w, "event: "+meta+"\nid: "+meta+"\ndata: "+strings.Repeat("x", 100)+digest+"\n\n")
+	}))
+	defer up.Close()
+	p, bus := newEncodedSSEProxy(t, up.URL, encodedSSEConfig(map[string]any{"action": "stall", "stall_ms": 0}))
+	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
+	resp, err := http.Get("http://" + listenProxy(t, p) + "/")
+	if err != nil {
+		t.Fatal("SSE request failed")
+	}
+	_, readErr := io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || readErr != nil {
+		t.Fatal("SSE response did not complete")
+	}
+	if err := p.Wait(t.Context()); err != nil {
+		t.Fatal("proxy did not finish SSE request")
+	}
+	for _, event := range bus.History(32) {
+		if event.Type != "sse_event" {
+			continue
+		}
+		var row struct {
+			Kind    string `json:"kind"`
+			Preview string `json:"preview"`
+			Event   string `json:"event"`
+			ID      string `json:"id"`
+		}
+		if json.Unmarshal(event.Data, &row) != nil {
+			t.Fatal("invalid SSE event")
+		}
+		if row.Kind == "event" {
+			if row.Preview != "" || row.Event != "" || row.ID != "" {
+				t.Fatal("SSE preview retained sensitive content")
+			}
+			return
+		}
+	}
+	t.Fatal("missing SSE event")
+}
+
 func TestSSEDecodeCompressed(t *testing.T) {
 	for _, tc := range []struct {
 		name, wire, decoded, action string
@@ -242,6 +287,7 @@ func TestSSEEncodedPassthroughAndWarning(t *testing.T) {
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
 	for _, enc := range []string{"gzip", "br", "br", "b-other"} {
+		bus.Clear()
 		resp, err := client.Get(endpoint + "/" + enc)
 		if err != nil {
 			t.Fatal(err)
@@ -251,28 +297,25 @@ func TestSSEEncodedPassthroughAndWarning(t *testing.T) {
 		want := br
 		if enc == "gzip" {
 			want = gz
-			if end := encodedSSEEnd(t, p, bus); end["encoding"] != "gzip" || end["inspected"] != false {
-				t.Fatalf("end: %v", end)
-			}
+		}
+		wantEncoding := enc
+		if enc != "gzip" {
+			wantEncoding = "encoding_unsupported"
+		}
+		if end := encodedSSEEnd(t, p, bus); end["encoding"] != wantEncoding || end["inspected"] != false {
+			t.Fatal("unexpected SSE encoding diagnostic")
 		}
 		if err != nil || !bytes.Equal(body, want) || resp.Header.Get("Content-Encoding") != enc || resp.ContentLength != int64(len(want)) {
 			t.Fatalf("%s response %v %x %v", enc, resp.Header, body, err)
 		}
 	}
 	stats := p.Stats()["stream"]
-	if stats.Matched != 3 || stats.Applied != 0 || stats.Skipped != 3 || stats.SkipReasons["encoding_unsupported:br"] != 2 || stats.SkipReasons["encoding_unsupported:b-other"] != 1 {
-		t.Fatalf("stats: %+v", stats)
-	}
-	for i := range 32 {
-		p.skipUnsupportedSSE(0, &cfg.Rules[0], fmt.Sprintf("b-%d", i))
-	}
-	stats = p.Stats()["stream"]
-	if len(stats.SkipReasons) > 17 || stats.SkipReasons["encoding_unsupported:other"] == 0 || stats.Skipped != 35 {
-		t.Fatalf("unsupported encoding cardinality is not bounded: %+v", stats)
+	if stats.Matched != 3 || stats.Applied != 0 || stats.Skipped != 3 || stats.SkipReasons["encoding_unsupported"] != 3 || len(stats.SkipReasons) != 1 {
+		t.Fatal("unsupported encoding stats are not categorical")
 	}
 	log, err := os.ReadFile(logFile.Name())
-	if err != nil || string(log) != "rule stream: SSE fault skipped, upstream Content-Encoding br is not decodable (stdlib supports gzip/deflate)\n" {
-		t.Fatalf("warning %q: %v", log, err)
+	if err != nil || string(log) != "rule stream: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n" {
+		t.Fatal("unexpected unsupported encoding warning")
 	}
 }
 

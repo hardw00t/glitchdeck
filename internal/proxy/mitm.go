@@ -137,10 +137,14 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		if secured, spec, ok := f.intercept(c, rw.Reader, r.Host, host, p.options.MITMALPN, func(name string, err error) {
 			p.tlsRejected.Add(1)
 			rejected = true
-			if !p.options.SuppressStderr {
-				fmt.Fprintf(os.Stderr, "tls_handshake_failed: host=%q sni=%q: %q\n", r.Host, name, err)
+			authority, message := r.Host, err.Error()
+			if sensitive := p.SigningSensitive(); sensitive.Active() && (sensitive.Matches(authority) || sensitive.Matches(name) || sensitive.Matches(message)) {
+				authority, name, message = "", "", "tls_handshake_failed"
 			}
-			p.publish(gen, "tls_handshake_failed", map[string]any{"host": r.Host, "sni": name, "error": err.Error(), "ts_ms": start.UnixMilli()})
+			if !p.options.SuppressStderr {
+				fmt.Fprintf(os.Stderr, "tls_handshake_failed: host=%q sni=%q: %q\n", authority, name, message)
+			}
+			p.publish(gen, "tls_handshake_failed", map[string]any{"host": authority, "sni": name, "error": message, "ts_ms": start.UnixMilli()})
 		}); ok {
 			seen := new(atomic.Bool)
 			spec.innerSeen = seen

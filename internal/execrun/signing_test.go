@@ -3,14 +3,17 @@ package execrun
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
@@ -160,4 +163,122 @@ expect:
 			t.Fatalf("missing secret did not fail closed and report the environment name (exit=%d)", r.ExitCode)
 		}
 	})
+}
+
+func TestExecControlRejectsLiveSigningWithoutOutputProtection(t *testing.T) {
+	const child = "GD241_CONTROL_CHILD"
+	const rule = `{"id":"delivery","enabled":true,"fault":{"type":"dup-webhook","params":{"signing":{"scheme":"stripe","secret_env":"GD241_TEST_KEY"}}}}`
+	if os.Getenv(child) != "" {
+		for _, change := range []struct{ method, path, body string }{
+			{"POST", "/api/faults", strings.Replace(rule, `"delivery"`, `"new-rule"`, 1)},
+			{"POST", "/api/faults", rule},
+			{"PUT", "/api/faults/delivery", rule},
+			{"PATCH", "/api/faults/delivery", `{"params":{"signing":{"scheme":"stripe","secret_env":"GD241_TEST_KEY"}}}`},
+			{"PUT", "/api/faults", `{"rules":[` + rule + `]}`},
+			{"POST", "/api/tape/import", `{"version":2,"target":"demo","rules":[` + rule + `]}`},
+			{"POST", "/api/tape/import", `{"version":2,"target":"demo","rules":[` + rule + `,` + rule + `]}`},
+		} {
+			req, err := http.NewRequestWithContext(t.Context(), change.method, os.Getenv("GLITCHDECK_UI_URL")+change.path, strings.NewReader(change.body))
+			if err != nil {
+				t.Fatal("could not construct control request")
+			}
+			req.Header.Set("Accept", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal("control request failed")
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || err != nil ||
+				!strings.Contains(string(body), "child output protection") ||
+				strings.Contains(string(body), "GD241_TEST_KEY") || strings.Contains(string(body), "delivery") ||
+				strings.Contains(string(body), "new-rule") {
+				t.Errorf("%s %s: expected a fixed signing rejection, got status %d", change.method, change.path, resp.StatusCode)
+			}
+		}
+		return
+	}
+
+	t.Setenv(child, "1")
+	doc, err := tape.Decode(strings.NewReader(`version: 2
+target: demo
+rules: [{id: delivery, enabled: false, fault: {type: dup-webhook}}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := Run(t.Context(), doc, Options{UI: "127.0.0.1:0", JSON: true, AllowZeroTraffic: true,
+		Command: []string{os.Args[0], "-test.run=^TestExecControlRejectsLiveSigningWithoutOutputProtection$"}})
+	if !report.OK {
+		t.Fatalf("control checks failed: exit=%d\n%s", report.ExitCode, report.Exec.StdoutTail)
+	}
+}
+
+func TestSignedExecReportOmitsChildArgv(t *testing.T) {
+	const env = "GD241_TEST_KEY"
+	secret := strings.Repeat("sample", 5)
+	t.Setenv(env, secret)
+	doc, err := tape.Decode(strings.NewReader(`version: 2
+target: demo
+rules: [{id: delivery, enabled: false, fault: {type: dup-webhook, params: {signing: {scheme: stripe, secret_env: GD241_TEST_KEY}}}}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		cmd  []string
+		code int
+	}{
+		{"started", []string{os.Args[0], "-test.run=^$", "--", secret}, 0},
+		{"startup failure", []string{filepath.Join(t.TempDir(), secret), secret}, 127},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := Run(t.Context(), doc, Options{Command: tc.cmd, JSON: true, AllowZeroTraffic: true})
+			data, err := json.Marshal(report)
+			if err != nil || report.ExitCode != tc.code || strings.Contains(string(data), secret) || len(report.Exec.Cmd) > 1 {
+				t.Fatalf("unexpected exit or command data exposed (exit=%d)", report.ExitCode)
+			}
+		})
+	}
+}
+
+func TestSigningTransportsDoNotReuseIdleConnections(t *testing.T) {
+	for _, signed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("signing=%t", signed), func(t *testing.T) {
+			var mu sync.Mutex
+			peers := map[string][]string{}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				peers[r.URL.Path] = append(peers[r.URL.Path], r.RemoteAddr)
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer upstream.Close()
+
+			doc := tape.Tape{Target: upstream.URL}
+			if signed {
+				doc.Script = []tape.Step{{HTTP: &tape.HTTP{
+					Signing: &signing.Config{Scheme: "stripe", SecretEnv: "GD241_TEST_KEY"},
+				}}}
+			}
+			for range 2 {
+				doc.Assertions = append(doc.Assertions,
+					tape.Assertion{HTTPGet: "/direct", Direct: true, ExpectStatus: http.StatusNoContent},
+					tape.Assertion{HTTPGet: "/proxied", ExpectStatus: http.StatusNoContent})
+			}
+			report := Run(t.Context(), doc, Options{AllowZeroTraffic: true, JSON: true, Command: []string{os.Args[0], "-test.run=^$"}})
+			if !report.OK {
+				t.Fatalf("assertions failed: exit=%d", report.ExitCode)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, path := range []string{"/direct", "/proxied"} {
+				got := peers[path]
+				if len(got) != 2 || (got[0] != got[1]) != signed {
+					t.Errorf("%s: expected two requests with connection reuse=%t", path, !signed)
+				}
+			}
+		})
+	}
 }

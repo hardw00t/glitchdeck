@@ -222,7 +222,7 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		}
 		var id any
 		if f.ID != nil {
-			id = clip(*f.ID, 256)
+			id = clip(p.signingPreview(*f.ID, true), 256)
 		}
 		frameKind := "event"
 		if !f.Dispatch {
@@ -238,9 +238,9 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		p.publish(gen, "sse_event", map[string]any{
 			"seq": seq, "stream_id": stream, "run_id": run, "kind": frameKind,
 			"event_index": index, "ts_ms": time.Now().UnixMilli(), "t_rel_ms": time.Since(start).Milliseconds(),
-			"event": clip(eventName, 256), "id": id, "data_bytes": len(f.Data), "raw_bytes": len(f.Raw), "is_done": f.IsDone(),
+			"event": clip(p.signingPreview(eventName, true), 256), "id": id, "data_bytes": len(f.Data), "raw_bytes": len(f.Raw), "is_done": f.IsDone(),
 			"applied": current != "none", "fault_id": faultID,
-			"fault": kind, "action": current, "stall_ms": delay, "preview": clip(f.Data, 120), "provider": provider,
+			"fault": kind, "action": current, "stall_ms": delay, "preview": clip(p.signingPreview(f.Data, false), 120), "provider": provider,
 		})
 	}
 	inject := func() {

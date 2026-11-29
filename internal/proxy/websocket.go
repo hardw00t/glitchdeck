@@ -390,7 +390,7 @@ func (p *Proxy) pump(ctx context.Context, src io.Reader, dst *wsWriter, masked b
 			p.callback(gen, func() { p.OnServerFrame(seq, action, f.Opcode) })
 		}
 		preview := ""
-		if f.Opcode == 1 {
+		if f.Opcode == 1 && (!p.SigningSensitive().Active() || p.signingPreview(string(f.Payload), f.Fin) != "") {
 			snippet := f.Payload[:min(len(f.Payload), 80)]
 			if utf8.Valid(snippet) {
 				preview = string(snippet)

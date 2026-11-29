@@ -811,12 +811,12 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 		}
 	}()
-	opts := proxy.Options{CA: ca, UpstreamCA: upstreamRoots, UpstreamAllow: t.UpstreamAllow, TLSPassthrough: t.TLSPassthrough, Demo: isDemo, RequireUpstreamAllow: true}
+	redactDiagnostics := t.HasSigning()
+	opts := proxy.Options{CA: ca, UpstreamCA: upstreamRoots, UpstreamAllow: t.UpstreamAllow, TLSPassthrough: t.TLSPassthrough, Demo: isDemo, RequireUpstreamAllow: true, SigningEnabled: redactDiagnostics}
 	if replay {
 		opts.CassetteUpstream = t.CassetteUpstream()
 	}
 	p.SetOptions(opts)
-	redactDiagnostics := t.HasSigning()
 	transportError := func(err error) error {
 		if redactDiagnostics {
 			return errors.New("transport failure on signing-enabled tape")
@@ -1067,7 +1067,11 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				stepClient.CheckRedirect = client.CheckRedirect
 				if !c.Apply(req.Header, []byte(s.HTTP.Body), p.SigningSensitive()) {
 					tr.CloseIdleConnections()
-					return []Result{{Name: s.Name, Failures: []string{signing.MissingSecret + ": " + c.SecretEnv}}}, nil
+					message := signing.MissingSecret
+					if c.Validate("signing") == nil {
+						message += ": " + c.SecretEnv
+					}
+					return []Result{{Name: s.Name, Failures: []string{message}}}, nil
 				}
 			}
 			resp, e := stepClient.Do(req)

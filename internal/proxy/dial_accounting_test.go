@@ -18,6 +18,36 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/testutil"
 )
 
+func TestDeniedHostDropsRegisteredSigningValue(t *testing.T) {
+	p := New(nil, fault.Config{}, nil)
+	defer p.Close()
+	digest := strings.Repeat("a", 64)
+	p.noteEgressDenial(digest+".test:443", false)
+	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
+	p.noteEgressDenial("user:"+digest+"@public.test:443", false)
+	p.noteEgressDenial(digest+".test:443", false)
+	stats := p.TrafficStats()
+	if stats.EgressDenied != 3 || len(stats.EgressDeniedHosts) != 0 {
+		t.Fatal("denial retained sensitive authority or lost count")
+	}
+}
+
+func TestCassetteMissDropsRegisteredSigningValue(t *testing.T) {
+	p := New(nil, fault.Config{}, nil)
+	defer p.Close()
+	digest := strings.Repeat("a", 64)
+	path := "/" + strings.ReplaceAll(digest, "a", "%61")
+	p.failCassette("cassette_ambiguous", "GET", path)
+	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
+	err := p.failCassette("cassette_ambiguous", "GET", path)
+	if err.Kind != "cassette_ambiguous" || err.Path != "" {
+		t.Fatal("cassette failure exposed a registered path")
+	}
+	if report, ok := p.CassetteFailure().(*CassetteError); !ok || report.Kind != "cassette_ambiguous" || report.Path != "" {
+		t.Fatal("cassette report did not filter a path retained before registration")
+	}
+}
+
 func TestDeniedHostSnapshotBoundsAndReset(t *testing.T) {
 	p := New(nil, fault.Config{}, nil)
 	defer p.Close()

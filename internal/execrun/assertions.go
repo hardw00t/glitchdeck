@@ -38,7 +38,8 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		return nil
 	}
 	private := limits != nil
-	redact := private || t.HasSigning()
+	signingEnabled := t.HasSigning()
+	redact := private || signingEnabled
 	out := make([]tape.Result, 0, len(t.Assertions))
 	add := func(r tape.Result) {
 		if private {
@@ -47,8 +48,11 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		out = append(out, r)
 	}
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if private || len(roots) > 0 && roots[0] != nil {
+	if signingEnabled || private || len(roots) > 0 && roots[0] != nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if signingEnabled {
+			transport.DisableKeepAlives = true
+		}
 		if private {
 			transport.Proxy = nil
 		}

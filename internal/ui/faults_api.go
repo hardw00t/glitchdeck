@@ -28,6 +28,10 @@ func (c *control) mutateFault(w http.ResponseWriter, r *http.Request) {
 			faultError(w, r, 400, "invalid_rule", id, "", err)
 			return
 		}
+		if _, signed := rule.Fault.Params["signing"]; c.BlockLiveSigning && signed {
+			invalidFault(w, r, "", errLiveSigning)
+			return
+		}
 		if r.Method == http.MethodPost {
 			id = rule.ID
 		} else if rule.ID != "" && rule.ID != id {
@@ -92,6 +96,9 @@ func faultError(w http.ResponseWriter, r *http.Request, status int, code, id, pa
 
 func invalidFault(w http.ResponseWriter, r *http.Request, id string, err error) {
 	code, param := "invalid_rule", ""
+	if errors.Is(err, errLiveSigning) {
+		id = ""
+	}
 	var validation *fault.ValidationError
 	if errors.As(err, &validation) {
 		code, id, param = validation.Code, validation.RuleID, validation.Param

@@ -20,6 +20,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/h2tap"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
 	"golang.org/x/net/http2/hpack"
@@ -165,6 +166,15 @@ func TestTLSInterceptNegotiatesHTTP2(t *testing.T) {
 }
 
 func TestTLSHandshakeFailureIsReported(t *testing.T) {
+	testTLSHandshakeFailure(t, false)
+}
+
+func TestTLSHandshakeDiagnosticDropsRegisteredSigningValue(t *testing.T) {
+	testTLSHandshakeFailure(t, true)
+}
+
+func testTLSHandshakeFailure(t *testing.T, signed bool) {
+	t.Helper()
 	ca, err := tlsmitm.Ephemeral()
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +183,14 @@ func TestTLSHandshakeFailureIsReported(t *testing.T) {
 	_, events, unsubscribe := bus.Subscribe()
 	defer unsubscribe()
 	p := New(nil, fault.Config{}, bus)
+	name := "example.test"
+	if signed {
+		const env = "GD241_TLS_TEST_KEY"
+		secret := strings.Repeat("sample", 4)
+		t.Setenv(env, secret)
+		(signing.Config{Scheme: "stripe", SecretEnv: env}).ObserveSecret(p.SigningSensitive())
+		name = secret + ".test"
+	}
 	p.SetOptions(Options{CA: ca})
 	addr := listenProxy(t, p)
 	reader, writer, err := os.Pipe()
@@ -192,22 +210,22 @@ func TestTLSHandshakeFailureIsReported(t *testing.T) {
 	if _, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect}); err != nil {
 		t.Fatal(err)
 	}
-	tc := tls.Client(c, &tls.Config{ServerName: "example.test", RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12})
+	tc := tls.Client(c, &tls.Config{ServerName: name, RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12})
 	if err := tc.Handshake(); err == nil {
 		t.Fatal("expected untrusted certificate failure")
 	}
 	select {
 	case event := <-events:
-		if event.Type != "tls_handshake_failed" || !strings.Contains(string(event.Data), "example.test") || !strings.Contains(string(event.Data), "error") {
-			t.Fatalf("unexpected wire event: %+v", event)
+		if event.Type != "tls_handshake_failed" || strings.Contains(string(event.Data), name) == signed || !strings.Contains(string(event.Data), "error") {
+			t.Fatal("unexpected TLS failure event")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("missing TLS failure event")
 	}
 	writer.Close()
 	logged, err := io.ReadAll(reader)
-	if err != nil || !strings.Contains(string(logged), "example.test") || !strings.Contains(string(logged), "tls_handshake_failed") {
-		t.Fatalf("missing TLS diagnostic: %q, %v", logged, err)
+	if err != nil || strings.Contains(string(logged), name) == signed || !strings.Contains(string(logged), "tls_handshake_failed") {
+		t.Fatal("TLS stderr diagnostic was missing or contained unfiltered details")
 	}
 }
 

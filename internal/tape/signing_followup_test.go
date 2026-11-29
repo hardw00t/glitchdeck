@@ -1,6 +1,7 @@
 package tape
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -51,6 +52,29 @@ func TestUnsignedFaultAllowsNullParams(t *testing.T) {
 		doc, err := Decode(strings.NewReader("version: 2\nrules: [{id: reset, fault: " + rule + "}]"))
 		if err != nil || len(doc.Rules) != 1 || len(doc.Rules[0].Fault.Params) != 0 {
 			t.Fatal("unsigned null params must behave like omitted params")
+		}
+	}
+}
+
+func TestMissingSecretDiagnosticOnlyIncludesValidatedName(t *testing.T) {
+	invalid := "prefix_" + "rk_" + strings.Repeat("x", 20)
+	for _, tc := range []struct {
+		name     string
+		wantName bool
+	}{
+		{"GLITCHDECK_MISSING_SIGNING_KEY", true},
+		{invalid, false},
+	} {
+		t.Setenv(tc.name, "")
+		doc := Tape{Version: 2, Target: "demo", Script: []Step{{HTTP: &HTTP{Path: "/", Signing: &signing.Config{Scheme: "stripe", SecretEnv: tc.name}}}}}
+		var report RunReport
+		results, err := run(context.Background(), doc, "", "", &report, false)
+		if err != nil || len(results) != 1 || len(results[0].Failures) != 1 {
+			t.Fatal("missing signing key did not produce a failure")
+		}
+		message := results[0].Failures[0]
+		if !strings.Contains(message, signing.MissingSecret) || strings.Contains(message, tc.name) != tc.wantName {
+			t.Fatal("missing signing diagnostic included an invalid name or omitted a valid name")
 		}
 	}
 }

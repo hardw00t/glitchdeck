@@ -44,6 +44,9 @@ func DiagnosticHostname(authority string) string {
 
 func (p *Proxy) deniedHost(authority string) string {
 	host := DiagnosticHostname(authority)
+	if sensitive := p.SigningSensitive(); sensitive.Active() && (sensitive.Matches(authority) || sensitive.Matches(host)) {
+		return ""
+	}
 	if token := strings.ToLower(p.options.ProxyAuth); token != "" && strings.Contains(host, token) {
 		return ""
 	}

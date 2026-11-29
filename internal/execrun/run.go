@@ -221,7 +221,12 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		target = o.Target
 	}
 	e := NewEnvelope("exec", o.TapePath, target)
-	e.Exec = &Exec{Cmd: o.Command}
+	e.Exec = &Exec{}
+	if signingEnabled {
+		e.Exec.Cmd = []string{}
+	} else {
+		e.Exec.Cmd = o.Command
+	}
 	warn := func(message string) {
 		if o.Mode == "record" {
 			return
@@ -250,6 +255,14 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		e.OK = code == 0
 		e.DurationMS = time.Since(start).Milliseconds()
 		if err != nil {
+			if signingEnabled {
+				switch kind {
+				case "PROCESS_SETUP_FAILED":
+					err = errors.New("could not set up child process")
+				case "EXEC_SPAWN_FAILED":
+					err = errors.New("could not start child process")
+				}
+			}
 			e.Error = map[string]string{"code": kind, "message": err.Error()}
 		}
 		return e
@@ -359,6 +372,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	p.SetSeq(t.StartSeq)
 	defer p.Close()
 	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow}
+	opts.SigningEnabled = signingEnabled
 	opts.SuppressStderr = o.DetachStdio || o.Mode == "record"
 	var demoTLSPhysical, targetPhysical string
 	if replay {
@@ -602,7 +616,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			demoURL = target
 		}
 		e.Exec.UIURL = "http://" + l.Addr().String()
-		server := &http.Server{Handler: ui.New(p, bus, ui.Options{Target: target, Listen: listener.Addr().String(), UI: l.Addr().String(), DemoURL: demoURL, ProxyAuth: opts.ProxyAuth, Recording: recording, IgnoreJSONPaths: t.IgnoreJSONPaths})}
+		server := &http.Server{Handler: ui.New(p, bus, ui.Options{Target: target, Listen: listener.Addr().String(), UI: l.Addr().String(), DemoURL: demoURL, ProxyAuth: opts.ProxyAuth, Recording: recording, IgnoreJSONPaths: t.IgnoreJSONPaths, BlockLiveSigning: !signingEnabled})}
 		serveReplay = append(serveReplay, func() { server.Serve(l) })
 		defer server.Close()
 	}

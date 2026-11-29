@@ -16,6 +16,7 @@ type Sensitive struct {
 	inheritedSecrets, inheritedDigests map[string]struct{}
 	revision                           uint64
 	secretOverflow, digestOverflow     bool
+	inheritedDigestOverflow            bool
 	capture                            *Sensitive
 }
 
@@ -31,7 +32,7 @@ func (s *Sensitive) State() (active bool, revision uint64) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.secrets)+len(s.digests)+len(s.inheritedSecrets)+len(s.inheritedDigests) != 0 || s.secretOverflow || s.digestOverflow, s.revision
+	return len(s.secrets)+len(s.digests)+len(s.inheritedSecrets)+len(s.inheritedDigests) != 0 || s.secretOverflow || s.digestOverflow || s.inheritedDigestOverflow, s.revision
 }
 
 // StartCapture rotates the export guard without changing the telemetry history's guard.
@@ -39,8 +40,9 @@ func (s *Sensitive) StartCapture() *Sensitive {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.capture = &Sensitive{
-		inheritedSecrets: maps.Clone(s.secrets),
-		inheritedDigests: maps.Clone(s.digests),
+		inheritedSecrets:        maps.Clone(s.secrets),
+		inheritedDigests:        maps.Clone(s.digests),
+		inheritedDigestOverflow: s.digestOverflow || s.inheritedDigestOverflow,
 	}
 	return s.capture
 }
@@ -86,6 +88,14 @@ func (s *Sensitive) add(value string, digest bool) {
 		if !*overflow {
 			*overflow = true
 			s.revision++
+			if digest && s.capture != nil {
+				s.capture.mu.Lock()
+				if !s.capture.inheritedDigestOverflow {
+					s.capture.inheritedDigestOverflow = true
+					s.capture.revision++
+				}
+				s.capture.mu.Unlock()
+			}
 		}
 		return
 	}
@@ -141,7 +151,7 @@ func (s *Sensitive) matches(value string) bool {
 			return true
 		}
 	}
-	if len(s.digests)+len(s.inheritedDigests) == 0 && !s.digestOverflow {
+	if len(s.digests)+len(s.inheritedDigests) == 0 && !s.digestOverflow && !s.inheritedDigestOverflow {
 		return false
 	}
 	for i, run := 0, 0; i < len(value); i++ {
@@ -152,7 +162,7 @@ func (s *Sensitive) matches(value string) bool {
 		}
 		run++
 		if run >= 64 {
-			if s.digestOverflow {
+			if s.digestOverflow || s.inheritedDigestOverflow {
 				return true
 			}
 			digest := strings.ToLower(value[i+1-64 : i+1])
