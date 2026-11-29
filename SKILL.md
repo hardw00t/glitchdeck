@@ -20,6 +20,7 @@ Use `--target http://127.0.0.1:<port>` to change a starter tape's port. To chang
 Assert the application's `finish_reason` or `stop_reason`, not just that the SDK returned without an exception.
 `expect.faults` with `min_applied: 1` fails if the fault did not fire; a non-zero `exec` alone is not proof it fired.
 Use `dup-webhook` with `sequential`, `concurrent`, or `timeout_retry`; inspect `faults_triggered[].replays` for copy statuses and outcomes.
+For a receiver that verifies Stripe signatures, run `glitchdeck test --json examples/tapes/your-app-stripe-signed-replay.tape.yaml`. Export the same local test secret as `STRIPE_WEBHOOK_SECRET` for Glitchdeck and the receiver; never put the secret in the tape. Set `signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}` on `script[].http` and `dup-webhook` `fault.params`. Old signature timestamps can expire before the handler checks idempotency. The default `fresh` signs the raw body at each send and leaves the original of a replay rule untouched. `preserve` keeps the incoming `Stripe-Signature` for stale-signature tests and does not read the secret. `signing_secret_missing` names only the variable; no delivery is sent or counted as applied.
 Set `ws-glitch` `frames: data` to count data frames and leave Close, Ping, and Pong untouched.
 For `rate-limit`, `retry_after_sec` sets `Retry-After` explicitly. Otherwise, `retry_after_ms` rounds up to whole seconds, with a minimum of 1; if neither is set, the header defaults to 5 seconds.
 

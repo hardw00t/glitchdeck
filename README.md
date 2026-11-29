@@ -199,6 +199,14 @@ Tool argument corruption re-marshals JSON, so object key order may change; compa
 
 ### Stripe/webhook idempotency
 
+For a local handler that verifies Stripe signatures, use the [signed replay tape](examples/tapes/your-app-stripe-signed-replay.tape.yaml). Set `STRIPE_WEBHOOK_SECRET` to the same locally generated webhook signing secret in both the handler’s environment and the environment that launches Glitchdeck. Never commit it.
+
+```sh
+glitchdeck test --json --target http://127.0.0.1:3000 examples/tapes/your-app-stripe-signed-replay.tape.yaml
+```
+
+Stripe checks the signature timestamp, so an old header can fail before the receiver tests idempotency. Set `signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}` on `script[].http` and on `dup-webhook` `fault.params`. The default `mode: fresh` signs the exact body at send time. A replay rule signs only copies, not the original. Use `mode: preserve` to keep the caller’s `Stripe-Signature` unchanged, without reading the environment, for stale-signature tests. Missing or empty secrets produce `signing_secret_missing` with the variable name only; that delivery is not sent or counted as an applied fault. Signatures are not included in replay reports or captures.
+
 Run against a local endpoint accepting this test payload; use a valid signed fixture if signature verification is enabled:
 
 ```sh
