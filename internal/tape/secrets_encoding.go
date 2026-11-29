@@ -204,17 +204,37 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 			if len(foreign) != 0 {
 				z.NextIsNotRawText()
 			}
-			if name[strings.LastIndexByte(name, ':')+1:] == "script" {
+			if budget.protectSigning && name[strings.LastIndexByte(name, ':')+1:] == "script" {
 				return true, nil
 			}
+			var raw string
+			if redact && more {
+				raw = string(z.Raw())
+			}
+			index := 0
 			for more {
 				var attr, value []byte
 				attr, value, more = z.TagAttr()
 				name := string(attr)
-				if unsafeScriptAttribute(name[strings.LastIndexByte(name, ':')+1:], string(value)) {
+				if budget.protectSigning && unsafeScriptAttribute(name[strings.LastIndexByte(name, ':')+1:], string(value)) {
 					return true, nil
 				}
-				if _, _, err := scanTextDepth(string(value), field, redact, 0, budget); err != nil {
+				position := index
+				index++
+				decode := func(input string) (string, error) {
+					tokenizer := html.NewTokenizer(strings.NewReader(input))
+					tokenizer.Next()
+					_, hasAttr := tokenizer.TagName()
+					for i := 0; hasAttr; i++ {
+						_, v, next := tokenizer.TagAttr()
+						hasAttr = next
+						if i == position {
+							return string(v), nil
+						}
+					}
+					return "", io.ErrUnexpectedEOF
+				}
+				if err := checkDerived(raw, string(value), field, redact, budget, decode); err != nil {
 					return false, err
 				}
 			}
@@ -233,6 +253,55 @@ func unsupportedBodySignature(body string) bool {
 		strings.HasPrefix(body, "wOFF") || strings.HasPrefix(body, "wOF2") || strings.HasPrefix(body, "OTTO") ||
 		strings.HasPrefix(body, "OggS") || len(body) >= 10 && strings.HasPrefix(body, "ID3") ||
 		len(body) >= 262 && body[257:262] == "ustar"
+}
+
+var htmlContentCharset = regexp.MustCompile(`(?i:charset)[\t\r\n\f ]*=[\t\r\n\f ]*(?:"([^"]*)"|'([^']*)'|([^"' \t\r\n\f;]+))`)
+
+func htmlDeclaredCharset(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tag, more := z.TagName()
+			if string(tag) != "meta" {
+				continue
+			}
+			var charset, content, equiv string
+			var seenCharset, seenContent, seenEquiv bool
+			for more {
+				key, value, next := z.TagAttr()
+				more = next
+				switch string(key) {
+				case "charset":
+					if !seenCharset {
+						charset, seenCharset = string(value), true
+					}
+				case "content":
+					if !seenContent {
+						content, seenContent = string(value), true
+					}
+				case "http-equiv":
+					if !seenEquiv {
+						equiv, seenEquiv = string(value), true
+					}
+				}
+			}
+			if charset != "" {
+				return charset
+			}
+			if strings.EqualFold(strings.TrimSpace(equiv), "content-type") {
+				if match := htmlContentCharset.FindStringSubmatch(content); match != nil {
+					for _, label := range match[1:] {
+						if label != "" {
+							return label
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64, redact bool) (exportBodyClass, error) {
@@ -291,7 +360,9 @@ func classifyExportBodyWithTextCollision(body, contentType, encoding, transfer, 
 		switch charset {
 		case "utf-8", "utf8", "us-ascii", "ascii", "utf-16", "utf-16le", "utf-16be":
 		default:
-			return blocked()
+			if result.media != "text/html" {
+				return blocked()
+			}
 		}
 		result.params["charset"] = charset
 	}
@@ -360,12 +431,39 @@ func classifyExportBodyWithTextCollision(body, contentType, encoding, transfer, 
 		return result, nil
 	}
 	if textMedia(result.media) {
+		if result.media == "text/html" || result.media == "" && htmlMarkup("", body) {
+			effective := charset
+			switch {
+			case strings.HasPrefix(body, "\xef\xbb\xbf"):
+				effective = "utf-8"
+			case strings.HasPrefix(body, "\xff\xfe"):
+				effective = "utf-16le"
+			case strings.HasPrefix(body, "\xfe\xff"):
+				effective = "utf-16be"
+			case !charsetDeclared:
+				if len(body) > budget.remaining {
+					return blocked()
+				}
+				budget.remaining -= len(body)
+				effective = strings.ToLower(strings.TrimSpace(htmlDeclaredCharset(body)))
+				switch effective {
+				case "utf-16", "utf-16le", "utf-16be", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8":
+					effective = "utf-8"
+				}
+			}
+			if effective != "" {
+				if result.params == nil {
+					result.params = make(map[string]string, 1)
+				}
+				result.params["charset"] = effective
+			}
+		}
 		var err error
 		result.text, result.order, err = textScanView(body, result.params, field, budget)
 		if err != nil {
 			return exportBodyClass{}, err
 		}
-		if budget.protectSigning && htmlMarkup(result.media, result.text) {
+		if htmlMarkup(result.media, result.text) {
 			if len(result.text) > budget.remaining {
 				return blocked()
 			}

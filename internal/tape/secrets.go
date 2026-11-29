@@ -1,19 +1,17 @@
 package tape
 
 import (
-	"compress/flate"
-	"compress/gzip"
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"mime"
 	"reflect"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/hardw00t/glitchdeck/internal/boundedinflate"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
@@ -27,29 +25,13 @@ func (e *ExportBlockedError) Error() string {
 	return fmt.Sprintf("export blocked: secret_kind=%s field=%s", e.Kind, e.Field)
 }
 
-var secretPatterns = func() []struct {
-	kind string
-	re   *regexp.Regexp
-} {
-	patterns := make([]struct {
-		kind string
-		re   *regexp.Regexp
-	}, 0, len(signing.CredentialPatterns))
-	for _, pattern := range signing.CredentialPatterns {
-		patterns = append(patterns, struct {
-			kind string
-			re   *regexp.Regexp
-		}{pattern.Kind, pattern.Regexp})
-	}
-	return patterns
-}()
-
 type scanBudget struct {
-	remaining      int
-	sensitive      *signing.Sensitive
-	protectSigning bool
-	inflater       io.ReadCloser
-	minDepth       int
+	remaining       int
+	sensitive       *signing.Sensitive
+	protectSigning  bool
+	inflater        boundedinflate.Decoder
+	opaqueMultipart bool
+	minDepth        int
 }
 
 func base64Byte(c byte) bool {
@@ -58,19 +40,6 @@ func base64Byte(c byte) bool {
 }
 
 var standardBase64 = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
-
-func embeddedCompression(data string) string {
-	switch {
-	case strings.HasPrefix(data, "\x1f\x8b"):
-		return "gzip"
-	case len(data) >= 2 && data[0]&15 == 8 && data[0]>>4 <= 7 && (int(data[0])*256+int(data[1]))%31 == 0:
-		return "zlib"
-	case len(data) >= 5 && data[0]&6 == 0 && data[1]^data[3] == 0xff && data[2]^data[4] == 0xff:
-		return "deflate"
-	default:
-		return ""
-	}
-}
 
 func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 	var scratch [256]byte
@@ -108,10 +77,24 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 			if err != nil {
 				continue
 			}
+			decoded := string(buf[:n])
+			if unsupportedBodySignature(decoded) {
+				return unsupportedBody(field)
+			}
+			if b.sensitive != nil && b.sensitive.Matches(decoded) {
+				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
+			}
+			if !b.opaqueMultipart {
+				for _, pattern := range signing.CredentialPatterns {
+					if pattern.MatchString(decoded) {
+						return &ExportBlockedError{Kind: pattern.Kind, Field: field}
+					}
+				}
+			}
 			if short {
-				if offset == 0 && n >= 4 && embeddedCompression(string(buf[:n])) == "" && !unsupportedBodySignature(string(buf[:n])) && (buf[0]&6 == 2 || buf[0]&6 == 4) {
+				if offset == 0 && boundedinflate.MayBeRaw(decoded) && boundedinflate.Embedded(decoded) == "" {
 					probe := *b
-					compressed, err := probe.checkCompressed(string(buf[:n]), field, depth+1, true)
+					compressed, err := probe.checkCompressed(decoded, field, depth+1, true)
 					b.inflater = probe.inflater
 					if err != nil {
 						return err
@@ -125,20 +108,13 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					}
 					continue
 				}
-				if embeddedCompression(string(buf[:n])) == "" && !unsupportedBodySignature(string(buf[:n])) {
+				if boundedinflate.Embedded(decoded) == "" {
 					continue
 				}
 				if len(part) > b.remaining {
 					return unsupportedBody(field)
 				}
 				b.remaining -= len(part)
-			}
-			decoded := string(buf[:n])
-			if unsupportedBodySignature(decoded) {
-				return unsupportedBody(field)
-			}
-			if b.sensitive != nil && b.sensitive.Matches(decoded) {
-				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
 			}
 			_, err = b.checkCompressed(decoded, field, depth+1, offset == 0)
 			if err != nil {
@@ -186,76 +162,41 @@ func (b *scanBudget) checkCompressedNested(data, field string, depth int, specul
 		return false, unsupportedBody(field)
 	}
 	collision := func() (bool, error) {
-		if !allowText || embeddedCompression(data) != "zlib" || !utf8.ValidString(data) || depth > 8 || len(data) > b.remaining {
+		if !allowText || boundedinflate.Embedded(data) != "zlib" || !utf8.ValidString(data) || depth > 8 || len(data) > b.remaining {
 			return false, unsupportedBody(field)
 		}
 		_, _, err := scanTextCollision(data, "", "", field, false, depth, b)
 		return true, err
 	}
-	source := strings.NewReader(data)
-	var reader io.ReadCloser
-	var err error
-	recognized := true
-	rawReader := func() io.ReadCloser {
-		if b.inflater == nil {
-			b.inflater = flate.NewReader(source)
-		} else {
-			_ = b.inflater.(flate.Resetter).Reset(source, nil)
-		}
-		return b.inflater
-	}
-	switch embeddedCompression(data) {
-	case "gzip":
-		var g *gzip.Reader
-		g, err = gzip.NewReader(source)
-		if err == nil {
-			g.Multistream(false)
-			reader = g
-		}
-	case "zlib":
-		reader, err = zlib.NewReader(source)
-	case "deflate":
-		reader = rawReader()
-	default:
-		if !speculative || len(data) < 4 || data[0]&6 != 2 && data[0]&6 != 4 {
+	encoding := boundedinflate.Embedded(data)
+	recognized := encoding != ""
+	if !recognized {
+		if !speculative || !boundedinflate.MayBeRaw(data) {
 			return false, nil
 		}
-		recognized = false
-		reader = rawReader()
+		encoding = "deflate"
+	}
+	limit := min(maxCassetteBody, b.remaining)
+	raw, trailing, err := b.inflater.Decode(data, encoding, limit)
+	if len(raw) > limit {
+		return false, unsupportedBody(field)
+	}
+	b.remaining -= len(raw)
+	if err == nil && trailing && (recognized || len(raw) != 0 || strings.HasPrefix(data, "\x03\x00")) {
+		return false, unsupportedBody(field)
 	}
 	if err != nil {
 		if err == zlib.ErrDictionary {
 			return false, unsupportedBody(field)
 		}
-		return collision()
-	}
-	limit := min(maxCassetteBody, b.remaining)
-	raw, readErr := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
-	closeErr := reader.Close()
-	if len(raw) > limit {
-		return false, unsupportedBody(field)
-	}
-	b.remaining -= len(raw)
-	if readErr == nil && closeErr == nil && source.Len() != 0 && (recognized || len(raw) != 0 || strings.HasPrefix(data, "\x03\x00")) {
-		return false, unsupportedBody(field)
-	}
-	if readErr != nil || closeErr != nil {
 		if len(raw) == 0 && recognized {
 			return collision()
 		}
 		if recognized {
 			return false, unsupportedBody(field)
 		}
-		if readErr == io.ErrUnexpectedEOF && len(raw) >= 16 && utf8.Valid(raw) {
-			printable := 0
-			for _, c := range raw {
-				if c >= 0x20 && c < 0x7f || c == '\n' || c == '\r' || c == '\t' {
-					printable++
-				}
-			}
-			if printable >= len(raw)-len(raw)/10 {
-				return false, unsupportedBody(field)
-			}
+		if boundedinflate.TruncatedRaw(raw, err) {
+			return false, unsupportedBody(field)
 		}
 		return false, nil
 	}
@@ -649,13 +590,13 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 			if composed && strings.ContainsAny(d, `\%`) {
 				return "", false, unsupportedBody(field)
 			}
-			for _, p := range secretPatterns {
-				match := p.re.FindStringIndex(d)
+			for _, p := range signing.CredentialPatterns {
+				match := p.FindStringIndex(d)
 				if match == nil {
 					continue
 				}
 				if !redact || strings.Contains(d, `\`) {
-					return "", false, &ExportBlockedError{Kind: p.kind, Field: field}
+					return "", false, &ExportBlockedError{Kind: p.Kind, Field: field}
 				}
 				if len(s) > budget.remaining/2 {
 					return "", false, unsupportedBody(field)
@@ -669,7 +610,7 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 					b.WriteString(s[last:starts[from]])
 					b.WriteString("REDACTED")
 					last, offset = starts[to], to
-					match = p.re.FindStringIndex(d[offset:])
+					match = p.FindStringIndex(d[offset:])
 				}
 				b.WriteString(s[last:])
 				s = b.String()
@@ -678,12 +619,12 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 			}
 		}
 	}
-	for _, p := range secretPatterns {
-		if p.re.MatchString(s) {
+	for _, p := range signing.CredentialPatterns {
+		if p.MatchString(s) {
 			if !redact {
-				return "", false, &ExportBlockedError{Kind: p.kind, Field: field}
+				return "", false, &ExportBlockedError{Kind: p.Kind, Field: field}
 			}
-			s = p.re.ReplaceAllString(s, "REDACTED")
+			s = p.Regexp.ReplaceAllString(s, "REDACTED")
 			changed = true
 		}
 	}
@@ -758,50 +699,36 @@ func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, fie
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
 	fallback := func() (string, bool, error) {
-		if !speculative || embeddedCompression(body) != "zlib" || !utf8.ValidString(body) || len(body) > budget.remaining {
+		if !speculative || boundedinflate.Embedded(body) != "zlib" || !utf8.ValidString(body) || len(body) > budget.remaining {
 			return blocked()
 		}
 		return scanTextCollision(body, contentType, inheritedCharset, field, redact, depth, budget)
 	}
-	var reader io.ReadCloser
-	var err error
-	source := strings.NewReader(body)
 	switch encoding {
 	case "gzip", "x-gzip":
-		var g *gzip.Reader
-		g, err = gzip.NewReader(source)
-		if err == nil {
-			g.Multistream(false)
-			reader = g
-		}
+		encoding = "gzip"
 	case "deflate":
-		if len(body) >= 2 && body[0]&15 == 8 && body[0]>>4 <= 7 && (int(body[0])*256+int(body[1]))%31 == 0 {
-			reader, err = zlib.NewReader(source)
-		} else {
-			reader = flate.NewReader(source)
+		if boundedinflate.IsZlib(body) {
+			encoding = "zlib"
 		}
 	default:
 		return blocked()
 	}
-	if err != nil {
-		if err == zlib.ErrDictionary {
-			return blocked()
-		}
-		return fallback()
-	}
 	limit := min(maxCassetteBody, budget.remaining)
-	raw, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
-	closeErr := reader.Close()
+	raw, trailing, err := budget.inflater.Decode(body, encoding, limit)
+	if err == zlib.ErrDictionary {
+		return blocked()
+	}
 	if len(raw) > limit {
 		return blocked()
 	}
-	if err != nil || closeErr != nil {
+	if err != nil {
 		if len(raw) == 0 {
 			return fallback()
 		}
 		return blocked()
 	}
-	if source.Len() != 0 {
+	if trailing {
 		return blocked()
 	}
 	budget.remaining -= len(raw)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/grpcwire"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/sse"
 )
 
@@ -58,6 +59,8 @@ func (c *control) demoStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := "r-" + strconv.FormatUint(c.streamID.Add(1), 10)
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
 	c.bus.Publish("demo_stream", streamResult{RunID: id, Phase: "started"})
 	run := func(ctx context.Context) streamResult {
 		defer func() { <-c.streamSlots }()
@@ -66,11 +69,20 @@ func (c *control) demoStream(w http.ResponseWriter, r *http.Request) {
 		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_, _, _ = c.call(reportCtx, http.MethodPost, c.DemoURL+"/api/stream-result", body)
+		matches := registry.Matches(result.Text) || signing.MatchesCredential(result.Text)
+		_, currentRevision := registry.State()
+		if matches || registry != c.p.SigningSensitive() || revision != currentRevision {
+			result.Text = "REDACTED"
+		}
 		c.bus.Publish("demo_stream", result)
 		return result
 	}
 	if in.Wait {
-		respond(w, run(r.Context()))
+		result := run(r.Context())
+		if _, current := registry.State(); current != revision || c.p.SigningSensitive() != registry {
+			result.Text = "REDACTED"
+		}
+		respond(w, result)
 		return
 	}
 	go run(context.WithoutCancel(r.Context()))
@@ -226,17 +238,22 @@ func (c *control) demoGRPC(w http.ResponseWriter, r *http.Request) {
 			if status, err := strconv.Atoi(get("Grpc-Status")); err == nil {
 				result["grpc_status"] = status
 			}
-			message := grpcwire.DecodeMessage(get("Grpc-Message"))
-			matches := registry.Matches(message)
-			_, currentRevision := registry.State()
-			if matches || registry != c.p.SigningSensitive() || revision != currentRevision {
-				message = "REDACTED"
-			}
-			result["grpc_message"] = message
+			result["grpc_message"] = grpcwire.DecodeMessage(get("Grpc-Message"))
 		}
 	}
 	if err != nil {
 		result["h2_error"] = err.Error()
+	}
+	for _, field := range []string{"grpc_message", "h2_error"} {
+		value := result[field].(string)
+		if value == "" {
+			continue
+		}
+		matches := registry.Matches(value) || signing.MatchesCredential(value)
+		_, currentRevision := registry.State()
+		if matches || registry != c.p.SigningSensitive() || revision != currentRevision {
+			result[field] = "REDACTED"
+		}
 	}
 	respond(w, result)
 }

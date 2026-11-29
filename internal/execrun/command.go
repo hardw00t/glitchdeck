@@ -40,6 +40,10 @@ func reportCommand(command []string) []string {
 			}
 		}
 		redact := false
+		// A possible certificate filename must not mask another credential option.
+		if next == "cert" && !strings.Contains(arg, ":") {
+			next = ""
+		}
 		if next != "" {
 			redact = next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
 			next = ""
@@ -53,12 +57,14 @@ func reportCommand(command []string) []string {
 				redact = headerSensitive(option[len("--header="):])
 			case strings.HasPrefix(option, "--proxy-header="):
 				redact = headerSensitive(option[len("--proxy-header="):])
-			case option == "-E" || option == "--cert":
+			case option == "-E" || option == "--cert" || option == "--proxy-cert":
 				next = "cert"
 			case strings.HasPrefix(option, "-E"):
 				redact = strings.Contains(strings.TrimPrefix(option[2:], "="), ":")
 			case strings.HasPrefix(option, "--cert="):
 				redact = strings.Contains(option[len("--cert="):], ":")
+			case strings.HasPrefix(option, "--proxy-cert="):
+				redact = strings.Contains(option[len("--proxy-cert="):], ":")
 			default:
 				for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password", "--tlspassword", "--proxy-tlspassword"} {
 					if flag == "-b" && (program == "wget" || program == "wget.exe") {

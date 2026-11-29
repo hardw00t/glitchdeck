@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/hardw00t/glitchdeck/internal/boundedinflate"
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
@@ -247,18 +249,19 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bo
 
 func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 	remaining := 8 * bodyPreviewLimit
-	var decoded [bodyPreviewLimit]byte
-	return func(text string) bool {
-		if sensitive.Matches(text) {
+	var decoded [8 * bodyPreviewLimit]byte
+	var inflate boundedinflate.Decoder
+	var screen func(string, int) bool
+	scanInflated := func(text string, depth int) bool {
+		return utf8.ValidString(text) && safePreview(text, func(value string) bool {
+			return screen(value, depth)
+		})
+	}
+	screen = func(text string, depth int) bool {
+		if sensitive.Matches(text) || depth > 0 && signing.MatchesCredential(text) {
 			return true
 		}
-		for text != "" {
-			match := previewBase64Run.FindStringIndex(text)
-			if match == nil {
-				break
-			}
-			token := text[match[0]:match[1]]
-			text = text[match[1]:]
+		unsafeToken := func(token string) bool {
 			remaining -= len(token)
 			if remaining < 0 {
 				return true
@@ -275,13 +278,38 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 					return true
 				}
 				n, err := base64.RawStdEncoding.Decode(decoded[:], []byte(part))
-				if err == nil && sensitive.Matches(string(decoded[:n])) {
+				if err != nil {
+					continue
+				}
+				data := string(decoded[:n])
+				if sensitive.Matches(data) || depth > 0 && signing.MatchesCredential(data) ||
+					!inflate.Scan(data, &remaining, depth+1, offset == 0, scanInflated) {
 					return true
+				}
+			}
+			return false
+		}
+		for text != "" {
+			match := previewBase64Run.FindStringIndex(text)
+			if match == nil {
+				break
+			}
+			token := text[match[0]:match[1]]
+			text = text[match[1]:]
+			if unsafeToken(token) {
+				return true
+			}
+			if strings.ContainsAny(token, " \t\r\n\f") {
+				for part := range strings.FieldsSeq(token) {
+					if unsafeToken(part) {
+						return true
+					}
 				}
 			}
 		}
 		return false
 	}
+	return func(text string) bool { return screen(text, 0) }
 }
 
 func safeWSPreview(sensitive *signing.Sensitive, preview string) bool {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hardw00t/glitchdeck/internal/signing"
+
 	"golang.org/x/net/html"
 )
 
@@ -178,9 +180,9 @@ func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 	if depth > 8 {
 		return unsupportedBody(field)
 	}
-	for _, pattern := range secretPatterns {
-		if pattern.kind == "private_key" && pattern.re.MatchString(s) {
-			return &ExportBlockedError{Kind: pattern.kind, Field: field}
+	for _, pattern := range signing.CredentialPatterns {
+		if pattern.Kind == "private_key" && pattern.Regexp.MatchString(s) {
+			return &ExportBlockedError{Kind: pattern.Kind, Field: field}
 		}
 	}
 	if strings.Contains(s, "%") {
@@ -371,24 +373,63 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		}()
 	}
 	if xmlMarkupMedia(media) && media != "image/svg+xml" {
-		for _, separator := range []string{"", " "} {
+		for _, mode := range []struct {
+			separator string
+			visible   bool
+		}{{"", false}, {" ", false}, {"", true}, {" ", true}} {
+			if mode.visible && media != "application/xhtml+xml" {
+				continue
+			}
 			decode := func(input string) (string, error) {
 				d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(input, "\ufeff")))
 				d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
 				var text strings.Builder
+				depth, hidden := 0, 0
+				seenRoot := false
 				for {
 					token, err := d.Token()
 					if err == io.EOF {
 						return text.String(), nil
 					}
 					if err != nil {
+						if mode.visible {
+							return "", nil // Unsigned malformed XML retains its ordinary text scan.
+						}
 						return text.String(), nil
 					}
-					if chars, ok := token.(xml.CharData); ok {
-						if text.Len() != 0 {
-							text.WriteString(separator)
+					switch token := token.(type) {
+					case xml.StartElement:
+						if mode.visible && depth == 0 && seenRoot {
+							return "", nil
 						}
-						text.Write(chars)
+						seenRoot = true
+						depth++
+						if mode.visible && hidden == 0 && token.Name.Space == "http://www.w3.org/1999/xhtml" {
+							switch token.Name.Local {
+							case "head", "script", "style", "template", "title", "noscript", "noembed", "noframes", "datalist":
+								hidden = depth
+							}
+							for _, attr := range token.Attr {
+								if attr.Name.Space == "" && attr.Name.Local == "hidden" {
+									hidden = depth
+								}
+							}
+						}
+					case xml.EndElement:
+						if hidden == depth {
+							hidden = 0
+						}
+						depth--
+					case xml.CharData:
+						if mode.visible && depth == 0 && strings.Trim(string(token), " \t\r\n") != "" {
+							return "", nil
+						}
+						if hidden == 0 {
+							if text.Len() != 0 {
+								text.WriteString(mode.separator)
+							}
+							text.Write(token)
+						}
 					}
 				}
 			}
@@ -397,10 +438,11 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			}
 			budget.remaining -= len(body)
 			view, err := decode(body)
-			if err == nil {
-				if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
-					return "", false, err
-				}
+			if err != nil {
+				return "", false, &ExportBlockedError{Kind: "unscannable_markup", Field: field}
+			}
+			if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
+				return "", false, err
 			}
 		}
 	}
@@ -589,14 +631,14 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
 		}
 		joined := values.String()
-		for _, pattern := range secretPatterns {
+		for _, pattern := range signing.CredentialPatterns {
 			for rest := joined; rest != ""; {
-				match := pattern.re.FindStringIndex(rest)
+				match := pattern.FindStringIndex(rest)
 				if match == nil {
 					break
 				}
 				if strings.Contains(rest[match[0]:match[1]], "\n") {
-					return "", false, &ExportBlockedError{Kind: pattern.kind, Field: field}
+					return "", false, &ExportBlockedError{Kind: pattern.Kind, Field: field}
 				}
 				rest = rest[match[1]:]
 			}

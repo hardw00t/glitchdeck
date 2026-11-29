@@ -109,9 +109,6 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			budget.remaining -= len(data)
 		}
 		ct := p.Header.Get("Content-Type")
-		if ct == "" {
-			ct = "text/plain"
-		}
 		isCharset := false
 		if disposition := p.Header.Get("Content-Disposition"); disposition != "" {
 			kind, params, err := mime.ParseMediaType(disposition)

@@ -6,14 +6,18 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
+	"log"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -466,4 +470,29 @@ func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
 		t.Protocols = H2CProtocols()
 	}
 	return t
+}
+
+var idleDiagnostic = regexp.MustCompile(`(?s)Unsolicited response received on idle HTTP channel starting with "(?:\\.|[^"\\])*"; err=.*\n$`)
+var idleSigningSessions sync.Map
+
+type idleDiagnosticFilter struct{ output io.Writer }
+
+func (f idleDiagnosticFilter) Write(b []byte) (int, error) {
+	if idleDiagnostic.Match(b) {
+		protected := false
+		idleSigningSessions.Range(func(key, _ any) bool {
+			p := key.(*Proxy)
+			protected = p.SigningSensitive().Active()
+			return !protected
+		})
+		if protected {
+			return len(b), nil
+		}
+	}
+	return f.output.Write(b)
+}
+
+// Filter before a diagnostic can pass raw bytes to the default logger's writer.
+func init() {
+	log.SetOutput(idleDiagnosticFilter{output: log.Writer()})
 }

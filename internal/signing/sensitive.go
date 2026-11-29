@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/hardw00t/glitchdeck/internal/boundedinflate"
 )
 
 // Sensitive holds exact credentials and digests only in memory for one proxy session.
@@ -126,6 +128,7 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 		}
 	}
 	remaining := 64 << 20
+	var inflate boundedinflate.Decoder
 	var scan func(string, int) bool
 	scan = func(value string, depth int) bool {
 		if depth > 8 || len(value) > remaining {
@@ -135,13 +138,7 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 		retain(value)
 		var scratch [256]byte
 		buf := scratch[:]
-		for rest := value; rest != ""; {
-			match := retainedBase64Run.FindStringIndex(rest)
-			if match == nil {
-				break
-			}
-			token := rest[match[0]:match[1]]
-			rest = rest[match[1]:]
+		scanToken := func(token string) bool {
 			if len(token) > remaining {
 				return false
 			}
@@ -162,6 +159,9 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 				if n, err := base64.RawStdEncoding.Decode(buf, []byte(part)); err == nil {
 					text := string(buf[:n])
 					retain(text)
+					if !inflate.Scan(text, &remaining, depth+1, offset == 0, scan) {
+						return false
+					}
 					if strings.ContainsAny(text, "%+") {
 						if decoded, err := url.PathUnescape(text); err == nil && decoded != text {
 							retain(decoded)
@@ -171,6 +171,25 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 								retain(decoded)
 							}
 						}
+					}
+				}
+			}
+			return true
+		}
+		for rest := value; rest != ""; {
+			match := retainedBase64Run.FindStringIndex(rest)
+			if match == nil {
+				break
+			}
+			token := rest[match[0]:match[1]]
+			rest = rest[match[1]:]
+			if !scanToken(token) {
+				return false
+			}
+			if strings.ContainsAny(token, " \t\r\n\f") {
+				for part := range strings.FieldsSeq(token) {
+					if !scanToken(part) {
+						return false
 					}
 				}
 			}

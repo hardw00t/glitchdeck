@@ -342,6 +342,7 @@ func New(target *url.URL, cfg fault.Config, bus *telemetry.Bus) *Proxy {
 	close(p.done)
 	p.resetSigningRegistry()
 	p.SetConfig(cfg)
+	idleSigningSessions.Store(p, struct{}{})
 	return p
 }
 func cloneConfig(c fault.Config) fault.Config {
@@ -576,6 +577,7 @@ func (p *Proxy) Close() {
 		_ = s.Close()
 	}
 	p.replayWorkers.Wait()
+	idleSigningSessions.Delete(p)
 }
 func (p *Proxy) beginPendingLocked() {
 	if p.active == 0 {

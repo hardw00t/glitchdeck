@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -189,7 +190,7 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 		headers := v.Field(headerField.Index[0]).Interface().(map[string]string)
 		flagged := v.FieldByName("UnscannableEncoding").Bool()
 		if value != "" || encoding != "" || flagged {
-			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, field+".body", redact, budget)
+			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, typ == reflect.TypeFor[HTTP](), field+".body", redact, budget)
 			if redact && replaceUnscannable(err) {
 				clean, c, err, replaced = "REDACTED", true, nil, true
 			}
@@ -294,7 +295,7 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 	return out, changed, nil
 }
 
-func scanExportHTTPBody(body, storage string, headers map[string]string, flagged bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
+func scanExportHTTPBody(body, storage string, headers map[string]string, flagged, scriptedHTTP bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	if storage == "base64" && budget.sensitive != nil {
 		decoded, _ := (CassetteResponse{Body: body, BodyEncoding: storage}).Bytes()
 		if budget.sensitive.Matches(string(decoded)) {
@@ -325,6 +326,13 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 	if flagged || storage != "" && storage != "base64" {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
+	// Keep untyped multipart-shaped script requests opaque until MIME metadata identifies the parts.
+	opaque := scriptedHTTP && !budget.protectSigning && contentType == "" && encoding == "" &&
+		strings.HasPrefix(body, "--") && strings.ContainsRune(body, '\n')
+	if opaque {
+		budget.opaqueMultipart = true
+		defer func() { budget.opaqueMultipart = false }()
+	}
 	return scanStoredExportBody(body, storage == "base64", encoding, contentType, transfer, field, redact, budget)
 }
 
@@ -334,8 +342,8 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 		path := fmt.Sprintf("%s[%d]", field, i)
 		clean, c, err := scanExportScalar(v.Index(i).String(), path, false, redact, false, budget)
 		if blocked, ok := err.(*ExportBlockedError); ok && redact {
-			for _, pattern := range secretPatterns {
-				if blocked.Kind == pattern.kind && blocked.Kind != "private_key" {
+			for _, pattern := range signing.CredentialPatterns {
+				if blocked.Kind == pattern.Kind && blocked.Kind != "private_key" {
 					clean, c, err = "REDACTED", true, nil
 					break
 				}

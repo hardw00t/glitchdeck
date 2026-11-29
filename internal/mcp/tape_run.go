@@ -34,7 +34,11 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 		name = t.Name
 	}
 	if err != nil {
-		return nil, fail("INVALID_TAPE", err.Error()), nil
+		message := err.Error()
+		if strings.HasPrefix(message, "incomplete tape:") {
+			message = "invalid tape: [redacted]"
+		}
+		return nil, fail("INVALID_TAPE", message), nil
 	}
 	if len(t.UpstreamAllow) > 0 {
 		return nil, fail("INVALID_TAPE", "MCP tapes cannot expand the loopback egress policy"), nil
@@ -43,11 +47,11 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 		a.TimeoutMS = 30000
 	}
 	return func(ctx context.Context) map[string]any {
-		return runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond)
+		return runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond, a.TapeYAML != nil)
 	}, nil, nil
 }
 
-func runTape(ctx context.Context, t tape.Tape, name, override string, timeout time.Duration) map[string]any {
+func runTape(ctx context.Context, t tape.Tape, name, override string, timeout time.Duration, inline bool) map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
@@ -97,6 +101,9 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 	target := t.Target
 	if override != "" {
 		target = override
+	}
+	if inline && tape.SensitiveLabel(report.SigningSensitive(), name) {
+		name = "[redacted]"
 	}
 	return addDiagnostics(map[string]any{
 		"schema_version": 2, "command": "test", "ok": code == 0, "exit_code": code,

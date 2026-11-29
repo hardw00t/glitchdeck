@@ -101,11 +101,7 @@ func execCommand(args []string) int {
 					fmt.Fprintln(os.Stderr, "glitchdeck exec: could not write report")
 				} else {
 					e.ExitCode, e.OK = 3, false
-					message := err.Error()
-					if o.Mode == "record" {
-						message = "could not write report"
-					}
-					e.Error = map[string]string{"code": "TAPE_IO", "message": message}
+					e.Error = map[string]string{"code": "TAPE_IO", "message": "could not write report"}
 				}
 			}
 		}
@@ -169,6 +165,7 @@ func execCommand(args []string) int {
 		e.ExitCode = 2
 		if code == "OUTPUT_IO" {
 			code, e.ExitCode = "TAPE_IO", 3
+			err = errors.New("could not write report")
 		}
 		e.Error = map[string]string{"code": code, "message": err.Error()}
 		e.Exec = &execrun.Exec{LeakedPIDs: []int{}}
@@ -273,6 +270,9 @@ func execCommand(args []string) int {
 	}
 	t, err := tape.Decode(file)
 	_ = file.Close()
+	if err != nil && strings.HasPrefix(err.Error(), "incomplete tape:") {
+		err = errors.New("invalid tape: [redacted]")
+	}
 	if err != nil {
 		return fail("TAPE_INVALID", err)
 	}

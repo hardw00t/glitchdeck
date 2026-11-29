@@ -264,9 +264,11 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 				clean := make([]string, 0, len(v))
 				for _, value := range v {
 					if _, err := url.Parse(value); err == nil {
-						target, _, _ := strings.Cut(value, "#")
-						if screened := RedactQuery(target); screened != target {
-							value = screened + value[len(target):]
+						target, fragment, hasFragment := strings.Cut(value, "#")
+						value = RedactQuery(target)
+						if hasFragment {
+							fragment = strings.TrimPrefix(RedactQuery("?"+fragment), "?")
+							value += "#" + RedactQuery(fragment)
 						}
 						clean = append(clean, value)
 					}

@@ -25,7 +25,7 @@ func TestTapeRunScreensAssertionValues(t *testing.T) {
 	doc := tape.Tape{Version: 2, Target: upstream.URL, Assertions: []tape.Assertion{{Name: "screen", HTTPGet: "/", JSONEq: map[string]any{
 		"actual": "ordinary", "expected": map[string]any{"nested": []any{credential}},
 	}}}}
-	result := runTape(context.Background(), doc, "fixture", "", 3*time.Second)
+	result := runTape(context.Background(), doc, "fixture", "", 3*time.Second, false)
 	assertions, ok := result["assertions"].([]any)
 	if !ok || len(assertions) != 1 {
 		t.Fatal("missing assertion result")
