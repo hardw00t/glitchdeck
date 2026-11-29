@@ -47,6 +47,8 @@ type control struct {
 	broken      atomic.Bool
 	streamSlots chan struct{}
 	streamID    atomic.Uint64
+
+	demoStateBlocked bool
 }
 
 func New(p *proxy.Proxy, bus *telemetry.Bus, opts Options) http.Handler {
@@ -380,6 +382,7 @@ func (c *control) patchConfig(id string, enabled *bool, match json.RawMessage, p
 
 func (c *control) reset(w http.ResponseWriter, r *http.Request) {
 	c.cfgMu.Lock()
+	registry := c.p.SigningSensitive()
 	var resetErr bool
 	c.p.ResetWith(func() {
 		c.bus.Clear()
@@ -389,6 +392,7 @@ func (c *control) reset(w http.ResponseWriter, r *http.Request) {
 			status, _, err := c.call(r.Context(), http.MethodPost, c.DemoURL+"/api/reset", nil)
 			resetErr = err != nil || status >= 400
 		}
+		c.demoStateBlocked = resetErr && (c.demoStateBlocked || registry.Active())
 	})
 	c.changed(c.p.Config())
 	c.cfgMu.Unlock()
@@ -477,11 +481,48 @@ func (c *control) authenticateProxy(r *http.Request) {
 }
 
 func (c *control) demoState(w http.ResponseWriter, r *http.Request) {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
+	if c.demoStateBlocked {
+		http.Error(w, "demo state unavailable", http.StatusBadGateway)
+		return
+	}
 	status, data, err := c.call(r.Context(), http.MethodGet, c.DemoURL+"/api/state", nil)
 	var state map[string]json.RawMessage
 	if err != nil || status != http.StatusOK || json.Unmarshal(data, &state) != nil || state == nil {
 		http.Error(w, "demo state unavailable", 502)
 		return
+	}
+	registry := c.p.SigningSensitive()
+	if registry.Active() {
+		for _, field := range []string{"orders", "charges"} {
+			raw, ok := state[field]
+			if !ok {
+				continue
+			}
+			var entries []map[string]json.RawMessage
+			if json.Unmarshal(raw, &entries) != nil {
+				http.Error(w, "demo state unavailable", http.StatusBadGateway)
+				return
+			}
+			changed := false
+			for _, entry := range entries {
+				var id string
+				if rawID, ok := entry["order_id"]; ok {
+					if json.Unmarshal(rawID, &id) != nil {
+						http.Error(w, "demo state unavailable", http.StatusBadGateway)
+						return
+					}
+					if registry.Matches(id) {
+						entry["order_id"] = json.RawMessage(`"REDACTED"`)
+						changed = true
+					}
+				}
+			}
+			if changed {
+				state[field], _ = json.Marshal(entries)
+			}
+		}
 	}
 	state["ws_broken"] = json.RawMessage(strconv.FormatBool(c.broken.Load()))
 	respond(w, state)

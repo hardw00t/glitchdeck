@@ -183,7 +183,11 @@ func (p *Proxy) replayCapacity(gen, seq uint64, rule *fault.Rule, mode string, f
 		p.publish(gen, "http_req", event)
 	}
 	if report {
-		fmt.Fprintf(os.Stderr, "rule %q: webhook replay capacity exceeded\n", rule.ID)
+		ruleName := rule.ID
+		if sensitive := p.SigningSensitive(); sensitive.Active() && sensitive.Matches(ruleName) {
+			ruleName = "[redacted]"
+		}
+		fmt.Fprintf(os.Stderr, "rule %q: webhook replay capacity exceeded\n", ruleName)
 	}
 }
 func (p *Proxy) concurrentReplays(r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any) (func(bool), *replayTiming) {

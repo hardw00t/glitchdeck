@@ -302,9 +302,10 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 							shift = previewMetadataResponseHeaderShift
 						}
 						clipped := (metadata >> shift) & ((1 << len(inspectorHeaderNames)) - 1)
-						if headers, ok := item.(map[string]any); ok && clipped != 0 {
+						if headers, ok := item.(map[string]any); ok {
 							for i, name := range inspectorHeaderNames {
-								if _, present := headers[name]; present && clipped&(1<<i) != 0 {
+								text, present := headers[name].(string)
+								if present && (clipped&(1<<i) != 0 || !safeInspectorHeader(sensitive, text)) {
 									changed = true
 									delete(headers, name)
 								}

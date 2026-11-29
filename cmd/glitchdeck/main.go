@@ -421,7 +421,7 @@ func serve(args []string, isDemo bool) int {
 		ignoreJSONPaths = t.IgnoreJSONPaths
 		passthrough = append(passthrough, t.TLSPassthrough...)
 	}
-	if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
+	if err := fault.CheckProxyDebug(); err != nil {
 		return fail(err.Error(), err)
 	}
 	if len(passthrough) != 0 && !*tlsEnabled {

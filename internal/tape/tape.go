@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"reflect"
 	"slices"
@@ -653,6 +654,11 @@ func v2RuleSet(rules []fault.Rule) bool {
 	return false
 }
 
+type redactedRunError struct{ error }
+
+func (redactedRunError) Error() string   { return "REDACTED" }
+func (e redactedRunError) Unwrap() error { return e.error }
+
 func Run(ctx context.Context, t Tape, targetOverride string) ([]Result, error) {
 	results, _, err := RunWithReport(ctx, t, targetOverride)
 	return results, err
@@ -816,6 +822,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 		}
 		if sensitive := p.SigningSensitive(); sensitive.Active() {
+			if runErr != nil && sensitive.Matches(runErr.Error()) {
+				runErr = redactedRunError{runErr}
+			}
 			for _, pos := range clippedDiagnostics {
 				if pos[0] < len(results) {
 					results[pos[0]].Failures[pos[1]] = "REDACTED"
@@ -836,6 +845,16 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}()
 	redactDiagnostics := t.HasSigning()
 	opts := proxy.Options{CA: ca, UpstreamCA: upstreamRoots, UpstreamAllow: t.UpstreamAllow, TLSPassthrough: t.TLSPassthrough, Demo: isDemo, RequireUpstreamAllow: true, SigningEnabled: redactDiagnostics}
+	var stepSigners sync.Map
+	if redactDiagnostics && !replay {
+		opts.TakeStepSigner = func(remoteAddr string) func(http.Header) bool {
+			sign, _ := stepSigners.LoadAndDelete(remoteAddr)
+			if sign == nil {
+				return nil
+			}
+			return sign.(func(http.Header) bool)
+		}
+	}
 	if replay {
 		opts.CassetteUpstream = t.CassetteUpstream()
 	}
@@ -1087,11 +1106,13 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				}
 			}
 			seq := p.Seq() + 1
+			resign := false
 			if c := s.HTTP.Signing; c != nil && c.Mode != "preserve" {
 				// Fresh signatures are bound to this delivery, not to any redirect.
 				req.Close = true
 				stepClient.CheckRedirect = client.CheckRedirect
-				if !c.Apply(req.Header, []byte(s.HTTP.Body), p.SigningSensitive()) {
+				body := []byte(s.HTTP.Body)
+				if !c.Apply(req.Header, body, p.SigningSensitive()) {
 					tr.CloseIdleConnections()
 					message := signing.MissingSecret
 					if c.Validate("signing") == nil {
@@ -1099,8 +1120,22 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 					}
 					return []Result{{Name: s.Name, Failures: []string{message}}}, nil
 				}
+				if !replay {
+					// Bind the signer to this local TCP connection, not a client header.
+					resign = true
+					req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+						GotConn: func(info httptrace.GotConnInfo) {
+							stepSigners.Store(info.Conn.LocalAddr().String(), func(header http.Header) bool {
+								return c.Apply(header, body, p.SigningSensitive())
+							})
+						},
+					}))
+				}
 			}
 			resp, e := stepClient.Do(req)
+			if resign {
+				stepSigners.Clear()
+			}
 			tr.CloseIdleConnections()
 			transportFailure := false
 			if e == nil {

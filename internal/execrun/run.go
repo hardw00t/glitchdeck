@@ -696,7 +696,12 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		}
 		e.Exec.NoProxy, e.Exec.NoProxyDropped = reportNoProxy(noProxy), dropped
 		for _, entry := range dropped {
-			warn(fmt.Sprintf("no_proxy: dropped %q from inherited NO_PROXY; it would bypass glitchdeck for target %s (pass --no-proxy %s to keep it)", entry, safeTarget, entry))
+			sensitive := liveReportSigning()
+			if sensitive.Matches(entry) || sensitive.Matches(safeTarget) || parsed != nil && sensitive.Matches(parsed.Host) {
+				warn("no_proxy: dropped inherited bypass entry for target")
+			} else {
+				warn(fmt.Sprintf("no_proxy: dropped %q from inherited NO_PROXY; it would bypass glitchdeck for target %s (pass --no-proxy %s to keep it)", entry, safeTarget, entry))
+			}
 		}
 	}
 	env = append(env, "GLITCHDECK_PROXY_URL="+proxyURL, "GLITCHDECK_TARGET="+childTarget, "HTTP_PROXY="+proxyURL, "http_proxy="+proxyURL, "HTTPS_PROXY="+proxyURL, "https_proxy="+proxyURL, "NO_PROXY="+noProxy, "no_proxy="+noProxy, "NODE_USE_ENV_PROXY=1")

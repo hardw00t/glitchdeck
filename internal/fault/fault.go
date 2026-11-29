@@ -52,6 +52,14 @@ func (r Rule) replaySigning() (signing.Config, bool) {
 	return c, err == nil
 }
 
+// CheckProxyDebug prevents proxy startup with HTTP/2 debug logs.
+func CheckProxyDebug() error {
+	if signing.HTTP2DebugEnabled() {
+		return signing.ErrHTTP2Debug
+	}
+	return nil
+}
+
 // CheckSigningDebug prevents activation of signing with HTTP/2 debug logs.
 func CheckSigningDebug(rules []Rule) error {
 	if signing.HTTP2DebugEnabled() {

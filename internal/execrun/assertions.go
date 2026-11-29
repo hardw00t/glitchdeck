@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
@@ -92,6 +94,27 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if password != "" && !a.Direct {
 			req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("glitchdeck:"+password)))
 		}
+		if a.Direct && registry != nil {
+			// Installing a trace replaces net/http's aggregate 1xx header limit.
+			remaining := 10 << 20
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+					remaining -= 32
+					for name, values := range header {
+						for _, value := range values {
+							remaining -= len(name) + len(value) + 32
+						}
+					}
+					if remaining < 0 {
+						return fmt.Errorf("upstream informational headers exceed limit")
+					}
+					if sensitive := registry(); sensitive != nil {
+						sensitive.ObserveHeader(http.Header(header))
+					}
+					return nil
+				},
+			}))
+		}
 		start := time.Now()
 		requestClient := &client
 		if a.Direct {
@@ -114,6 +137,8 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 			bodyLimit++
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
+		// A full read at the cap cannot establish that EOF exposed all trailers.
+		incomplete := err != nil || int64(len(body)) == bodyLimit
 		resp.Body.Close()
 		var sensitive *signing.Sensitive
 		if registry != nil {
@@ -121,9 +146,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		}
 		if a.Direct && sensitive != nil {
 			sensitive.ObserveHeader(resp.Header)
-			if err == nil {
-				sensitive.ObserveHeader(resp.Trailer)
-			}
+			sensitive.ObserveHeader(resp.Trailer)
 		}
 		if err != nil {
 			if redact {
@@ -141,7 +164,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if len(a.JSONEq) > 0 {
 			if private && len(body) > 4<<20 {
 				r.Failures = append(r.Failures, "assertion response too large")
-			} else if redact {
+			} else if redact || a.Direct && incomplete && sensitive != nil && sensitive.Active() {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSONRedacted(body, a.JSONEq, sensitive)...)
 			} else {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSON(body, a.JSONEq, nil, sensitive)...)

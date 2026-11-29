@@ -114,10 +114,11 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 	}
 	if budget.protectSigning {
 		switch result.media {
-		case "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml":
+		case "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml",
+			"application/javascript", "text/javascript", "application/ecmascript", "text/ecmascript", "application/x-javascript":
 			return blocked()
 		}
-		if strings.HasSuffix(result.media, "+yaml") {
+		if strings.HasSuffix(result.media, "+yaml") || strings.HasSuffix(result.media, "+javascript") {
 			return blocked()
 		}
 	}

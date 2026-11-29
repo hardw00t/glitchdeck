@@ -421,7 +421,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 			ignoreJSONPaths = t.IgnoreJSONPaths
 		}
-		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
+		if err := fault.CheckProxyDebug(); err != nil {
 			return fail("INVALID_TAPE", err.Error()), nil
 		}
 		target := a.Target

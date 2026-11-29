@@ -285,6 +285,13 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
+	if budget.protectSigning && (media == "application/xml" || media == "text/xml" ||
+		media == "application/xml-dtd" || media == "application/xml-external-parsed-entity" ||
+		media == "text/xml-external-parsed-entity" || strings.HasSuffix(media, "+xml") ||
+		strings.HasPrefix(strings.TrimLeft(body, "\ufeff \t\r\n"), "<")) &&
+		(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || strings.Contains(body, "&")) {
+		return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
+	}
 	if (class.kind == exportMultipart || media == "text/event-stream") && budget.sensitive != nil && budget.sensitive.Matches(body) {
 		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
 	}

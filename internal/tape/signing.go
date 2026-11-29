@@ -194,25 +194,9 @@ func (t Tape) HasSigning() bool {
 	})
 }
 
-// CheckSigningDebug rejects signing before any script traffic can run.
+// CheckSigningDebug rejects HTTP/2 debug logging before proxy traffic can run.
 func (t Tape) CheckSigningDebug() error {
-	if !signing.HTTP2DebugEnabled() {
-		return nil
-	}
-	for _, step := range t.Script {
-		if h := step.HTTP; h != nil && h.Signing != nil {
-			return signing.ErrHTTP2Debug
-		}
-	}
-	if err := fault.CheckSigningDebug(t.Rules); err != nil {
-		return err
-	}
-	for _, change := range t.ConfigChanges {
-		if err := fault.CheckSigningDebug(change.Rules); err != nil {
-			return err
-		}
-	}
-	return nil
+	return fault.CheckProxyDebug()
 }
 
 func hasSigningRules(rules []fault.Rule) bool {

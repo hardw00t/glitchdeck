@@ -44,6 +44,7 @@ type Options struct {
 	SigningReport        *signing.Sensitive
 	CassetteUpstream     func(*http.Request) (*http.Response, error)
 	RewriteRequest       func(*http.Request)
+	TakeStepSigner       func(remoteAddr string) func(http.Header) bool
 }
 
 type RuleStats struct {
