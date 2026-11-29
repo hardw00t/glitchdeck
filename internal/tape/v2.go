@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/sse"
 )
 
@@ -76,10 +77,10 @@ func runStream(ctx context.Context, base string, s Stream, root ...*x509.CertPoo
 }
 
 func runStreamWithTerminals(ctx context.Context, base string, s Stream, extra []string, root ...*x509.CertPool) streamEvidence {
-	return runStreamWithAdmission(ctx, base, s, extra, "", nil, nil, false, root...)
+	return runStreamWithAdmission(ctx, base, s, extra, "", nil, nil, false, nil, root...)
 }
 
-func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []string, runID string, admission <-chan []string, passthrough []string, intercept bool, root ...*x509.CertPool) streamEvidence {
+func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []string, runID string, admission <-chan []string, passthrough []string, intercept bool, sensitive *signing.Sensitive, root ...*x509.CertPool) streamEvidence {
 	result := streamEvidence{End: "eof", Terminal: "none", ValidJSON: true}
 	if s.MaxMS <= 0 {
 		s.MaxMS = 30000
@@ -106,17 +107,20 @@ func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []
 		req.Header.Set(k, v)
 	}
 	req.Header.Del(proxy.SSEAdmissionHeader)
-	if runID != "" {
-		tunneled := s.URL != "" && strings.EqualFold(req.URL.Scheme, "https")
+	tunneled := s.URL != "" && strings.EqualFold(req.URL.Scheme, "https")
+	var opaque bool
+	if tunneled {
 		port := req.URL.Port()
 		if port == "" {
 			port = "443"
 		}
 		_, matched := proxy.MatchPassthrough(passthrough, req.URL.Hostname(), port)
-		if !tunneled || intercept && !matched {
-			req.Header.Set(proxy.SSEAdmissionHeader, runID)
-		}
+		opaque = !intercept || matched
 	}
+	if runID != "" && !opaque {
+		req.Header.Set(proxy.SSEAdmissionHeader, runID)
+	}
+	req = observeSigningRequest(req, sensitive)
 	var roots *x509.CertPool
 	if len(root) != 0 {
 		roots = root[0]
@@ -164,6 +168,9 @@ func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []
 			return result
 		}
 	}
+	observeSigningResponse(resp, sensitive)
+	_, declaredTrailer := resp.Trailer["Stripe-Signature"]
+	awaitSigningTrailers := sensitive != nil && (declaredTrailer || opaque)
 	defer resp.Body.Close()
 	result.Status = resp.StatusCode
 	if admission != nil {
@@ -210,16 +217,24 @@ func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []
 	}
 	timer.Reset(time.Duration(s.IdleTimeoutMS) * time.Millisecond)
 	last := time.Now()
+	terminal := false
 	for {
 		select {
 		case <-ctx.Done():
-			result.End = "max_ms"
+			if !terminal {
+				result.End = "max_ms"
+			}
 			return result
 		case <-timer.C:
-			result.End = "idle_timeout"
+			if !terminal {
+				result.End = "idle_timeout"
+			}
 			return result
 		case x := <-frames:
 			if x.err != nil {
+				if terminal {
+					return result
+				}
 				if x.err != io.EOF {
 					if errors.Is(x.err, sse.ErrLineTooLong) {
 						result.Inspected = false
@@ -229,6 +244,9 @@ func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []
 					result.End = "eof_early"
 				}
 				return result
+			}
+			if terminal {
+				continue
 			}
 			if !timer.Stop() {
 				select {
@@ -255,11 +273,16 @@ func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []
 			}
 			if x.frame.IsDone() {
 				result.End = "done"
-				return result
-			}
-			if x.frame.Event == "message_stop" {
+				if !awaitSigningTrailers {
+					return result
+				}
+				terminal = true
+			} else if x.frame.Event == "message_stop" {
 				result.End = "eof"
-				return result
+				if !awaitSigningTrailers {
+					return result
+				}
+				terminal = true
 			}
 		}
 	}
@@ -334,6 +357,10 @@ func replayTransport(req *http.Request, base string, forward bool, protocol stri
 }
 
 func runGRPC(ctx context.Context, base string, g GRPC, root ...*x509.CertPool) (int, error) {
+	return runGRPCObserved(ctx, base, g, nil, root...)
+}
+
+func runGRPCObserved(ctx context.Context, base string, g GRPC, sensitive *signing.Sensitive, root ...*x509.CertPool) (int, error) {
 	payload, err := base64.StdEncoding.DecodeString(g.MessageB64)
 	if err != nil {
 		return 0, err
@@ -375,6 +402,7 @@ func runGRPC(ctx context.Context, base string, g GRPC, root ...*x509.CertPool) (
 	if g.TimeoutMS > 0 {
 		req.Header.Set("grpc-timeout", strconv.Itoa(g.TimeoutMS)+"m")
 	}
+	req = observeSigningRequest(req, sensitive)
 	c := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -383,6 +411,7 @@ func runGRPC(ctx context.Context, base string, g GRPC, root ...*x509.CertPool) (
 		}
 		return 0, err
 	}
+	observeSigningResponse(resp, sensitive)
 	defer resp.Body.Close()
 	if resp.ProtoMajor != 2 {
 		return 0, fmt.Errorf("expected HTTP/2, got %s", resp.Proto)
@@ -405,6 +434,10 @@ func runGRPC(ctx context.Context, base string, g GRPC, root ...*x509.CertPool) (
 	return n, nil
 }
 func checkStream(a Assertion, e streamEvidence) []string {
+	return checkStreamScreened(a, e, nil)
+}
+
+func checkStreamScreened(a Assertion, e streamEvidence, diagnostics *assertionDiagnostics) []string {
 	out := []string{}
 	if a.ExpectStatus != 0 && a.ExpectStatus != e.Status {
 		out = append(out, fmt.Sprintf("status: expected %d, got %d", a.ExpectStatus, e.Status))
@@ -417,6 +450,14 @@ func checkStream(a Assertion, e streamEvidence) []string {
 		return append(out, "SSE response was not inspected")
 	}
 	add := func(field string, want, got any) {
+		if diagnostics != nil && diagnostics.screenCredentials {
+			if value, ok := want.(string); ok && diagnostics.matches(value) {
+				want = "[redacted]"
+			}
+			if value, ok := got.(string); ok && diagnostics.matches(value) {
+				got = "[redacted]"
+			}
+		}
 		out = append(out, fmt.Sprintf("%s: expected %v, got %v", field, want, got))
 	}
 	if x.End != "" && x.End != e.End {

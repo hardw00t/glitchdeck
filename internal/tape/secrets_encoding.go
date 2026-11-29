@@ -161,13 +161,32 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 	z := html.NewTokenizer(strings.NewReader(body))
 	var nesting [8]string
 	foreign := nesting[:0]
+	var joined, separated strings.Builder
 	for {
 		kind := z.Next()
 		switch kind {
 		case html.ErrorToken:
-			return false, z.Err()
+			if err := z.Err(); err != io.EOF {
+				return false, err
+			}
+			for _, text := range []string{joined.String(), separated.String()} {
+				if _, _, err := scanTextDepth(text, field, redact, 0, budget); err != nil {
+					return false, err
+				}
+			}
+			return false, io.EOF
 		case html.TextToken:
-			if _, _, err := scanTextDepth(string(z.Text()), field, redact, 0, budget); err != nil {
+			text := string(z.Text())
+			if len(text) > (budget.remaining-1)/2 || budget.remaining < 1 {
+				return false, unsupportedBody(field)
+			}
+			budget.remaining -= 2*len(text) + 1
+			joined.WriteString(text)
+			if separated.Len() != 0 {
+				separated.WriteByte(' ')
+			}
+			separated.WriteString(text)
+			if _, _, err := scanTextDepth(text, field, redact, 0, budget); err != nil {
 				return false, err
 			}
 		case html.EndTagToken:

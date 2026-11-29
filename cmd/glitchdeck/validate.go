@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/cli"
 	"github.com/hardw00t/glitchdeck/internal/fault"
@@ -56,11 +58,39 @@ func validateCommand(args []string) int {
 	} else {
 		for _, path := range files {
 			t, err := readValidationTape(path)
-			result := validationResult{File: path, OK: err == nil, Version: t.Version, Name: validateLabel(t.Name), Rules: len(t.Rules)}
+			var registry signing.Sensitive
+			for _, step := range t.Script {
+				if step.HTTP != nil && step.HTTP.Signing != nil && step.HTTP.Signing.Validate("signing") == nil {
+					step.HTTP.Signing.ObserveSecret(&registry)
+				}
+			}
+			registerRules := func(rules []fault.Rule) {
+				for _, rule := range rules {
+					rule.Enabled = true
+					if config, ok := rule.FreshSigning(); ok {
+						config.ObserveSecret(&registry)
+					}
+				}
+			}
+			registerRules(t.Rules)
+			for _, change := range t.ConfigChanges {
+				registerRules(change.Rules)
+			}
+			sensitive := func(value string) bool {
+				return registry.Matches(value) || signing.MatchesCredential(value)
+			}
+			name := t.Name
+			if sensitive(name) {
+				name = "[redacted]"
+			}
+			if registry.Matches(path) {
+				path = "[redacted]"
+			}
+			result := validationResult{File: path, OK: err == nil, Version: t.Version, Name: name, Rules: len(t.Rules)}
 			if err != nil {
 				ok = false
 				result.Error = err.Error()
-				if signing.MatchesCredential(result.Error) {
+				if sensitive(result.Error) || matchesQuotedValidationLabel(&registry, result.Error) {
 					result.Error = "invalid tape: [redacted]"
 				}
 			}
@@ -70,7 +100,7 @@ func validateCommand(args []string) int {
 						status := fault.Int(rule.Fault.Params, "status", 429)
 						if rule.Fault.Type == "rate-limit" && fault.String(rule.Fault.Params, "provider", "none") == "anthropic" && status != 429 && status != 529 && status != 503 {
 							label := fmt.Sprintf("%s[%d]", location, index)
-							if rule.ID != "" && !signing.MatchesCredential(rule.ID) {
+							if rule.ID != "" && !sensitive(rule.ID) {
 								label += " (" + rule.ID + ")"
 							}
 							fmt.Fprintf(os.Stderr, "warning: rule %s: unusual Anthropic rate-limit status %d\n", label, status)
@@ -105,11 +135,27 @@ func validateCommand(args []string) int {
 	return 0
 }
 
-func validateLabel(label string) string {
-	if signing.MatchesCredential(label) {
-		return "[redacted]"
+func matchesQuotedValidationLabel(registry *signing.Sensitive, message string) bool {
+	if !registry.Active() {
+		return false
 	}
-	return label
+	for {
+		i := strings.IndexByte(message, '"')
+		if i < 0 {
+			return false
+		}
+		message = message[i:]
+		quoted, err := strconv.QuotedPrefix(message)
+		if err != nil {
+			message = message[1:]
+			continue
+		}
+		label, _ := strconv.Unquote(quoted)
+		if registry.Matches(label) {
+			return true
+		}
+		message = message[len(quoted):]
+	}
 }
 
 func readValidationTape(path string) (tape.Tape, error) {

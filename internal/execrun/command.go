@@ -1,6 +1,7 @@
 package execrun
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
@@ -24,28 +25,50 @@ func reportCommand(command []string) []string {
 		return ok && (strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Set-Cookie") ||
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
+	program := ""
+	if len(command) != 0 {
+		program = strings.ToLower(filepath.Base(command[0]))
+	}
 	next := ""
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
+		option := arg
+		if (program == "curl" || program == "curl.exe") && len(option) > 2 && option[0] == '-' && option[1] != '-' {
+			if i := strings.IndexAny(option[1:], "UbuHE"); i > 0 &&
+				strings.Trim(option[1:1+i], "sSvLfkiINqg012346#") == "" {
+				option = "-" + option[1+i:]
+			}
+		}
 		redact := false
 		if next != "" {
-			redact = next == "value" || headerSensitive(arg)
+			redact = next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
 			next = ""
 		} else {
 			switch {
-			case arg == "-H" || arg == "--header":
+			case option == "-H" || option == "--header" || option == "--proxy-header":
 				next = "header"
-			case strings.HasPrefix(arg, "-H"):
-				redact = headerSensitive(strings.TrimPrefix(arg[2:], "="))
-			case strings.HasPrefix(arg, "--header="):
-				redact = headerSensitive(arg[len("--header="):])
+			case strings.HasPrefix(option, "-H"):
+				redact = headerSensitive(strings.TrimPrefix(option[2:], "="))
+			case strings.HasPrefix(option, "--header="):
+				redact = headerSensitive(option[len("--header="):])
+			case strings.HasPrefix(option, "--proxy-header="):
+				redact = headerSensitive(option[len("--proxy-header="):])
+			case option == "-E" || option == "--cert":
+				next = "cert"
+			case strings.HasPrefix(option, "-E"):
+				redact = strings.Contains(strings.TrimPrefix(option[2:], "="), ":")
+			case strings.HasPrefix(option, "--cert="):
+				redact = strings.Contains(option[len("--cert="):], ":")
 			default:
-				for _, flag := range []string{"--user", "-u", "--oauth2-bearer", "--password"} {
-					if arg == flag {
+				for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password"} {
+					if flag == "-b" && (program == "wget" || program == "wget.exe") {
+						continue
+					}
+					if option == flag {
 						next = "value"
 						break
 					}
-					if flag == "-u" && strings.HasPrefix(arg, flag) || strings.HasPrefix(arg, flag+"=") {
+					if len(flag) == 2 && strings.HasPrefix(option, flag) || strings.HasPrefix(option, flag+"=") {
 						redact = true
 						break
 					}

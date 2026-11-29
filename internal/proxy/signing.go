@@ -138,6 +138,8 @@ const (
 	previewMetadataRequestTrailersIncomplete = previewMetadataProtected << 1
 	previewMetadataSSEClipped                = previewMetadataRequestTrailersIncomplete << 1
 	previewMetadataSSE                       = previewMetadataSSEClipped << 1
+	previewMetadataSSEEventClipped           = previewMetadataSSE << 1
+	previewMetadataSSEIDClipped              = previewMetadataSSEEventClipped << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
@@ -323,6 +325,11 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						changed = true
 						v[key] = "[redacted]"
 					}
+				} else if metadata&previewMetadataSSE != 0 &&
+					(key == "event" && metadata&previewMetadataSSEEventClipped != 0 ||
+						key == "id" && metadata&previewMetadataSSEIDClipped != 0) {
+					changed = true
+					delete(v, key)
 				} else if key == "preview" && ok && metadata&previewMetadataSSE != 0 &&
 					(metadata&previewMetadataSSEClipped != 0 || !safeBodyPreview(sensitive, text)) {
 					changed = true

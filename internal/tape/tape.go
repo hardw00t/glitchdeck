@@ -1134,23 +1134,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			for k, v := range s.HTTP.Headers {
 				req.Header.Set(k, v)
 			}
-			p.SigningSensitive().ObserveHeader(req.Header)
-			remaining := 10 << 20
-			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-				Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
-					remaining -= 32
-					for name, values := range header {
-						for _, value := range values {
-							remaining -= len(name) + len(value) + 32
-						}
-					}
-					if remaining < 0 {
-						return errors.New("upstream informational headers exceed limit")
-					}
-					p.SigningSensitive().ObserveHeader(http.Header(header))
-					return nil
-				},
-			}))
+			req = observeSigningRequest(req, p.SigningSensitive())
 			tr, e := replayTransport(req, serverURL, s.HTTP.URL != "", s.HTTP.Proto, roots)
 			if e != nil {
 				return nil, fmt.Errorf("step %s: %w", s.Name, e)
@@ -1255,7 +1239,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 			transportFailure := false
 			if e == nil {
-				p.SigningSensitive().ObserveHeader(resp.Header)
+				observeSigningResponse(resp, p.SigningSensitive())
 				transportFailure = resp.Header.Get(proxy.TransportErrorHeader) != ""
 				if (s.HTTP.Proto == "h2" || s.HTTP.Proto == "h2c") && resp.ProtoMajor != 2 {
 					resp.Body.Close()
@@ -1265,9 +1249,6 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 					return nil, fmt.Errorf("step %s: expected HTTP/2, got %s", s.Name, resp.Proto)
 				}
 				_, e = io.Copy(io.Discard, resp.Body)
-				if e == nil {
-					p.SigningSensitive().ObserveHeader(resp.Trailer)
-				}
 				resp.Body.Close()
 			}
 			if cancelSign != nil {
@@ -1329,10 +1310,10 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				if replay {
 					passthrough = nil
 				}
-				return runStreamWithAdmission(ctx, serverURL, *s.Stream, nil, runID, admission, passthrough, t.TLSMITM, roots)
+				return runStreamWithAdmission(ctx, serverURL, *s.Stream, nil, runID, admission, passthrough, t.TLSMITM, p.SigningSensitive(), roots)
 			}()
 		case s.GRPC != nil:
-			status, e := runGRPC(ctx, serverURL, *s.GRPC, roots)
+			status, e := runGRPCObserved(ctx, serverURL, *s.GRPC, p.SigningSensitive(), roots)
 			if e != nil {
 				return nil, fmt.Errorf("step %s: %w", s.Name, e)
 			}
@@ -1393,7 +1374,8 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			if !ok {
 				result.Failures = append(result.Failures, "unknown stream step")
 			} else {
-				result.Failures = checkStream(a, e)
+				diagnostics.sensitive = p.SigningSensitive()
+				result.Failures = checkStreamScreened(a, e, &diagnostics)
 			}
 			results = append(results, result)
 			continue
@@ -1509,6 +1491,50 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		results = append(results, r)
 	}
 	return results, nil
+}
+
+func observeSigningRequest(req *http.Request, sensitive *signing.Sensitive) *http.Request {
+	if sensitive == nil {
+		return req
+	}
+	sensitive.ObserveHeader(req.Header)
+	remaining := 10 << 20
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+			remaining -= 32
+			for name, values := range header {
+				for _, value := range values {
+					remaining -= len(name) + len(value) + 32
+				}
+			}
+			if remaining < 0 {
+				return errors.New("upstream informational headers exceed limit")
+			}
+			sensitive.ObserveHeader(http.Header(header))
+			return nil
+		},
+	}))
+}
+
+type observedSigningBody struct {
+	io.ReadCloser
+	response  *http.Response
+	sensitive *signing.Sensitive
+}
+
+func (b *observedSigningBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.sensitive.ObserveHeader(b.response.Trailer)
+	}
+	return n, err
+}
+
+func observeSigningResponse(resp *http.Response, sensitive *signing.Sensitive) {
+	if sensitive != nil {
+		sensitive.ObserveHeader(resp.Header)
+		resp.Body = &observedSigningBody{ReadCloser: resp.Body, response: resp, sensitive: sensitive}
+	}
 }
 
 // CheckAssertionJSON compares the selected dotted keys against a JSON object.

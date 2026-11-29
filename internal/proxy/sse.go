@@ -239,6 +239,12 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		if len(f.Data) > 120 {
 			metadata |= previewMetadataSSEClipped
 		}
+		if len(eventName) > 256 || !utf8.ValidString(eventName) {
+			metadata |= previewMetadataSSEEventClipped
+		}
+		if f.ID != nil && (len(*f.ID) > 256 || !utf8.ValidString(*f.ID)) {
+			metadata |= previewMetadataSSEIDClipped
+		}
 		p.publishWithMetadata(gen, "sse_event", map[string]any{
 			"seq": seq, "stream_id": stream, "run_id": run, "kind": frameKind,
 			"event_index": index, "ts_ms": time.Now().UnixMilli(), "t_rel_ms": time.Since(start).Milliseconds(),

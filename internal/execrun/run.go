@@ -202,6 +202,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		}
 		for _, change := range t.ConfigChanges {
 			for _, rule := range change.Rules {
+				rule.Enabled = true
 				if c, ok := rule.FreshSigning(); ok {
 					c.ObserveSecret(registry)
 				}
@@ -210,6 +211,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	registerSigning(&reportSigning)
 	for _, rule := range t.Rules {
+		rule.Enabled = true
 		if c, ok := rule.FreshSigning(); ok {
 			c.ObserveSecret(&reportSigning)
 		}

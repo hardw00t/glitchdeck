@@ -3,6 +3,7 @@ package signing
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/url"
@@ -92,6 +93,7 @@ func (s *Sensitive) MergeFrom(other *Sensitive) {
 
 var retainedBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
 var retainedBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
+var retainedQuotedString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
 
 // RetainMatchingFrom carries observations that occur in retained configuration.
 func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
@@ -123,40 +125,142 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 			})
 		}
 	}
-	var scratch [256]byte
-	buf := scratch[:]
-	for _, value := range values {
+	remaining := 64 << 20
+	var scan func(string, int) bool
+	scan = func(value string, depth int) bool {
+		if depth > 8 || len(value) > remaining {
+			return false
+		}
+		remaining -= len(value)
 		retain(value)
-		if strings.ContainsRune(value, '%') {
-			if decoded, err := url.PathUnescape(value); err == nil {
-				retain(decoded)
-			}
-		}
-		if strings.ContainsRune(value, '+') {
-			if decoded, err := url.QueryUnescape(value); err == nil {
-				retain(decoded)
-			}
-		}
-		// Export also screens Base64 representations of retained fields.
-		for value != "" {
-			match := retainedBase64Run.FindStringIndex(value)
+		var scratch [256]byte
+		buf := scratch[:]
+		for rest := value; rest != ""; {
+			match := retainedBase64Run.FindStringIndex(rest)
 			if match == nil {
 				break
 			}
-			token := retainedBase64Alphabet.Replace(value[match[0]:match[1]])
-			value = value[match[1]:]
+			token := rest[match[0]:match[1]]
+			rest = rest[match[1]:]
+			if len(token) > remaining {
+				return false
+			}
+			remaining -= len(token)
+			token = retainedBase64Alphabet.Replace(token)
 			for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
 				part := token[offset:]
 				if len(part)%4 == 1 {
 					part = part[:len(part)-1]
 				}
+				if len(part) > remaining {
+					return false
+				}
+				remaining -= len(part)
 				if size := base64.RawStdEncoding.DecodedLen(len(part)); len(buf) < size {
 					buf = make([]byte, size)
 				}
 				if n, err := base64.RawStdEncoding.Decode(buf, []byte(part)); err == nil {
-					retain(string(buf[:n]))
+					text := string(buf[:n])
+					retain(text)
+					if strings.ContainsAny(text, "%+") {
+						if decoded, err := url.PathUnescape(text); err == nil && decoded != text {
+							retain(decoded)
+						}
+						if strings.ContainsRune(text, '+') {
+							if decoded, err := url.QueryUnescape(text); err == nil && decoded != text {
+								retain(decoded)
+							}
+						}
+					}
 				}
 			}
+		}
+		if strings.Contains(value, `\`) {
+			if len(value) > remaining/4 {
+				return false
+			}
+			remaining -= 4 * len(value)
+			inString, escaped, hasEscape := false, false, false
+			for i := range value {
+				if !inString {
+					if value[i] == '"' {
+						inString, hasEscape = true, false
+					}
+				} else if escaped {
+					escaped = false
+				} else if value[i] == '\\' {
+					escaped, hasEscape = true, true
+				} else if value[i] == '"' {
+					inString = false
+				}
+			}
+			if inString && hasEscape {
+				return false
+			}
+			for rest := value; rest != ""; {
+				match := retainedQuotedString.FindStringIndex(rest)
+				if match == nil {
+					break
+				}
+				part := rest[match[0]:match[1]]
+				rest = rest[match[1]:]
+				if !strings.Contains(part, `\`) {
+					continue
+				}
+				var decoded string
+				if json.Unmarshal([]byte(part), &decoded) != nil || !scan(decoded, depth+1) {
+					return false
+				}
+			}
+		}
+		if strings.ContainsAny(value, "%+") {
+			if len(value) > remaining/20 {
+				return false
+			}
+			remaining -= 20 * len(value)
+			decoded, err := url.PathUnescape(value)
+			if err != nil {
+				return false
+			}
+			if decoded != value && !scan(decoded, depth+1) {
+				return false
+			}
+			if strings.ContainsRune(value, '+') {
+				decoded, err = url.QueryUnescape(value)
+				if err != nil || decoded != value && !scan(decoded, depth+1) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	complete := true
+	for _, value := range values {
+		if !scan(value, 0) {
+			complete = false
+			break
+		}
+	}
+	if !complete {
+		for value := range other.secrets {
+			s.addSecret(value)
+		}
+		for value := range other.inheritedSecrets {
+			s.addSecret(value)
+		}
+		for value := range other.digests {
+			s.addDigest(value)
+		}
+		for value := range other.inheritedDigests {
+			s.addDigest(value)
+		}
+		if other.digestOverflow || other.inheritedDigestOverflow {
+			s.mu.Lock()
+			if !s.digestOverflow {
+				s.digestOverflow = true
+				s.revision++
+			}
+			s.mu.Unlock()
 		}
 	}
 	if len(values) != 0 && other.secretOverflow {
