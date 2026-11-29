@@ -713,11 +713,6 @@ func ScreenAssertionName(name string) string {
 	return name
 }
 
-func Run(ctx context.Context, t Tape, targetOverride string) ([]Result, error) {
-	results, _, err := RunWithReport(ctx, t, targetOverride)
-	return results, err
-}
-
 type RunReport struct {
 	RequestsTotal      uint64
 	Rules              map[string]proxy.RuleStats
@@ -745,17 +740,9 @@ func (r RunReport) OmitAssertionPreviews(results []Result) {
 	}
 }
 
-func RunWithReport(ctx context.Context, t Tape, targetOverride string) ([]Result, RunReport, error) {
-	return RunWithOptions(ctx, t, targetOverride, "")
-}
-
 // RunWithScreenedAssertions also screens mismatch values against recognized credentials and the live proxy.
 func RunWithScreenedAssertions(ctx context.Context, t Tape, targetOverride string, live ...*signing.Sensitive) ([]Result, RunReport, error) {
 	return runWithMode(ctx, t, targetOverride, "", false, false, true, live...)
-}
-
-func RunWithOptions(ctx context.Context, t Tape, targetOverride, caDir string) ([]Result, RunReport, error) {
-	return RunWithTLS(ctx, t, targetOverride, caDir, false)
 }
 
 func RunWithTLS(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride bool) ([]Result, RunReport, error) {

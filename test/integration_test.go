@@ -132,7 +132,7 @@ func TestByteTrickleAndRateLimit(t *testing.T) {
 func TestWSGlitch1006AndDrop(t *testing.T) {
 	for _, action := range []string{"drop", "corrupt", "close_1006"} {
 		t.Run(action, func(t *testing.T) {
-			s, _, b, _ := startProxy(t, demo.New(), rule("ws-glitch", "/ws/ticker", map[string]any{"dir": "s2c", "action": action, "after_frames": 2, "every": 2}))
+			s, _, b, _ := startProxy(t, demo.NewWithSigning(nil), rule("ws-glitch", "/ws/ticker", map[string]any{"dir": "s2c", "action": action, "after_frames": 2, "every": 2}))
 			conn, err := net.DialTimeout("tcp", s.Listener.Addr().String(), time.Second)
 			if err != nil {
 				t.Fatal(err)
@@ -524,7 +524,7 @@ func TestTapeCIRunnerDeterministic(t *testing.T) {
 			var prior string
 			for i := range 2 {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				results, err := tape.Run(ctx, tapeDoc, "")
+				results, _, err := tape.RunWithTLS(ctx, tapeDoc, "", "", false)
 				cancel()
 				if err != nil {
 					t.Fatal(err)
@@ -544,7 +544,7 @@ func TestTapeCIRunnerDeterministic(t *testing.T) {
 }
 
 func TestControlRecordsReplayableCheckout(t *testing.T) {
-	s, p, b, target := startProxy(t, demo.New(), rule("dup-webhook", "/webhooks/payment", map[string]any{"count": 2, "delay_ms": 20}))
+	s, p, b, target := startProxy(t, demo.NewWithSigning(nil), rule("dup-webhook", "/webhooks/payment", map[string]any{"count": 2, "delay_ms": 20}))
 	control := httptest.NewServer(ui.New(p, b, ui.Options{Target: target, Listen: s.Listener.Addr().String(), DemoURL: target}))
 	defer control.Close()
 	for _, path := range []string{"/api/tape/record", "/api/demo/trigger", "/api/tape/stop"} {
@@ -586,7 +586,7 @@ func TestControlRecordsReplayableCheckout(t *testing.T) {
 	}
 	// Payment state is a live demo invariant, not an effect of an offline HTTP response.
 	doc.Assertions = append(doc.Assertions, tape.Assertion{Name: "demo invariants", HTTPGet: "/api/state", Direct: true, ExpectStatus: 200, JSONEq: map[string]any{"duplicate_charges": 0}})
-	results, err := tape.Run(ctx, doc, "")
+	results, _, err := tape.RunWithTLS(ctx, doc, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

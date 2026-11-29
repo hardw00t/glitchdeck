@@ -669,12 +669,6 @@ func (p *Proxy) retainSSEEncoding(rule, reason, raw string) {
 	p.sseEncodingOriginals[key] = evidence
 }
 
-func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) string {
-	reason, warn := p.deferUnsupportedSSE(gen, rule, encoding, rawEncoding)
-	warn(false)
-	return reason
-}
-
 func (p *Proxy) deferUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) (string, func(bool)) {
 	sensitive := p.SigningSensitive()
 	_, revision := sensitive.State()

@@ -8,6 +8,16 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
+func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) string {
+	reason, warn := p.deferUnsupportedSSE(gen, rule, encoding, rawEncoding)
+	warn(false)
+	return reason
+}
+
+func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bool {
+	return safeMediaBodyPreview(sensitive, preview, form, false, false, false)
+}
+
 func TestLateSSEEncodingScreensOriginalValue(t *testing.T) {
 	const env = "GD_FIX2_SSE_KEY"
 	raw := strings.Repeat("Qr", 12) + strings.Repeat("x", 12)

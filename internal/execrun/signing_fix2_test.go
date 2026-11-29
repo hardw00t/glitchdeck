@@ -31,7 +31,7 @@ func TestSigningDebugRefusedBeforeStartupAndLiveActivation(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer upstream.Close()
 	doc := tape.Tape{Version: 2, Target: upstream.URL, Rules: cfg.Rules, Script: []tape.Step{{HTTP: &tape.HTTP{Method: http.MethodPost, Path: "/"}}}}
-	_, err := tape.Run(t.Context(), doc, "")
+	_, _, err := tape.RunWithTLS(t.Context(), doc, "", "", false)
 	if err == nil || err.Error() != "signing_http2_debug_enabled" {
 		t.Error("tape run did not refuse fresh rules at startup")
 	}

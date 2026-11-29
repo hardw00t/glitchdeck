@@ -19,18 +19,6 @@ func (c Code) String() string {
 	}
 	return names[c]
 }
-func ParseCode(s string) (Code, error) {
-	for i, n := range names {
-		if s == n {
-			return Code(i), nil
-		}
-	}
-	n, e := strconv.Atoi(s)
-	if e != nil || n < 0 || n > 16 {
-		return 0, fmt.Errorf("invalid grpc code")
-	}
-	return Code(n), nil
-}
 func EncodeMessage(s string) string {
 	var b strings.Builder
 	for _, v := range []byte(s) {
