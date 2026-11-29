@@ -666,20 +666,39 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		} else {
 			t, err = tape.Decode(strings.NewReader(*a.YAML))
 		}
-		var registry signing.Sensitive
-		if s.p != nil {
-			registry.MergeFrom(s.p.SigningSensitive())
+		hasSigning := false
+		for _, step := range t.Script {
+			if step.HTTP != nil && step.HTTP.Signing != nil && step.HTTP.Signing.Mode != "preserve" {
+				hasSigning = true
+			}
 		}
-		tape.ObserveConfiguredSigning(t, &registry)
+		for _, rule := range t.Rules {
+			rule.Enabled = true
+			if _, ok := rule.FreshSigning(); ok {
+				hasSigning = true
+			}
+		}
+		for _, change := range t.ConfigChanges {
+			for _, rule := range change.Rules {
+				rule.Enabled = true
+				if _, ok := rule.FreshSigning(); ok {
+					hasSigning = true
+				}
+			}
+		}
+		var registry *signing.Sensitive
+		if !hasSigning && s.p != nil {
+			registry = s.p.SigningSensitive()
+		}
 		if err != nil {
 			message := err.Error()
-			if tape.SensitiveError(&registry, message) {
+			if hasSigning || strings.HasPrefix(message, "incomplete tape:") || tape.SensitiveError(registry, message) {
 				message = "invalid tape: [redacted]"
 			}
 			return map[string]any{"ok": false, "error": message}, nil
 		}
 		name := t.Name
-		if tape.SensitiveLabel(&registry, name) {
+		if hasSigning || tape.SensitiveLabel(registry, name) {
 			name = "[redacted]"
 		}
 		return map[string]any{"ok": true, "version": t.Version, "name": name, "rules": len(t.Rules)}, nil

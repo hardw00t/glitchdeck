@@ -222,7 +222,24 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 	}
 }
 
+func unsupportedBodySignature(body string) bool {
+	return strings.HasPrefix(body, "BZh") ||
+		strings.HasPrefix(body, "\xfd7zXZ\x00") || strings.HasPrefix(body, "\x28\xb5\x2f\xfd") ||
+		strings.HasPrefix(body, "7z\xbc\xaf\x27\x1c") || strings.HasPrefix(body, "\x1f\x9d") ||
+		strings.HasPrefix(body, "\x04\x22\x4d\x18") || strings.HasPrefix(body, "Rar!\x1a\x07") ||
+		strings.HasPrefix(body, "PK\x03\x04") || strings.HasPrefix(body, "PK\x05\x06") ||
+		strings.HasPrefix(body, "%PDF-") || strings.HasPrefix(body, "GIF87a") || strings.HasPrefix(body, "GIF89a") ||
+		len(body) >= 12 && (body[4:8] == "ftyp" || body[:4] == "RIFF" && (body[8:12] == "WEBP" || body[8:12] == "WAVE")) ||
+		strings.HasPrefix(body, "wOFF") || strings.HasPrefix(body, "wOF2") || strings.HasPrefix(body, "OTTO") ||
+		strings.HasPrefix(body, "OggS") || len(body) >= 10 && strings.HasPrefix(body, "ID3") ||
+		len(body) >= 262 && body[257:262] == "ustar"
+}
+
 func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64, redact bool) (exportBodyClass, error) {
+	return classifyExportBodyWithTextCollision(body, contentType, encoding, transfer, inheritedCharset, field, budget, storedBase64, redact, false)
+}
+
+func classifyExportBodyWithTextCollision(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64, redact, textCollision bool) (exportBodyClass, error) {
 	blocked := func() (exportBodyClass, error) {
 		return exportBodyClass{}, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
@@ -296,7 +313,7 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		switch {
 		case !declaredJSON && strings.HasPrefix(body, "\x1f\x8b"):
 			encoding = "gzip"
-		case !declaredJSON && len(body) >= 8 && body[0]&15 == 8 && body[0]>>4 <= 7 && (int(body[0])*256+int(body[1]))%31 == 0:
+		case !textCollision && !declaredJSON && len(body) >= 8 && body[0]&15 == 8 && body[0]>>4 <= 7 && (int(body[0])*256+int(body[1]))%31 == 0:
 			encoding = "deflate"
 		}
 	}
@@ -332,16 +349,7 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		strings.HasPrefix(result.media, "video/") || strings.HasPrefix(result.media, "font/") {
 		return blocked()
 	}
-	if !declaredJSON && (strings.HasPrefix(body, "BZh") ||
-		strings.HasPrefix(body, "\xfd7zXZ\x00") || strings.HasPrefix(body, "\x28\xb5\x2f\xfd") ||
-		strings.HasPrefix(body, "7z\xbc\xaf\x27\x1c") || strings.HasPrefix(body, "\x1f\x9d") ||
-		strings.HasPrefix(body, "\x04\x22\x4d\x18") || strings.HasPrefix(body, "Rar!\x1a\x07") ||
-		strings.HasPrefix(body, "PK\x03\x04") || strings.HasPrefix(body, "PK\x05\x06") ||
-		strings.HasPrefix(body, "%PDF-") || strings.HasPrefix(body, "GIF87a") || strings.HasPrefix(body, "GIF89a") ||
-		len(body) >= 12 && (body[4:8] == "ftyp" || body[:4] == "RIFF" && (body[8:12] == "WEBP" || body[8:12] == "WAVE")) ||
-		strings.HasPrefix(body, "wOFF") || strings.HasPrefix(body, "wOF2") || strings.HasPrefix(body, "OTTO") ||
-		strings.HasPrefix(body, "OggS") || len(body) >= 10 && strings.HasPrefix(body, "ID3") ||
-		len(body) >= 262 && body[257:262] == "ustar") {
+	if !declaredJSON && unsupportedBodySignature(body) {
 		return blocked()
 	}
 	if strings.HasPrefix(result.media, "multipart/") {

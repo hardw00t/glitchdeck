@@ -215,10 +215,10 @@ func registerSigningKeys(cfg *fault.Config, registry *signing.Sensitive) {
 }
 
 func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
-	return safeFormComponents(preview, sensitive.Matches)
+	return safeFormComponents(preview, false, sensitive.Matches)
 }
 
-func safeFormComponents(preview string, unsafe func(string) bool) bool {
+func safeFormComponents(preview string, changedOnly bool, unsafe func(string) bool) bool {
 	for field := range strings.SplitSeq(preview, "&") {
 		if strings.ContainsRune(field, ';') {
 			return false
@@ -226,7 +226,7 @@ func safeFormComponents(preview string, unsafe func(string) bool) bool {
 		name, value, _ := strings.Cut(field, "=")
 		for _, part := range []string{name, value} {
 			decoded, err := url.QueryUnescape(part)
-			if err != nil || unsafe(decoded) {
+			if err != nil || (!changedOnly || decoded != part) && unsafe(decoded) {
 				return false
 			}
 		}
@@ -241,9 +241,14 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bo
 	if len(preview) >= bodyPreviewLimit {
 		return false
 	}
+	unsafe := previewScreen(sensitive)
+	return safePreview(preview, unsafe) && (!form || safeFormComponents(preview, true, unsafe))
+}
+
+func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 	remaining := 8 * bodyPreviewLimit
 	var decoded [bodyPreviewLimit]byte
-	unsafe := func(text string) bool {
+	return func(text string) bool {
 		if sensitive.Matches(text) {
 			return true
 		}
@@ -277,17 +282,20 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bo
 		}
 		return false
 	}
-	return safePreview(preview, unsafe) && (!form || safeFormComponents(preview, unsafe))
 }
 
 func safeWSPreview(sensitive *signing.Sensitive, preview string) bool {
+	if len(preview) >= bodyPreviewLimit {
+		return false
+	}
+	unsafe := previewScreen(sensitive)
 	return safePreview(preview, func(text string) bool {
 		if strings.ContainsRune(text, '%') {
-			if _, err := url.PathUnescape(text); err != nil {
+			if decoded, err := url.PathUnescape(text); err != nil || decoded != text && unsafe(decoded) {
 				return true
 			}
 		}
-		return sensitive.Matches(text)
+		return unsafe(text)
 	})
 }
 

@@ -60,7 +60,7 @@ func reportCommand(command []string) []string {
 			case strings.HasPrefix(option, "--cert="):
 				redact = strings.Contains(option[len("--cert="):], ":")
 			default:
-				for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password"} {
+				for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password", "--tlspassword", "--proxy-tlspassword"} {
 					if flag == "-b" && (program == "wget" || program == "wget.exe") {
 						continue
 					}

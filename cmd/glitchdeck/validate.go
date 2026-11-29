@@ -44,7 +44,7 @@ func validateCommand(args []string) int {
 			parseErr = errors.New("stdin (-) may be specified only once")
 		}
 	}
-	results := make([]validationResult, 0, len(files))
+	results := []validationResult{}
 	ok := parseErr == nil
 	if parseErr != nil {
 		if cli.JSONRequested(args) {
@@ -62,20 +62,40 @@ func validateCommand(args []string) int {
 			result   validationResult
 			warnings []warning
 		}
-		loaded := make([]loadedTape, 0, len(files))
+		var loaded []loadedTape
+		const diagnosticLimit = 1 << 20
+		remaining := diagnosticLimit
+		omitted := false
 		var registry signing.Sensitive
 		for _, path := range files {
 			t, err := readValidationTape(path)
 			tape.ObserveConfiguredSigning(t, &registry)
 			item := loadedTape{result: validationResult{File: path, OK: err == nil, Version: t.Version, Name: t.Name, Rules: len(t.Rules)}}
+			if !*asJSON {
+				item.result.Name = ""
+			}
 			if err != nil {
 				item.result.Error = err.Error()
-			} else {
+			}
+			size := len(item.result.File) + len(item.result.Name) + len(item.result.Error) + 128
+			if size > remaining {
+				omitted = true
+				continue
+			}
+			remaining -= size
+			if err == nil {
 				collect := func(location string, rules []fault.Rule) {
 					for index, rule := range rules {
 						status := fault.Int(rule.Fault.Params, "status", 429)
 						if rule.Fault.Type == "rate-limit" && fault.String(rule.Fault.Params, "provider", "none") == "anthropic" && status != 429 && status != 529 && status != 503 {
-							item.warnings = append(item.warnings, warning{fmt.Sprintf("%s[%d]", location, index), rule.ID, status})
+							label := fmt.Sprintf("%s[%d]", location, index)
+							size := len(label) + len(rule.ID) + 128
+							if size > remaining {
+								omitted = true
+								continue
+							}
+							remaining -= size
+							item.warnings = append(item.warnings, warning{label, rule.ID, status})
 						}
 					}
 				}
@@ -116,6 +136,14 @@ func validateCommand(args []string) int {
 				fmt.Println("OK", result.File)
 			} else {
 				fmt.Printf("INVALID %s: %s\n", result.File, result.Error)
+			}
+		}
+		if omitted {
+			ok = false
+			if *asJSON {
+				results = append(results, validationResult{Error: "additional diagnostics omitted"})
+			} else {
+				fmt.Println("INVALID: additional diagnostics omitted")
 			}
 		}
 	}

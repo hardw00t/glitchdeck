@@ -109,7 +109,23 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 				continue
 			}
 			if short {
-				if embeddedCompression(string(buf[:n])) == "" {
+				if offset == 0 && n >= 4 && embeddedCompression(string(buf[:n])) == "" && !unsupportedBodySignature(string(buf[:n])) && (buf[0]&6 == 2 || buf[0]&6 == 4) {
+					probe := *b
+					compressed, err := probe.checkCompressed(string(buf[:n]), field, depth+1, true)
+					b.inflater = probe.inflater
+					if err != nil {
+						return err
+					}
+					if compressed {
+						spent := b.remaining - probe.remaining + len(part)
+						if spent > b.remaining {
+							return unsupportedBody(field)
+						}
+						b.remaining -= spent
+					}
+					continue
+				}
+				if embeddedCompression(string(buf[:n])) == "" && !unsupportedBodySignature(string(buf[:n])) {
 					continue
 				}
 				if len(part) > b.remaining {
@@ -118,6 +134,9 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 				b.remaining -= len(part)
 			}
 			decoded := string(buf[:n])
+			if unsupportedBodySignature(decoded) {
+				return unsupportedBody(field)
+			}
 			if b.sensitive != nil && b.sensitive.Matches(decoded) {
 				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
 			}
@@ -159,6 +178,20 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 }
 
 func (b *scanBudget) checkCompressed(data, field string, depth int, speculative bool) (bool, error) {
+	return b.checkCompressedNested(data, field, depth, speculative, false)
+}
+
+func (b *scanBudget) checkCompressedNested(data, field string, depth int, speculative, allowText bool) (bool, error) {
+	if unsupportedBodySignature(data) {
+		return false, unsupportedBody(field)
+	}
+	collision := func() (bool, error) {
+		if !allowText || embeddedCompression(data) != "zlib" || !utf8.ValidString(data) || depth > 8 || len(data) > b.remaining {
+			return false, unsupportedBody(field)
+		}
+		_, _, err := scanTextCollision(data, "", "", field, false, depth, b)
+		return true, err
+	}
 	source := strings.NewReader(data)
 	var reader io.ReadCloser
 	var err error
@@ -191,7 +224,10 @@ func (b *scanBudget) checkCompressed(data, field string, depth int, speculative 
 		reader = rawReader()
 	}
 	if err != nil {
-		return false, unsupportedBody(field)
+		if err == zlib.ErrDictionary {
+			return false, unsupportedBody(field)
+		}
+		return collision()
 	}
 	limit := min(maxCassetteBody, b.remaining)
 	raw, readErr := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
@@ -200,7 +236,13 @@ func (b *scanBudget) checkCompressed(data, field string, depth int, speculative 
 		return false, unsupportedBody(field)
 	}
 	b.remaining -= len(raw)
-	if readErr != nil || closeErr != nil || source.Len() != 0 && recognized {
+	if readErr == nil && closeErr == nil && source.Len() != 0 && (recognized || len(raw) != 0 || strings.HasPrefix(data, "\x03\x00")) {
+		return false, unsupportedBody(field)
+	}
+	if readErr != nil || closeErr != nil {
+		if len(raw) == 0 && recognized {
+			return collision()
+		}
 		if recognized {
 			return false, unsupportedBody(field)
 		}
@@ -224,7 +266,7 @@ func (b *scanBudget) checkCompressed(data, field string, depth int, speculative 
 		return false, unsupportedBody(field)
 	}
 	nested := string(raw)
-	if compressed, err := b.checkCompressed(nested, field, depth+1, true); compressed || err != nil {
+	if compressed, err := b.checkCompressedNested(nested, field, depth+1, true, true); compressed || err != nil {
 		return true, err
 	}
 	previousDepth := b.minDepth
@@ -690,7 +732,7 @@ func scanExportBodyPayload(body, contentType, encoding, transfer, inheritedChars
 	if exportCompressionMedia(class.media) != "" {
 		contentType = exportDecodedMedia(class.params)
 	}
-	return scanCompressedExportBody(body, contentType, class.compression, inheritedCharset, field, redact, depth, budget)
+	return scanCompressedExportBody(body, contentType, class.compression, inheritedCharset, field, redact, depth, budget, false)
 }
 
 func exportDecodedMedia(params map[string]string) string {
@@ -700,9 +742,26 @@ func exportDecodedMedia(params map[string]string) string {
 	return ""
 }
 
-func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
+func scanTextCollision(body, contentType, inheritedCharset, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
+	class, err := classifyExportBodyWithTextCollision(body, contentType, "", "", inheritedCharset, field, budget, false, redact, true)
+	if err != nil {
+		return "", false, err
+	}
+	previousDepth := budget.minDepth
+	budget.minDepth = max(budget.minDepth, depth)
+	defer func() { budget.minDepth = previousDepth }()
+	return scanClassifiedBody(class, body, field, redact, depth, budget)
+}
+
+func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, field string, redact bool, depth int, budget *scanBudget, speculative bool) (string, bool, error) {
 	blocked := func() (string, bool, error) {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
+	}
+	fallback := func() (string, bool, error) {
+		if !speculative || embeddedCompression(body) != "zlib" || !utf8.ValidString(body) || len(body) > budget.remaining {
+			return blocked()
+		}
+		return scanTextCollision(body, contentType, inheritedCharset, field, redact, depth, budget)
 	}
 	var reader io.ReadCloser
 	var err error
@@ -725,7 +784,10 @@ func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, fie
 		return blocked()
 	}
 	if err != nil {
-		return blocked()
+		if err == zlib.ErrDictionary {
+			return blocked()
+		}
+		return fallback()
 	}
 	limit := min(maxCassetteBody, budget.remaining)
 	raw, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
@@ -733,7 +795,13 @@ func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, fie
 	if len(raw) > limit {
 		return blocked()
 	}
-	if err != nil || closeErr != nil || source.Len() != 0 {
+	if err != nil || closeErr != nil {
+		if len(raw) == 0 {
+			return fallback()
+		}
+		return blocked()
+	}
+	if source.Len() != 0 {
 		return blocked()
 	}
 	budget.remaining -= len(raw)

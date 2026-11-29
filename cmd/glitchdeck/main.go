@@ -151,10 +151,16 @@ func testTape(args []string) int {
 	version := 0
 	var runReport tape.RunReport
 	var registry signing.Sensitive
+	registryReady := false
 	sensitive := func(value string) bool {
 		return tape.SensitiveLabel(&registry, value) || tape.SensitiveLabel(runReport.SigningSensitive(), value)
 	}
 	screenError := func(err error) error {
+		var pathErr *os.PathError
+		var linkErr *os.LinkError
+		if !registryReady && (errors.As(err, &pathErr) || errors.As(err, &linkErr)) {
+			return errors.New("tape setup failed")
+		}
 		if tape.SensitiveError(&registry, err.Error()) || tape.SensitiveError(runReport.SigningSensitive(), err.Error()) {
 			return errors.New("invalid tape: [redacted]")
 		}
@@ -186,7 +192,11 @@ func testTape(args []string) int {
 	}
 	fail := func(machine string, err error) int {
 		displayErr := screenError(err)
-		e := execrun.NewEnvelope("test", filename, *target)
+		envelopeFilename := filename
+		if !registryReady {
+			envelopeFilename = ""
+		}
+		e := execrun.NewEnvelope("test", envelopeFilename, *target)
 		e.ExitCode = 2
 		e.Error = map[string]string{"code": machine, "message": displayErr.Error()}
 		e.FrameErrors = runReport.FrameErrors
@@ -198,6 +208,9 @@ func testTape(args []string) int {
 			e.Diff = append(e.Diff, message)
 		}
 		screenEnvelope(&e, *target)
+		if !registryReady && (e.Target == nil || *e.Target != "[redacted]") {
+			e.Target = nil
+		}
 		if *report != "" && (legacyReport || reportDestination != nil) {
 			if err := writeReport(e); err != nil {
 				fmt.Fprintln(os.Stderr, screenError(err))
@@ -229,10 +242,15 @@ func testTape(args []string) int {
 	}
 	var file *os.File
 	var inputErr error
+	var t tape.Tape
+	var decodeErr error
 	if usageErr == nil {
 		file, inputErr = os.Open(filename)
 		if file != nil {
 			defer file.Close()
+			t, decodeErr = tape.Decode(file)
+			tape.ObserveConfiguredSigning(t, &registry)
+			registryReady = decodeErr == nil
 		}
 	}
 	if *report != "" && *mode != "passthrough" {
@@ -297,17 +315,16 @@ func testTape(args []string) int {
 	if inputErr != nil {
 		return fail("TAPE_IO", inputErr)
 	}
-	t, err := tape.Decode(file)
 	_ = file.Close()
-	tape.ObserveConfiguredSigning(t, &registry)
-	if err != nil {
-		return fail("TAPE_INVALID", err)
+	if decodeErr != nil {
+		return fail("TAPE_INVALID", decodeErr)
 	}
 	version = t.Version
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	var results []tape.Result
+	var err error
 	if *mode == "replay" {
 		results, runReport, err = tape.RunReplay(ctx, t, *target, *caDir, *tlsEnabled)
 	} else {

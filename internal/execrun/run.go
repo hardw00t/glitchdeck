@@ -92,6 +92,8 @@ type Exec struct {
 	NoProxy                     string             `json:"no_proxy"`
 	NoProxyDropped              []string           `json:"no_proxy_dropped,omitempty"`
 	Traffic                     proxy.TrafficStats `json:"traffic"`
+	stdoutBoundaryVerified      bool
+	stderrBoundaryVerified      bool
 }
 type Summary struct {
 	AssertionsTotal  int    `json:"assertions_total"`
@@ -883,8 +885,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	e.Exec.StdoutTail, e.Exec.StderrTail = stdout.String(), stderr.String()
 	e.Exec.StdoutBytes, e.Exec.StderrBytes = stdout.total, stderr.total
-	e.Exec.StdoutTruncated = stdout.total > int64(limit) || signingEnabled && stdout.total != 0
-	e.Exec.StderrTruncated = stderr.total > int64(limit) || signingEnabled && stderr.total != 0
+	e.Exec.StdoutTruncated = stdout.total > int64(limit) || stdout.clipped || signingEnabled && stdout.total != 0
+	e.Exec.StderrTruncated = stderr.total > int64(limit) || stderr.clipped || signingEnabled && stderr.total != 0
 	if opts.ProxyAuth != "" {
 		e.Exec.StdoutTail = strings.ReplaceAll(e.Exec.StdoutTail, proxyURL, publicURL)
 		e.Exec.StderrTail = strings.ReplaceAll(e.Exec.StderrTail, proxyURL, publicURL)
@@ -896,6 +898,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			fmt.Fprintln(os.Stderr, e.Exec.StderrTail)
 		}
 	}
+	e.Exec.stdoutBoundaryVerified = e.Exec.StdoutTruncated && stdout.boundaryVerified()
+	e.Exec.stderrBoundaryVerified = e.Exec.StderrTruncated && stderr.boundaryVerified()
 	if cmd.ProcessState != nil {
 		e.Exec.ExitCode = cmd.ProcessState.ExitCode()
 	}
@@ -1129,10 +1133,10 @@ func (x *Exec) screenSigningTails(sensitive *signing.Sensitive) {
 
 func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 	if e.Exec != nil {
-		if signing.MatchesCredential(e.Exec.StdoutTail) {
+		if e.Exec.StdoutTruncated && !e.Exec.stdoutBoundaryVerified || signing.MatchesCredential(e.Exec.StdoutTail) {
 			e.Exec.StdoutTail, e.Exec.StdoutTruncated = "", e.Exec.StdoutBytes != 0
 		}
-		if signing.MatchesCredential(e.Exec.StderrTail) {
+		if e.Exec.StderrTruncated && !e.Exec.stderrBoundaryVerified || signing.MatchesCredential(e.Exec.StderrTail) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
 	}
@@ -1238,6 +1242,7 @@ type tail struct {
 	boundUTF8 bool
 	countOnly bool
 	total     int64
+	clipped   bool
 }
 
 func (t *tail) Write(p []byte) (int, error) {
@@ -1250,18 +1255,23 @@ func (t *tail) Write(p []byte) (int, error) {
 		t.limit = 4096
 	}
 	if t.b == nil {
-		t.b = make([]byte, 0, 2*t.limit)
+		t.b = make([]byte, 0, max(2*t.limit, t.limit+512))
 	}
-	if len(p) >= t.limit {
-		t.b = append(t.b[:0], p[len(p)-t.limit:]...)
+	window := cap(t.b)
+	if len(p) >= window {
+		t.b = append(t.b[:0], p[len(p)-window:]...)
 		return n, nil
 	}
-	if len(t.b)+len(p) > 2*t.limit {
-		copy(t.b, t.b[len(t.b)-t.limit:])
-		t.b = t.b[:t.limit]
+	if drop := len(t.b) + len(p) - window; drop > 0 {
+		t.b = t.b[:copy(t.b, t.b[drop:])]
 	}
 	t.b = append(t.b, p...)
 	return n, nil
+}
+
+func (t *tail) boundaryVerified() bool {
+	return (len(t.b)-t.limit >= 512 || int64(len(t.b)) == t.total) &&
+		!signing.MatchesCredential(string(t.b))
 }
 
 func (t *tail) String() string {
@@ -1272,6 +1282,7 @@ func (t *tail) String() string {
 	if !utf8.Valid(b) {
 		b = bytes.ToValidUTF8(b, []byte("�"))
 		if t.boundUTF8 && len(b) > t.limit {
+			t.clipped = true
 			b = b[len(b)-t.limit:]
 			for len(b) != 0 && !utf8.RuneStart(b[0]) {
 				b = b[1:]

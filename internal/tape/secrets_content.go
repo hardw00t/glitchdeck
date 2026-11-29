@@ -2,6 +2,7 @@ package tape
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"io"
 	"mime"
 	"net/url"
@@ -369,11 +370,89 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			}
 		}()
 	}
-	if htmlMarkup(media, body) {
+	if xmlMarkupMedia(media) && media != "image/svg+xml" {
 		for _, separator := range []string{"", " "} {
 			decode := func(input string) (string, error) {
-				z := html.NewTokenizer(strings.NewReader(input))
+				d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(input, "\ufeff")))
+				d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
 				var text strings.Builder
+				for {
+					token, err := d.Token()
+					if err == io.EOF {
+						return text.String(), nil
+					}
+					if err != nil {
+						return text.String(), nil
+					}
+					if chars, ok := token.(xml.CharData); ok {
+						if text.Len() != 0 {
+							text.WriteString(separator)
+						}
+						text.Write(chars)
+					}
+				}
+			}
+			if len(body) > budget.remaining {
+				return "", false, unsupportedBody(field)
+			}
+			budget.remaining -= len(body)
+			view, err := decode(body)
+			if err == nil {
+				if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
+					return "", false, err
+				}
+			}
+		}
+	}
+	if htmlMarkup(media, body) {
+		for _, mode := range []struct {
+			separator string
+			visible   bool
+		}{{"", false}, {" ", false}, {"", true}, {" ", true}} {
+			decode := func(input string) (string, error) {
+				var text strings.Builder
+				if mode.visible {
+					if len(input) > budget.remaining/2 {
+						return "", unsupportedBody(field)
+					}
+					budget.remaining -= 2 * len(input)
+					root, err := html.Parse(strings.NewReader(input))
+					if err != nil {
+						return "", err
+					}
+					for node := root; node != nil; {
+						hidden := false
+						if node.Type == html.ElementNode {
+							switch node.Data {
+							case "head", "script", "style", "template", "title", "noscript", "noembed", "noframes":
+								hidden = true
+							}
+							for _, attr := range node.Attr {
+								if attr.Key == "hidden" {
+									hidden = true
+								}
+							}
+						}
+						if node.Type == html.TextNode {
+							if text.Len() != 0 {
+								text.WriteString(mode.separator)
+							}
+							text.WriteString(node.Data)
+						}
+						if !hidden && node.FirstChild != nil {
+							node = node.FirstChild
+							continue
+						}
+						for node != nil && node.NextSibling == nil {
+							node = node.Parent
+						}
+						if node != nil {
+							node = node.NextSibling
+						}
+					}
+					return text.String(), nil
+				}
+				z := html.NewTokenizer(strings.NewReader(input))
 				for {
 					switch z.Next() {
 					case html.ErrorToken:
@@ -383,7 +462,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						return text.String(), nil
 					case html.TextToken:
 						if text.Len() != 0 {
-							text.WriteString(separator)
+							text.WriteString(mode.separator)
 						}
 						text.Write(z.Text())
 					}
@@ -404,8 +483,25 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	}
 	calendar := media == "text/calendar"
 	if media == "" {
-		first, _, _ := strings.Cut(strings.TrimPrefix(body, "\ufeff"), "\n")
-		calendar = strings.EqualFold(strings.TrimSuffix(first, "\r"), "BEGIN:VCALENDAR")
+		rest := strings.TrimPrefix(body, "\ufeff")
+		var first strings.Builder
+		for {
+			line, tail, found := strings.Cut(rest, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			if first.Len()+len(line) > len("BEGIN:VCALENDAR") {
+				break
+			}
+			if len(line)+1 > budget.remaining {
+				return "", false, unsupportedBody(field)
+			}
+			budget.remaining -= len(line) + 1
+			first.WriteString(line)
+			if !found || len(tail) == 0 || tail[0] != ' ' && tail[0] != '\t' {
+				calendar = strings.EqualFold(first.String(), "BEGIN:VCALENDAR")
+				break
+			}
+			rest = tail[1:]
+		}
 	}
 	if calendar && (strings.Contains(body, "\n ") || strings.Contains(body, "\n\t")) {
 		if len(body) > budget.remaining {
