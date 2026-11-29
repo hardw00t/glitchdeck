@@ -13,7 +13,7 @@ import (
 
 func (c *control) faults(w http.ResponseWriter, r *http.Request) {
 	cfg := c.p.Config()
-	respond(w, map[string]any{"schema_version": 2, "seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg)})
+	respond(w, c.p.PublicFaultState(map[string]any{"schema_version": 2, "seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg)}))
 }
 
 func faultSchema(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +67,7 @@ func (c *control) mutateFault(w http.ResponseWriter, r *http.Request) {
 		invalidFault(w, r, id, err)
 		return
 	}
-	respondStatus(w, status, state)
+	respondStatus(w, status, c.p.PublicFaultState(state))
 }
 
 func acceptsJSON(r *http.Request) bool {

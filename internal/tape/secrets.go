@@ -4,6 +4,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,6 +47,53 @@ type scanBudget struct {
 	remaining      int
 	sensitive      *signing.Sensitive
 	protectSigning bool
+}
+
+var base64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[\r\n]+[A-Za-z0-9+/_-]+)*`)
+var standardBase64 = strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "")
+
+func (b *scanBudget) checkSigningBase64(s, field string) error {
+	var scratch [256]byte
+	buf := scratch[:]
+	for s != "" {
+		match := base64Run.FindStringIndex(s)
+		if match == nil {
+			break
+		}
+		token := s[match[0]:match[1]]
+		s = s[match[1]:]
+		if len(token)-1 > b.remaining {
+			return unsupportedBody(field)
+		}
+		if strings.ContainsAny(token, "-_\r\n") {
+			if len(token) > b.remaining {
+				return unsupportedBody(field)
+			}
+			b.remaining -= len(token)
+			token = standardBase64.Replace(token)
+		}
+		// The encoded blob may start at any character in a run. Decoding
+		// from each quantum boundary covers every byte offset in the blob.
+		for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
+			part := token[offset:]
+			if len(part)%4 == 1 {
+				part = part[:len(part)-1]
+			}
+			if len(part) > b.remaining {
+				return unsupportedBody(field)
+			}
+			b.remaining -= len(part)
+			size := base64.RawStdEncoding.DecodedLen(len(part))
+			if len(buf) < size {
+				buf = make([]byte, size)
+			}
+			n, err := base64.RawStdEncoding.Decode(buf[:size], []byte(part))
+			if err == nil && b.sensitive.Matches(string(buf[:n])) {
+				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
+			}
+		}
+	}
+	return nil
 }
 
 // PrepareExport scans the tape without exposing secret values in errors.
@@ -204,8 +252,13 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 	}
-	if budget.sensitive != nil && budget.sensitive.Matches(s) {
-		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+	if budget.sensitive != nil {
+		if budget.sensitive.Matches(s) {
+			return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+		}
+		if err := budget.checkSigningBase64(s, field); err != nil {
+			return "", false, err
+		}
 	}
 	if redact {
 		if err := checkPEMClosers(s, field); err != nil {

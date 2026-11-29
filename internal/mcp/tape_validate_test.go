@@ -42,7 +42,7 @@ func TestTapeValidateStdio(t *testing.T) {
 		{name: "invalid schema", args: map[string]string{"tape_yaml": badSchema}, errText: "unknown_field"},
 		{name: "invalid target", args: map[string]string{"tape_yaml": badTarget}, errText: "HTTP or HTTPS"},
 		{name: "unknown expected rule", args: map[string]string{"tape_yaml": v2 + "expect: {faults: [{rule: missing, max_applied: 0}]}\n"}, errText: "missing"},
-		{name: "bad passthrough", args: map[string]string{"tape_yaml": "version: 2\ntls_passthrough: ['api.*.com']\n"}, errText: `tls_passthrough[0]: wildcard must be leading "*." label: "api.*.com"`},
+		{name: "bad passthrough", args: map[string]string{"tape_yaml": "version: 2\ntls_passthrough: ['api.*.com']\n"}, errText: `tls_passthrough[0]: wildcard must be leading "*." label`},
 		{name: "null passthrough", args: map[string]string{"tape_yaml": "version: 2\ntls_passthrough: [example.com, null, api.*.com]\n"}, errText: "tls_passthrough[1]: expected a string"},
 		{name: "bare passthrough", args: map[string]string{"tape_yaml": "version: 2\ntls_passthrough:\n - example.com\n -\n"}, errText: "tls_passthrough[1]"},
 		{name: "non-string passthrough", args: map[string]string{"tape_yaml": "version: 2\ntls_passthrough: [example.com, 123]\n"}, errText: "tls_passthrough[1]"},

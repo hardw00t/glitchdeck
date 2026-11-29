@@ -322,7 +322,7 @@ func (c *control) replace(w http.ResponseWriter, r *http.Request) {
 		invalidFault(w, r, "", err)
 		return
 	}
-	respond(w, state)
+	respond(w, c.p.PublicFaultState(state))
 }
 
 func (c *control) patch(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +347,7 @@ func (c *control) patch(w http.ResponseWriter, r *http.Request) {
 		invalidFault(w, r, id, err)
 		return
 	}
-	respond(w, state)
+	respond(w, c.p.PublicFaultState(state))
 }
 
 var errRuleNotFound = errors.New("rule not found")

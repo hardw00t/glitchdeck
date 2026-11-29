@@ -260,6 +260,22 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			if strings.Contains(name, "secret") || strings.Contains(name, "token") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature") {
 				continue
 			}
+			if name == "location" || name == "content-location" {
+				clean := make([]string, 0, len(v))
+				for _, value := range v {
+					if _, err := url.Parse(value); err == nil {
+						target, _, _ := strings.Cut(value, "#")
+						if screened := redactQuery(target); screened != target {
+							value = screened + value[len(target):]
+						}
+						clean = append(clean, value)
+					}
+				}
+				if len(clean) == 0 {
+					continue
+				}
+				v = clean
+			}
 			headers[k] = strings.Join(v, ", ")
 			e.bytes += len(k) + len(headers[k])
 			r.bytes += len(k) + len(headers[k])

@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"sort"
@@ -466,7 +467,7 @@ func validate(t Tape) error {
 	}
 	for i, pattern := range t.TLSPassthrough {
 		if err := proxy.ValidatePassthrough(pattern); err != nil {
-			return fmt.Errorf("tls_passthrough[%d]: %v: %q", i, err, strings.TrimSpace(pattern))
+			return fmt.Errorf("tls_passthrough[%d]: %w", i, err)
 		}
 	}
 	if t.Incomplete || t.Version == 3 && t.Truncated {
@@ -796,6 +797,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	p := proxy.New(u, fault.Config{Seed: t.Seed, Rules: t.Rules}, telemetry.New())
 	var frameErrors proxy.FrameErrorLog
 	var clippedDiagnostics [][2]int
+	faultResultsAt := -1
 	defer func() {
 		p.Close()
 		_ = p.Wait(context.Background())
@@ -822,6 +824,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 		}
 		if sensitive := p.SigningSensitive(); sensitive.Active() {
+			screenReportFaults(report, sensitive)
 			if runErr != nil && sensitive.Matches(runErr.Error()) {
 				runErr = redactedRunError{runErr}
 			}
@@ -834,6 +837,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				r := &results[i]
 				if sensitive.Matches(r.Name) {
 					r.Name = "REDACTED"
+					if faultResultsAt >= 0 && i >= faultResultsAt && i-faultResultsAt < len(t.Expect.Faults) {
+						r.Name = "fault REDACTED"
+					}
 				}
 				for j, failure := range r.Failures {
 					if sensitive.Matches(failure) {
@@ -1128,27 +1134,40 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 			seq := p.Seq() + 1
 			resign := false
+			var cancelSign context.CancelCauseFunc
 			if c := s.HTTP.Signing; c != nil && c.Mode != "preserve" {
 				// Fresh signatures are bound to this delivery, not to any redirect.
 				req.Close = true
 				stepClient.CheckRedirect = client.CheckRedirect
 				body := []byte(s.HTTP.Body)
-				if !c.Apply(req.Header, body, p.SigningSensitive()) {
-					tr.CloseIdleConnections()
-					message := signing.MissingSecret
-					if c.Validate("signing") == nil {
-						message += ": " + c.SecretEnv
+				sign := func(header http.Header) bool {
+					return c.Apply(header, body, p.SigningSensitive())
+				}
+				// CONNECT may be opaque, so its client must sign after the handshake.
+				if !replay && s.HTTP.URL != "" && req.URL.Scheme == "https" {
+					if os.Getenv(c.SecretEnv) == "" {
+						return missingStepSigning(s.Name, c), nil
 					}
-					return []Result{{Name: s.Name, Failures: []string{message}}}, nil
+					stepClient.Transport = stepRoundTripper(func(request *http.Request) (*http.Response, error) {
+						// The client may clone headers to set Authorization for URL userinfo.
+						signed, cancel := signing.AtConnection(request, false, sign)
+						cancelSign = cancel
+						resp, err := tr.RoundTrip(signed)
+						if context.Cause(signed.Context()) == signing.ErrMissingSecret {
+							return nil, signing.ErrMissingSecret
+						}
+						return resp, err
+					})
+				} else if !sign(req.Header) {
+					return missingStepSigning(s.Name, c), nil
 				}
 				if !replay {
+					// Intercepted requests also re-sign at the upstream connection.
 					// Bind the signer to this local TCP connection, not a client header.
 					resign = true
 					req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 						GotConn: func(info httptrace.GotConnInfo) {
-							stepSigners.Store(info.Conn.LocalAddr().String(), func(header http.Header) bool {
-								return c.Apply(header, body, p.SigningSensitive())
-							})
+							stepSigners.Store(info.Conn.LocalAddr().String(), sign)
 						},
 					}))
 				}
@@ -1158,15 +1177,25 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				stepSigners.Clear()
 			}
 			tr.CloseIdleConnections()
+			if errors.Is(e, signing.ErrMissingSecret) {
+				cancelSign(nil)
+				return missingStepSigning(s.Name, s.HTTP.Signing), nil
+			}
 			transportFailure := false
 			if e == nil {
 				transportFailure = resp.Header.Get(proxy.TransportErrorHeader) != ""
 				if (s.HTTP.Proto == "h2" || s.HTTP.Proto == "h2c") && resp.ProtoMajor != 2 {
 					resp.Body.Close()
+					if cancelSign != nil {
+						cancelSign(nil)
+					}
 					return nil, fmt.Errorf("step %s: expected HTTP/2, got %s", s.Name, resp.Proto)
 				}
 				_, e = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
+			}
+			if cancelSign != nil {
+				cancelSign(nil)
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -1391,6 +1420,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	outcomeMu.Unlock()
 	stats := p.Stats()
+	faultResultsAt = len(results)
 	for _, expected := range t.Expect.Faults {
 		actual := stats[expected.Rule].Applied
 		r := Result{Name: "fault " + expected.Rule, Failures: []string{}}

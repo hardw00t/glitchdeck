@@ -268,7 +268,7 @@ func execCommand(args []string) int {
 	}
 	for i, pattern := range passthrough {
 		if err := proxy.ValidatePassthrough(pattern); err != nil {
-			return fail("USAGE_ERROR", fmt.Errorf("tls_passthrough[%d]: %v: %q", i, err, strings.TrimSpace(pattern)))
+			return fail("USAGE_ERROR", fmt.Errorf("tls_passthrough[%d]: %w", i, err))
 		}
 	}
 	t, err := tape.Decode(file)

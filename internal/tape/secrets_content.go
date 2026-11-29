@@ -17,11 +17,23 @@ const xmlName = `[` + xmlNameStart + `][` + xmlNameStart + `0-9.\-\x{B7}\x{300}-
 
 var xmlElementStart = regexp.MustCompile(`^<` + xmlName + `[\t\r\n />]`)
 var xmlReference = regexp.MustCompile(`&(?:` + xmlName + `|#[0-9]+|#x[0-9a-fA-F]+);`)
+var xmlDoctypeStart = regexp.MustCompile(`^<!DOCTYPE[\t\r\n ]+` + xmlName + `[\t\r\n >\[]`)
+var xmlProcessingInstruction = regexp.MustCompile(`<\?` + xmlName + `(?:[\t\r\n ]|\?>)`)
+
+func hasXMLProcessingInstruction(body string) bool {
+	body = strings.TrimLeft(body, "\ufeff \t\r\n")
+	if strings.HasPrefix(body, "<?xml") {
+		if decl := xmlDeclaration.FindStringIndex(body); decl != nil {
+			body = body[decl[1]:]
+		}
+	}
+	return xmlProcessingInstruction.MatchString(body)
+}
 
 func looksLikeXML(body string) bool {
 	for {
 		body = strings.TrimLeft(body, "\ufeff \t\r\n")
-		if xmlDeclaration.MatchString(body) || xmlElementStart.MatchString(body) {
+		if xmlDeclaration.MatchString(body) || xmlElementStart.MatchString(body) || xmlDoctypeStart.MatchString(body) {
 			return true
 		}
 		var end string
@@ -318,7 +330,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		media == "application/xml-dtd" || media == "application/xml-external-parsed-entity" ||
 		media == "text/xml-external-parsed-entity" || strings.HasSuffix(media, "+xml") ||
 		looksLikeXML(body)) &&
-		(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body)) {
+		(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body) || hasXMLProcessingInstruction(body)) {
 		return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
 	}
 	if (class.kind == exportMultipart || media == "text/event-stream") && budget.sensitive != nil && budget.sensitive.Matches(body) {

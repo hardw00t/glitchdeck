@@ -35,10 +35,12 @@ func TestExecZeroTrafficFlag(t *testing.T) {
 	}
 }
 
+// N3: command-line errors identify the invalid passthrough entry without quoting it.
 func TestTLSPassthroughFlags(t *testing.T) {
 	path := execTapeWithoutExpectations(t)
+	rejected := "127.0.0.1/?token=opaque"
 	for _, command := range []string{"exec", "proxy", "demo"} {
-		args := []string{command, "--tls-passthrough", "valid.test,api.*.com"}
+		args := []string{command, "--tls-passthrough", "127.0.0.1," + rejected}
 		if command == "exec" {
 			args = append(args, "--tape", path, "--", "true")
 		}
@@ -53,8 +55,8 @@ func TestTLSPassthroughFlags(t *testing.T) {
 		w.Close()
 		output, err := io.ReadAll(r)
 		r.Close()
-		if err != nil || code != 2 || !strings.Contains(string(output), "tls_passthrough[1]") {
-			t.Errorf("%s: exit %d, stderr %q, error %v", command, code, output, err)
+		if err != nil || code != 2 || !strings.Contains(string(output), "tls_passthrough[1]: host must not contain") || strings.Contains(string(output), rejected) {
+			t.Errorf("%s: exit %d, expected only the invalid entry index and reason", command, code)
 		}
 	}
 }

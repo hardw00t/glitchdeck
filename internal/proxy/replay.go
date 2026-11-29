@@ -309,7 +309,8 @@ func freshReplay(params map[string]any) bool {
 
 type originalTrailerMetadataKey struct{}
 
-func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any, index int, clock *replayTiming, originalOutcome string, committedStatus int) {
+// sendReplay returns true when a late signing failure must stop a retry chain.
+func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any, index int, clock *replayTiming, originalOutcome string, committedStatus int) bool {
 	mode := fault.String(params, "mode", "sequential")
 	metadata, _ := ctx.Value(originalTrailerMetadataKey{}).(uint32)
 	if metadata&previewMetadataReplayTrailersIncomplete != 0 && p.signingEnabled() {
@@ -326,7 +327,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		}
 		host := p.noteReplayAdmissionDenial(gen, authority, 1, metadata)
 		p.skipDeniedReplay(gen, seq, rule, host, deniedReplay{index: index, mode: mode, originalOutcome: originalOutcome, committedStatus: committedStatus, metadata: metadata})
-		return
+		return false
 	}
 	if fault.Bool(params, "replay_header", false) {
 		q.Header.Set("X-Glitchdeck-Replay", strconv.Itoa(index))
@@ -335,19 +336,21 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	defer cancel()
 	q = q.WithContext(replayCtx)
 	signed := false
+	var config signing.Config
 	if value, ok := params["signing"]; ok {
-		config, err := signing.Parse(value, "fault.params.signing")
+		var err error
+		config, err = signing.Parse(value, "fault.params.signing")
 		if err != nil {
 			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "", metadata)
-			return
+			return false
 		}
 		if signing.HTTP2DebugEnabled() {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "", metadata)
-			return
+			return false
 		}
-		if !config.Apply(q.Header, body, p.SigningSensitive()) {
+		if config.Mode != "preserve" && os.Getenv(config.SecretEnv) == "" {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv, metadata)
-			return
+			return false
 		}
 		signed = true
 		// An idle HTTP/1 connection can log unsolicited upstream bytes.
@@ -361,12 +364,28 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	var resp *http.Response
 	var err error
 	if p.options.CassetteUpstream != nil {
+		if signed && !config.Apply(q.Header, body, p.SigningSensitive()) {
+			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv, metadata)
+			return true
+		}
 		resp, err = p.cassetteResponse(q)
 	} else {
-		transport := p.transportFor(replayCtx, r.ProtoMajor == 2 && q.URL.Scheme == "http")
+		h2c := r.ProtoMajor == 2 && q.URL.Scheme == "http"
+		transport := p.transportFor(replayCtx, h2c)
+		if signed && config.Mode != "preserve" {
+			var cancelSign context.CancelCauseFunc
+			q, cancelSign = signing.AtConnection(q, h2c, func(header http.Header) bool {
+				return config.Apply(header, body, p.SigningSensitive())
+			})
+			defer cancelSign(nil)
+		}
 		resp, err = transport.RoundTrip(p.withInformationalSigning(q))
 		if origin, _ := r.Context().Value(replayDialOriginKey{}).(*replayDialOrigin); origin != nil && (origin.client.Err() == nil || origin.completed.Load()) {
 			p.noteRoundTripDial(replayCtx, gen, q.URL.Host, origin.reverse, replicaDial, err)
+		}
+		if context.Cause(q.Context()) == signing.ErrMissingSecret {
+			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv, metadata)
+			return true
 		}
 	}
 	if trackSkew {
@@ -418,7 +437,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		p.publishDeniedRequest(gen, seq, status, p.deniedHost(q.URL.Host), &deniedReplay{
 			index: index, mode: mode, originalOutcome: originalOutcome, committedStatus: committedStatus, metadata: metadata,
 		}, int64(len(body)), n)
-		return
+		return false
 	}
 	event := map[string]any{"seq": seq, "ts_ms": start.UnixMilli(), "method": q.Method, "path": q.URL.RequestURI(), "status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": len(body), "resp_bytes": n, "fault": "dup-webhook", "rule_id": rule.ID, "applied": true, "replay_index": index, "replay_mode": mode, "outcome": outcome}
 	if mode == "timeout_retry" {
@@ -426,6 +445,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		event["committed_status"] = committedStatus
 	}
 	p.publishWithMetadata(gen, "http_req", event, metadata)
+	return false
 }
 
 func (p *Proxy) skipDeniedReplay(gen, seq uint64, rule *fault.Rule, host string, replay deniedReplay) {
@@ -502,6 +522,7 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 		clock = &replayTiming{}
 	}
 	var previous <-chan struct{}
+	var signingStopped bool // Each worker reads after its predecessor closes done.
 	for i := 1; i <= count; i++ {
 		done := make(chan struct{})
 		go func(index int, prev <-chan struct{}) {
@@ -526,12 +547,15 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 					return
 				}
 			}
+			if signingStopped {
+				return
+			}
 			if !wait(ctx, time.Duration(fault.Int(params, "delay_ms", 150))*time.Millisecond) {
 				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "", originalMetadata)
 				return
 			}
 			replayCtx := context.WithValue(ctx, originalTrailerMetadataKey{}, originalMetadata)
-			p.sendReplay(replayCtx, r, body, seq, gen, rule, params, index, clock, originalOutcome, committedStatus)
+			signingStopped = p.sendReplay(replayCtx, r, body, seq, gen, rule, params, index, clock, originalOutcome, committedStatus)
 		}(i, previous)
 		previous = done
 	}

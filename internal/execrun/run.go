@@ -426,7 +426,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	for i, pattern := range opts.TLSPassthrough {
 		if err := proxy.ValidatePassthrough(pattern); err != nil {
-			return finish(2, "USAGE_ERROR", fmt.Errorf("tls_passthrough[%d]: %v: %q", i, err, strings.TrimSpace(pattern)))
+			return finish(2, "USAGE_ERROR", fmt.Errorf("tls_passthrough[%d]: %w", i, err))
 		}
 	}
 	if len(opts.TLSPassthrough) > 0 && !o.TLS {

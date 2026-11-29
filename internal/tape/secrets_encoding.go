@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 type utf16Order interface {
@@ -88,6 +90,54 @@ func exportCompressionMedia(media string) string {
 		return "deflate"
 	}
 	return ""
+}
+
+var scriptURLWhitespace = strings.NewReplacer("\t", "", "\r", "", "\n", "")
+
+func hasScriptMarkup(body string, xml bool) bool {
+	z := html.NewTokenizer(strings.NewReader(body))
+	var nesting [8]string
+	foreign := nesting[:0]
+	for {
+		kind := z.Next()
+		switch kind {
+		case html.ErrorToken:
+			return false
+		case html.EndTagToken:
+			tag, _ := z.TagName()
+			if n := len(foreign); n != 0 && string(tag) == foreign[n-1] {
+				foreign = foreign[:n-1]
+			}
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tag, more := z.TagName()
+			name := string(tag)
+			if kind == html.StartTagToken && (name == "svg" || name == "math") {
+				foreign = append(foreign, name)
+			}
+			// The tokenizer's raw-text inference applies to HTML, not foreign content.
+			if xml || len(foreign) != 0 {
+				z.NextIsNotRawText()
+			}
+			if name[strings.LastIndexByte(name, ':')+1:] == "script" {
+				return true
+			}
+			for more {
+				var attr, value []byte
+				attr, value, more = z.TagAttr()
+				name := string(attr)
+				name = name[strings.LastIndexByte(name, ':')+1:]
+				if len(name) > 2 && strings.HasPrefix(name, "on") {
+					return true
+				}
+				if scheme, _, ok := strings.Cut(string(value), ":"); ok {
+					scheme = strings.TrimLeftFunc(scheme, func(c rune) bool { return c <= ' ' })
+					if strings.EqualFold(scriptURLWhitespace.Replace(scheme), "javascript") {
+						return true
+					}
+				}
+			}
+		}
+	}
 }
 
 func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64 bool) (exportBodyClass, error) {
@@ -195,7 +245,8 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 	case "application/octet-stream", "application/pdf", "application/zip":
 		return blocked()
 	}
-	if strings.HasPrefix(result.media, "image/") || strings.HasPrefix(result.media, "audio/") ||
+	protectedSVG := budget.protectSigning && result.media == "image/svg+xml"
+	if strings.HasPrefix(result.media, "image/") && !protectedSVG || strings.HasPrefix(result.media, "audio/") ||
 		strings.HasPrefix(result.media, "video/") || strings.HasPrefix(result.media, "font/") {
 		return blocked()
 	}
@@ -223,6 +274,19 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		result.text, result.order, err = textScanView(body, result.params, field, budget)
 		if err != nil {
 			return exportBodyClass{}, err
+		}
+		if budget.protectSigning && (result.media == "text/html" || result.media == "application/xhtml+xml" || protectedSVG ||
+			strings.HasPrefix(strings.TrimLeft(result.text, "\ufeff \t\r\n"), "<")) {
+			if len(result.text) > budget.remaining {
+				return blocked()
+			}
+			budget.remaining -= len(result.text)
+			if hasScriptMarkup(result.text, strings.HasSuffix(result.media, "+xml") || result.media == "application/xml" || result.media == "text/xml") {
+				return exportBodyClass{}, &ExportBlockedError{Kind: "unscannable_script", Field: field}
+			}
+		}
+		if protectedSVG {
+			return blocked()
 		}
 		result.kind = exportCleanText
 		return result, nil

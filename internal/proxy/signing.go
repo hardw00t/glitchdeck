@@ -18,6 +18,24 @@ import (
 
 func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
 
+// PublicFaultState projects a response through the fault-state telemetry filter.
+func (p *Proxy) PublicFaultState(state map[string]any) any {
+	registry := p.SigningSensitive()
+	active, revision := registry.State()
+	if !active {
+		return state
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	screened := safeSigningEvent(registry, data, 0)
+	if _, current := registry.State(); current != revision || p.SigningSensitive() != registry {
+		return json.RawMessage("{}")
+	}
+	return screened
+}
+
 var errInformationalHeaders = errors.New("upstream informational headers exceed limit")
 
 func (p *Proxy) withInformationalSigning(r *http.Request) *http.Request {

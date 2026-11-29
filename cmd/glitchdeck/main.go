@@ -400,7 +400,7 @@ func serve(args []string, isDemo bool) int {
 	}
 	for i, pattern := range passthrough {
 		if err := proxy.ValidatePassthrough(pattern); err != nil {
-			return fail("usage", fmt.Errorf("tls_passthrough[%d]: %v: %q", i, err, strings.TrimSpace(pattern)))
+			return fail("usage", fmt.Errorf("tls_passthrough[%d]: %w", i, err))
 		}
 	}
 	cfg := fault.Config{Seed: *seed}
