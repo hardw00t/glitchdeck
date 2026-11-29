@@ -406,7 +406,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						depth++
 						if mode.visible && hidden == 0 && token.Name.Space == "http://www.w3.org/1999/xhtml" {
 							switch token.Name.Local {
-							case "head", "script", "style", "template", "title", "noscript", "noembed", "noframes", "datalist":
+							case "head", "script", "style", "template", "title", "noscript", "noembed", "noframes", "datalist", "iframe":
 								hidden = depth
 							}
 							for _, attr := range token.Attr {
@@ -632,15 +632,13 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		}
 		joined := values.String()
 		for _, pattern := range signing.CredentialPatterns {
-			for rest := joined; rest != ""; {
-				match := pattern.FindStringIndex(rest)
-				if match == nil {
-					break
-				}
+			match := pattern.FindStringIndex(joined)
+			for rest := joined; match != nil; {
 				if strings.Contains(rest[match[0]:match[1]], "\n") {
 					return "", false, &ExportBlockedError{Kind: pattern.Kind, Field: field}
 				}
 				rest = rest[match[1]:]
+				match = pattern.Regexp.FindStringIndex(rest)
 			}
 		}
 		var output strings.Builder

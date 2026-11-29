@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/execrun"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
@@ -46,8 +47,20 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 	if a.TimeoutMS == 0 {
 		a.TimeoutMS = 30000
 	}
+	p := s.p
+	var liveRegistry *signing.Sensitive
+	if p != nil {
+		liveRegistry = p.SigningSensitive()
+	}
 	return func(ctx context.Context) map[string]any {
-		return runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond, a.TapeYAML != nil)
+		result := runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond, a.TapeYAML != nil)
+		if a.TapeYAML != nil && (tape.SensitiveLabel(liveRegistry, name) ||
+			p != nil && tape.SensitiveLabel(p.SigningSensitive(), name)) {
+			if _, ok := result["tape"]; ok {
+				result["tape"] = "[redacted]"
+			}
+		}
+		return result
 	}, nil, nil
 }
 

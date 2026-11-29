@@ -57,6 +57,9 @@ func (p *Proxy) withInformationalSigning(r *http.Request) *http.Request {
 			return errInformationalHeaders
 		}
 		sensitive.ObserveHeader(http.Header(header))
+		if sensitive.Active() {
+			p.retireUnprotectedTransports()
+		}
 		return nil
 	}}
 	return r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
@@ -65,11 +68,14 @@ func (p *Proxy) withInformationalSigning(r *http.Request) *http.Request {
 func (p *Proxy) observeResponseSigning(resp *http.Response) *signingResponseBody {
 	sensitive := p.SigningSensitive()
 	sensitive.ObserveHeader(resp.Header)
+	if sensitive.Active() {
+		p.retireUnprotectedTransports()
+	}
 	if resp.Body == http.NoBody {
 		sensitive.ObserveHeader(resp.Trailer)
 	} else if resp.StatusCode != http.StatusSwitchingProtocols &&
 		(resp.ProtoMajor == 2 || resp.ContentLength < 0 || len(resp.Trailer) != 0) {
-		body := &signingResponseBody{ReadCloser: resp.Body, response: resp, sensitive: sensitive}
+		body := &signingResponseBody{ReadCloser: resp.Body, response: resp, sensitive: sensitive, proxy: p}
 		resp.Body = body
 		return body
 	}
@@ -80,6 +86,7 @@ type signingResponseBody struct {
 	io.ReadCloser
 	response  *http.Response
 	sensitive *signing.Sensitive
+	proxy     *Proxy
 	eof       bool
 }
 
@@ -88,6 +95,9 @@ func (b *signingResponseBody) Read(dst []byte) (int, error) {
 	if err == io.EOF {
 		b.eof = true
 		b.sensitive.ObserveHeader(b.response.Trailer)
+		if b.sensitive.Active() {
+			b.proxy.retireUnprotectedTransports()
+		}
 	}
 	return n, err
 }
@@ -249,6 +259,8 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bo
 
 func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 	remaining := 8 * bodyPreviewLimit
+	// Folded runs and standalone words each get one bounded lexical pass.
+	standalone := 5 * bodyPreviewLimit
 	var decoded [8 * bodyPreviewLimit]byte
 	var inflate boundedinflate.Decoder
 	var screen func(string, int) bool
@@ -261,9 +273,9 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 		if sensitive.Matches(text) || depth > 0 && signing.MatchesCredential(text) {
 			return true
 		}
-		unsafeToken := func(token string) bool {
-			remaining -= len(token)
-			if remaining < 0 {
+		unsafeToken := func(token string, work *int) bool {
+			*work -= len(token)
+			if *work < 0 {
 				return true
 			}
 			token = previewBase64Alphabet.Replace(token)
@@ -273,8 +285,8 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 				if len(part)%4 == 1 {
 					part = part[:len(part)-1]
 				}
-				remaining -= len(part)
-				if remaining < 0 {
+				*work -= len(part)
+				if *work < 0 {
 					return true
 				}
 				n, err := base64.RawStdEncoding.Decode(decoded[:], []byte(part))
@@ -283,7 +295,7 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 				}
 				data := string(decoded[:n])
 				if sensitive.Matches(data) || depth > 0 && signing.MatchesCredential(data) ||
-					!inflate.Scan(data, &remaining, depth+1, offset == 0, scanInflated) {
+					!inflate.Scan(data, &remaining, depth+1, offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
 					return true
 				}
 			}
@@ -296,12 +308,12 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 			}
 			token := text[match[0]:match[1]]
 			text = text[match[1]:]
-			if unsafeToken(token) {
+			if unsafeToken(token, &remaining) {
 				return true
 			}
 			if strings.ContainsAny(token, " \t\r\n\f") {
 				for part := range strings.FieldsSeq(token) {
-					if unsafeToken(part) {
+					if unsafeToken(part, &standalone) {
 						return true
 					}
 				}

@@ -267,8 +267,8 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 						target, fragment, hasFragment := strings.Cut(value, "#")
 						value = RedactQuery(target)
 						if hasFragment {
-							fragment = strings.TrimPrefix(RedactQuery("?"+fragment), "?")
-							value += "#" + RedactQuery(fragment)
+							fragment = strings.TrimPrefix(redactQuery("?"+fragment, true), "?")
+							value += "#" + redactQuery(fragment, true)
 						}
 						clean = append(clean, value)
 					}
@@ -586,6 +586,10 @@ func (r *recorder) request(req proxy.Record) {
 
 // RedactQuery removes sensitive query parameter values from a recorded URL or path.
 func RedactQuery(raw string) string {
+	return redactQuery(raw, false)
+}
+
+func redactQuery(raw string, fragment bool) string {
 	base, query, ok := strings.Cut(raw, "?")
 	if !ok {
 		return raw
@@ -604,6 +608,9 @@ func RedactQuery(raw string) string {
 		if hasValue {
 			switch strings.ToLower(decoded) {
 			case "api_key", "apikey", "key", "token", "access_token", "secret", "sig", "signature":
+				sensitive = true
+			}
+			if fragment && (strings.EqualFold(decoded, "id_token") || strings.EqualFold(decoded, "refresh_token")) {
 				sensitive = true
 			}
 		}

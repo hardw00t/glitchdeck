@@ -288,16 +288,17 @@ func htmlDeclaredCharset(body string) string {
 					}
 				}
 			}
-			if charset != "" {
+			if strings.TrimSpace(charset) != "" {
 				return charset
 			}
 			if strings.EqualFold(strings.TrimSpace(equiv), "content-type") {
 				if match := htmlContentCharset.FindStringSubmatch(content); match != nil {
 					for _, label := range match[1:] {
-						if label != "" {
+						if strings.TrimSpace(label) != "" {
 							return label
 						}
 					}
+					return "unsupported-empty-charset"
 				}
 			}
 		}

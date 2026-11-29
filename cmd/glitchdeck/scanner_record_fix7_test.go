@@ -21,6 +21,9 @@ func TestRecordRejectsFilteredRepresentationMetadata(t *testing.T) {
 		body := fix7MultipartBody()
 		if os.Getenv("GD_FIX7_RECORD_CHILD") == "empty-request" {
 			body = ""
+		} else if os.Getenv("GD_FIX7_RECORD_CHILD") != "request" {
+			// Only the response carries the encoded fixture in response cases.
+			body = "ordinary request"
 		}
 		req, err := http.NewRequest("POST", os.Getenv("GLITCHDECK_PROXY_URL")+"/", strings.NewReader(body))
 		if err != nil {

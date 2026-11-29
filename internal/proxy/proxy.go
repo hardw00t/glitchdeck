@@ -263,7 +263,7 @@ type Proxy struct {
 	innerUsable           atomic.Int64
 	interceptedEmpty      atomic.Int64
 	bus                   *telemetry.Bus
-	transports            [8]*http.Transport
+	transports            [16]*http.Transport
 	gate                  sync.Mutex
 	admission             sync.Mutex
 	resetBarrier          sync.RWMutex
@@ -342,7 +342,6 @@ func New(target *url.URL, cfg fault.Config, bus *telemetry.Bus) *Proxy {
 	close(p.done)
 	p.resetSigningRegistry()
 	p.SetConfig(cfg)
-	idleSigningSessions.Store(p, struct{}{})
 	return p
 }
 func cloneConfig(c fault.Config) fault.Config {
@@ -384,7 +383,7 @@ func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
 		p.mu.Lock()
 		if !p.signingConfigured.Swap(true) {
 			closeIdleTransports(p.transports)
-			p.transports = [8]*http.Transport{}
+			p.transports = [16]*http.Transport{}
 		}
 		p.mu.Unlock()
 	}
@@ -496,6 +495,8 @@ func (p *Proxy) ResetWith(fn func()) {
 	_ = p.Wait(context.Background())
 	p.gate.Lock()
 	p.mu.Lock()
+	closeIdleTransports(p.transports)
+	p.transports = [16]*http.Transport{}
 	if err, ok := p.cassetteFailure.(*CassetteError); ok {
 		method, path := p.screenCassetteRequest(err.Method, err.Path)
 		if method != err.Method || path != err.Path {
@@ -577,7 +578,6 @@ func (p *Proxy) Close() {
 		_ = s.Close()
 	}
 	p.replayWorkers.Wait()
-	idleSigningSessions.Delete(p)
 }
 func (p *Proxy) beginPendingLocked() {
 	if p.active == 0 {
@@ -850,6 +850,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.SigningSensitive().ObserveHeader(r.Header)
+	if p.SigningSensitive().Active() {
+		p.retireUnprotectedTransports()
+	}
 	if seen := MetaFrom(r.Context()).innerSeen; seen != nil {
 		seen.Store(true)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/proxy"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/sse"
+	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
 type streamInput struct {
@@ -244,16 +245,20 @@ func (c *control) demoGRPC(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		result["h2_error"] = err.Error()
 	}
+	c.screenDemoGRPCResult(result, registry, revision)
+	respond(w, result)
+}
+
+func (c *control) screenDemoGRPCResult(result map[string]any, registry *signing.Sensitive, revision uint64) {
 	for _, field := range []string{"grpc_message", "h2_error"} {
 		value := result[field].(string)
 		if value == "" {
 			continue
 		}
-		matches := registry.Matches(value) || signing.MatchesCredential(value)
+		matches := tape.SensitiveError(registry, value)
 		_, currentRevision := registry.State()
 		if matches || registry != c.p.SigningSensitive() || revision != currentRevision {
 			result[field] = "REDACTED"
 		}
 	}
-	respond(w, result)
 }

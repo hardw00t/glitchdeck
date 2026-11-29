@@ -35,6 +35,21 @@ func MayBeRaw(data string) bool {
 	return len(data) >= 4 && (data[0]&6 == 2 || data[0]&6 == 4)
 }
 
+// SpeculativeBase64 reports whether an unpadded token is eligible for raw DEFLATE probing.
+func SpeculativeBase64(value string) bool {
+	if len(value) < 8 {
+		return false
+	}
+	mask := 0
+	switch len(value) % 4 {
+	case 2:
+		mask = 15
+	case 3:
+		mask = 3
+	}
+	return mask == 0 || strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", value[len(value)-1])&mask == 0
+}
+
 // Decoder reuses the raw DEFLATE reader across probes.
 type Decoder struct {
 	flate io.ReadCloser
@@ -113,7 +128,11 @@ func (d *Decoder) scan(data string, remaining *int, depth int, speculative, nest
 	}
 	*remaining -= len(raw)
 	if err != nil {
-		return !recognized && !TruncatedRaw(raw, err) && plain()
+		if len(raw) != 0 {
+			visit(string(raw), depth)
+			return false
+		}
+		return !recognized && plain()
 	}
 	if !recognized && len(raw) == 0 && !strings.HasPrefix(data, "\x03\x00") {
 		return plain()

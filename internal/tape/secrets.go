@@ -26,12 +26,11 @@ func (e *ExportBlockedError) Error() string {
 }
 
 type scanBudget struct {
-	remaining       int
-	sensitive       *signing.Sensitive
-	protectSigning  bool
-	inflater        boundedinflate.Decoder
-	opaqueMultipart bool
-	minDepth        int
+	remaining      int
+	sensitive      *signing.Sensitive
+	protectSigning bool
+	inflater       boundedinflate.Decoder
+	minDepth       int
 }
 
 func base64Byte(c byte) bool {
@@ -84,11 +83,14 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 			if b.sensitive != nil && b.sensitive.Matches(decoded) {
 				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
 			}
-			if !b.opaqueMultipart {
-				for _, pattern := range signing.CredentialPatterns {
-					if pattern.MatchString(decoded) {
-						return &ExportBlockedError{Kind: pattern.Kind, Field: field}
-					}
+			for _, pattern := range signing.CredentialPatterns {
+				if pattern.MatchString(decoded) {
+					return &ExportBlockedError{Kind: pattern.Kind, Field: field}
+				}
+			}
+			if strings.ContainsRune(decoded, '\\') && json.Valid([]byte(decoded)) {
+				if _, _, err := scanTextDepth(decoded, field, false, depth+1, b); err != nil {
+					return err
 				}
 			}
 			if short {

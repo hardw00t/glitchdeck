@@ -143,6 +143,14 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 				return false
 			}
 			remaining -= len(token)
+			// A literal registered digest does not need a speculative DEFLATE probe.
+			literalDigest := false
+			if len(token) == 64 {
+				digest := strings.ToLower(token)
+				_, observed := other.digests[digest]
+				_, inherited := other.inheritedDigests[digest]
+				literalDigest = observed || inherited
+			}
 			token = retainedBase64Alphabet.Replace(token)
 			for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
 				part := token[offset:]
@@ -159,7 +167,7 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 				if n, err := base64.RawStdEncoding.Decode(buf, []byte(part)); err == nil {
 					text := string(buf[:n])
 					retain(text)
-					if !inflate.Scan(text, &remaining, depth+1, offset == 0, scan) {
+					if !inflate.Scan(text, &remaining, depth+1, offset == 0 && len(part) == len(token) && !literalDigest && boundedinflate.SpeculativeBase64(part), scan) {
 						return false
 					}
 					if strings.ContainsAny(text, "%+") {

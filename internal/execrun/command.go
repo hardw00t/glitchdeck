@@ -29,23 +29,39 @@ func reportCommand(command []string) []string {
 	if len(command) != 0 {
 		program = strings.ToLower(filepath.Base(command[0]))
 	}
+	curl := program == "curl" || program == "curl.exe"
+	credentialOption := func(option string) (separate, attached bool) {
+		for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password", "--tlspassword", "--proxy-tlspassword"} {
+			if flag == "-b" && (program == "wget" || program == "wget.exe") {
+				continue
+			}
+			if option == flag {
+				return true, false
+			}
+			if len(flag) == 2 && strings.HasPrefix(option, flag) || strings.HasPrefix(option, flag+"=") {
+				return false, true
+			}
+		}
+		return false, false
+	}
 	next := ""
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
 		option := arg
-		if (program == "curl" || program == "curl.exe") && len(option) > 2 && option[0] == '-' && option[1] != '-' {
+		if curl && len(option) > 2 && option[0] == '-' && option[1] != '-' {
 			if i := strings.IndexAny(option[1:], "UbuHE"); i > 0 &&
 				strings.Trim(option[1:1+i], "sSvLfkiINqg012346#") == "" {
 				option = "-" + option[1+i:]
 			}
 		}
 		redact := false
-		// A possible certificate filename must not mask another credential option.
-		if next == "cert" && !strings.Contains(arg, ":") {
-			next = ""
+		separate, attached := credentialOption(option)
+		// Unknown curl options can take operands. An ambiguous parse must not reveal credentials.
+		if curl && separate && i+1 < len(out) {
+			out[i+1] = "[redacted]"
 		}
 		if next != "" {
-			redact = next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
+			redact = curl && attached || next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
 			next = ""
 		} else {
 			switch {
@@ -66,19 +82,10 @@ func reportCommand(command []string) []string {
 			case strings.HasPrefix(option, "--proxy-cert="):
 				redact = strings.Contains(option[len("--proxy-cert="):], ":")
 			default:
-				for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password", "--tlspassword", "--proxy-tlspassword"} {
-					if flag == "-b" && (program == "wget" || program == "wget.exe") {
-						continue
-					}
-					if option == flag {
-						next = "value"
-						break
-					}
-					if len(flag) == 2 && strings.HasPrefix(option, flag) || strings.HasPrefix(option, flag+"=") {
-						redact = true
-						break
-					}
+				if separate {
+					next = "value"
 				}
+				redact = attached
 			}
 		}
 		if name, _, ok := strings.Cut(arg, "="); ok && !strings.ContainsAny(name, " /?:#\t\r\n") &&

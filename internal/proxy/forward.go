@@ -6,18 +6,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"io"
-	"log"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -118,7 +114,7 @@ func (p *Proxy) SetOptions(o Options) {
 	o.TLSPassthrough = slices.Clone(o.TLSPassthrough)
 	p.options = o
 	closeIdleTransports(p.transports)
-	p.transports = [8]*http.Transport{}
+	p.transports = [16]*http.Transport{}
 }
 
 func (p *Proxy) TLSInfo() (bool, string) {
@@ -402,10 +398,25 @@ func (p *Proxy) dialWithPolicy(ctx context.Context, network, addr string, restri
 	return nil, last
 }
 
-func closeIdleTransports(transports [8]*http.Transport) {
+func closeIdleTransports(transports [16]*http.Transport) {
 	for _, t := range transports {
 		if t != nil {
 			t.CloseIdleConnections()
+		}
+	}
+}
+
+func (p *Proxy) retireUnprotectedTransports() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.retireUnprotectedTransportsLocked()
+}
+
+func (p *Proxy) retireUnprotectedTransportsLocked() {
+	for i := range 8 {
+		if p.transports[i] != nil {
+			p.transports[i].CloseIdleConnections()
+			p.transports[i] = nil
 		}
 	}
 }
@@ -425,8 +436,13 @@ func (p *Proxy) transportFor(ctx context.Context, h2c bool) *http.Transport {
 	if h2c {
 		i++
 	}
+	protected := p.signingEnabled() || p.SigningSensitive().Active()
+	if protected {
+		p.retireUnprotectedTransportsLocked()
+		i += 8
+	}
 	if p.transports[i] == nil {
-		p.transports[i] = p.newTransport(h2c, restrict)
+		p.transports[i] = p.newTransport(h2c, restrict, protected)
 	}
 	return p.transports[i]
 }
@@ -443,11 +459,11 @@ func (c *signingWriteConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
+func (p *Proxy) newTransport(h2c, restrict, protected bool) *http.Transport {
 	guardWrites := p.options.TakeStepSigner != nil
 	t := &http.Transport{
 		DisableCompression: true,
-		DisableKeepAlives:  p.signingEnabled(),
+		DisableKeepAlives:  protected && !h2c,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := p.dialWithPolicy(ctx, network, address, restrict)
 			if err != nil {
@@ -470,29 +486,4 @@ func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
 		t.Protocols = H2CProtocols()
 	}
 	return t
-}
-
-var idleDiagnostic = regexp.MustCompile(`(?s)Unsolicited response received on idle HTTP channel starting with "(?:\\.|[^"\\])*"; err=.*\n$`)
-var idleSigningSessions sync.Map
-
-type idleDiagnosticFilter struct{ output io.Writer }
-
-func (f idleDiagnosticFilter) Write(b []byte) (int, error) {
-	if idleDiagnostic.Match(b) {
-		protected := false
-		idleSigningSessions.Range(func(key, _ any) bool {
-			p := key.(*Proxy)
-			protected = p.SigningSensitive().Active()
-			return !protected
-		})
-		if protected {
-			return len(b), nil
-		}
-	}
-	return f.output.Write(b)
-}
-
-// Filter before a diagnostic can pass raw bytes to the default logger's writer.
-func init() {
-	log.SetOutput(idleDiagnosticFilter{output: log.Writer()})
 }
