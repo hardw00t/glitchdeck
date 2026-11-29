@@ -68,6 +68,7 @@ type ResponseRecord struct {
 	Header                 http.Header
 	Body                   []byte
 	Truncated              bool
+	TrailersOnly           bool // Truncation indicates omitted trailers, not clipped body bytes.
 	Intentional            bool
 	FilteredRepresentation bool
 	UnscannableEncoding    bool
@@ -490,6 +491,12 @@ func (p *Proxy) ResetWith(fn func()) {
 	_ = p.Wait(context.Background())
 	p.gate.Lock()
 	p.mu.Lock()
+	if err, ok := p.cassetteFailure.(*CassetteError); ok {
+		method, path := p.screenCassetteRequest(err.Method, err.Path)
+		if method != err.Method || path != err.Path {
+			p.cassetteFailure = &CassetteError{Kind: err.Kind, Method: method, Path: path}
+		}
+	}
 	p.resetSigningRegistry()
 	registerSigningKeys(p.cfg.Load(), p.SigningSensitive())
 	if !p.closed {
@@ -596,10 +603,12 @@ type reverseTargetKey struct{}
 
 const unsupportedSSEEncoding = "encoding_unsupported"
 
-func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding string) string {
-	signed := p.signingEnabled()
+func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) string {
+	sensitive := p.SigningSensitive()
+	fixed := p.signingEnabled() || sensitive.Active() &&
+		(sensitive.Matches(rawEncoding) || encoding != rawEncoding && sensitive.Matches(encoding))
 	reason := unsupportedSSEEncoding
-	if !signed {
+	if !fixed {
 		reason += ":" + encoding
 	}
 	p.mu.Lock()
@@ -609,7 +618,7 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding string
 	}
 	stats := p.stats[rule.ID]
 	// Preserve the legacy cap on per-encoding reasons for unsigned sessions.
-	if !signed && len(stats.SkipReasons) >= 16 && stats.SkipReasons[reason] == 0 {
+	if !fixed && len(stats.SkipReasons) >= 16 && stats.SkipReasons[reason] == 0 {
 		reason = unsupportedSSEEncoding + ":other"
 	}
 	stats.skip(reason)
@@ -624,7 +633,7 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding string
 	report := first && !p.options.SuppressStderr
 	p.mu.Unlock()
 	if report {
-		if signed {
+		if fixed {
 			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", rule.ID)
 		} else {
 			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding %s is not decodable (stdlib supports gzip/deflate)\n", rule.ID, encoding)
@@ -971,11 +980,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if previewComplete && scannablePreview(r) {
 					snippet = p.signingPreview(string(body), true)
 				}
-				snippet = snippet[:min(len(snippet), 256)]
-			} else {
+				snippet = snippet[:min(len(snippet), bodyPreviewLimit)]
+			} else if previewEncodingUnambiguous(r.Header) {
 				previewMu.Lock()
 				snippet = string(preview)
 				previewMu.Unlock()
+				if sensitive.Active() && (!scannablePreview(r) ||
+					!previewComplete && (r.ContentLength != int64(len(snippet)) || len(snippet) >= bodyPreviewLimit) ||
+					!safeBodyPreview(sensitive, snippet)) {
+					snippet = ""
+				}
 			}
 			if isGRPC {
 				p.grpcEvent(gen, seq, r, status, grpcStatus, grpcSource, grpcMessage, kind, action, h2Error, ruleID, applied, grpcIn.Count(), grpcOut.Count(), start)
@@ -1166,7 +1180,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Trailer = incoming.Trailer
 		hasTrailers = hasTrailers || len(r.Trailer) != 0
 		streamedBytes.Add(int64(len(body)))
-		preview = body[:min(len(body), 256)]
+		preview = body[:min(len(body), bodyPreviewLimit)]
 		if err != nil || len(body) > maxBody {
 			if capturing {
 				record(body[:min(len(body), maxBody)], err != nil, len(body) > maxBody)
@@ -1446,6 +1460,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
+				responseRecord.TrailersOnly = !responseRecord.Truncated && len(resp.Trailer) != 0
 				responseRecord.Truncated = responseRecord.Truncated || len(resp.Trailer) != 0
 			} else {
 				_, drainErr = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
@@ -1519,7 +1534,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	status, upstreamHeaders = resp.StatusCode, resp.Header
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	encoding := strings.ToLower(strings.TrimSpace(strings.Join(resp.Header.Values("Content-Encoding"), ", ")))
+	rawEncoding := strings.Join(resp.Header.Values("Content-Encoding"), ", ")
+	encoding := strings.ToLower(strings.TrimSpace(rawEncoding))
 	if len(encoding) > 128 {
 		encoding = "other"
 	}
@@ -1602,6 +1618,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				capture.finish()
 				responseRecord.Body = capture.body
 				responseRecord.UnscannableEncoding = responseRecord.UnscannableEncoding && capture.seen
+				responseRecord.TrailersOnly = !responseRecord.Truncated && !capture.truncated && !capture.failed && len(resp.Trailer) != 0
 				responseRecord.Truncated = responseRecord.Truncated || capture.truncated || capture.failed || len(resp.Trailer) != 0
 				if capture.failed {
 					responseRecord.Status = 0
@@ -1617,6 +1634,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						responseRecord.Body = nil
 						responseRecord.UnscannableEncoding = true
 					} else {
+						responseRecord.TrailersOnly = responseRecord.TrailersOnly && !decoded.truncated && !decoded.failed
 						responseRecord.Truncated = responseRecord.Truncated || decoded.truncated || decoded.failed
 						if decoded.failed {
 							responseRecord.Status = 0
@@ -1694,7 +1712,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				resp.Header.Set("X-Glitchdeck-Decoded", decoded)
 			default:
-				skip = p.skipUnsupportedSSE(gen, rule, encoding)
+				skip = p.skipUnsupportedSSE(gen, rule, encoding, rawEncoding)
 				rule = nil
 			}
 		}
@@ -1861,7 +1879,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 		_, _ = b.grpc.Write(p[:n])
 	}
 	b.previewMu.Lock()
-	remainingPreview := 256 - len(*b.preview)
+	remainingPreview := bodyPreviewLimit - len(*b.preview)
 	*b.preview = append(*b.preview, p[:min(n, remainingPreview)]...)
 	b.previewMu.Unlock()
 	b.mu.Lock()

@@ -161,14 +161,24 @@ func (h HTTP) validateSigning() error {
 	if err := h.Signing.Validate("script[].http.signing"); err != nil {
 		return err
 	}
+	connectionUpgrade, websocketUpgrade := false, false
 	for name, value := range h.Headers {
 		if strings.EqualFold(name, "Connection") {
 			for token := range strings.SplitSeq(value, ",") {
+				if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+					connectionUpgrade = true
+				}
 				if strings.EqualFold(strings.TrimSpace(token), "Stripe-Signature") {
 					return fmt.Errorf("script[].http.headers: Connection cannot remove Stripe-Signature when signing is configured")
 				}
 			}
 		}
+		if strings.EqualFold(name, "Upgrade") && strings.EqualFold(strings.TrimSpace(value), "websocket") {
+			websocketUpgrade = true
+		}
+	}
+	if (h.Method == "" || h.Method == "GET") && h.Body != "" && connectionUpgrade && websocketUpgrade {
+		return fmt.Errorf("script[].http: signed WebSocket upgrade cannot have a body")
 	}
 	return nil
 }
@@ -196,6 +206,12 @@ func hasSigningRules(rules []fault.Rule) bool {
 // WithSigningProtection keeps the capture's export guard out of the tape format.
 func (t Tape) WithSigningProtection(sensitive *signing.Sensitive) Tape {
 	t.signingSensitive = sensitive
+	return t
+}
+
+// WithUnprotectedClippedBodies prevents a snapshot from outliving its unsigned status.
+func (t Tape) WithUnprotectedClippedBodies() Tape {
+	t.unprotectedClippedBodies = true
 	return t
 }
 

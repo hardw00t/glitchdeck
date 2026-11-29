@@ -64,8 +64,9 @@ type Tape struct {
 	Expect           Expect         `yaml:"expect,omitempty" json:"expect,omitempty"`
 
 	// Only PrepareExport can authorize a marker for its in-memory result.
-	exportGeneratedMarkers bool
-	signingSensitive       *signing.Sensitive
+	exportGeneratedMarkers   bool
+	signingSensitive         *signing.Sensitive
+	unprotectedClippedBodies bool
 }
 type ConfigChange struct {
 	BeforeSeq uint64       `yaml:"before_seq" json:"before_seq"`
@@ -992,6 +993,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			case <-timer.C:
 			}
 		case s.HTTP != nil:
+			if c := s.HTTP.Signing; c != nil && c.Mode != "preserve" && signing.HTTP2DebugEnabled() {
+				return []Result{{Name: s.Name, Failures: []string{signing.HTTP2DebugRefusal}}}, nil
+			}
 			method := s.HTTP.Method
 			if method == "" {
 				method = http.MethodGet

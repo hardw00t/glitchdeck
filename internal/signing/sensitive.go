@@ -41,6 +41,7 @@ func (s *Sensitive) StartCapture() *Sensitive {
 	defer s.mu.Unlock()
 	s.capture = &Sensitive{
 		inheritedSecrets:        maps.Clone(s.secrets),
+		secretOverflow:          s.secretOverflow,
 		inheritedDigests:        maps.Clone(s.digests),
 		inheritedDigestOverflow: s.digestOverflow || s.inheritedDigestOverflow,
 	}
@@ -88,10 +89,14 @@ func (s *Sensitive) add(value string, digest bool) {
 		if !*overflow {
 			*overflow = true
 			s.revision++
-			if digest && s.capture != nil {
+			if s.capture != nil {
 				s.capture.mu.Lock()
-				if !s.capture.inheritedDigestOverflow {
-					s.capture.inheritedDigestOverflow = true
+				captureOverflow := &s.capture.secretOverflow
+				if digest {
+					captureOverflow = &s.capture.inheritedDigestOverflow
+				}
+				if !*captureOverflow {
+					*captureOverflow = true
 					s.capture.revision++
 				}
 				s.capture.mu.Unlock()

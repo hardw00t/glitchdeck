@@ -324,6 +324,10 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "")
 			return
 		}
+		if config.Mode != "preserve" && signing.HTTP2DebugEnabled() {
+			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "")
+			return
+		}
 		if !config.Apply(q.Header, body, p.SigningSensitive()) {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv)
 			return

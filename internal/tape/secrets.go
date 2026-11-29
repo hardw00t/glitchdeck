@@ -25,19 +25,22 @@ func (e *ExportBlockedError) Error() string {
 	return fmt.Sprintf("export blocked: secret_kind=%s field=%s", e.Kind, e.Field)
 }
 
-var secretPatterns = []struct {
+var secretPatterns = func() []struct {
 	kind string
 	re   *regexp.Regexp
-}{
-	{"anthropic", regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]+`)},
-	{"openai", regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`)},
-	{"stripe", regexp.MustCompile(`(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_-]+`)},
-	{"stripe_signature", regexp.MustCompile(`(?:t=[0-9]+,)?v1=[a-f0-9]{64}`)},
-	{"aws", regexp.MustCompile(`AKIA[A-Z0-9]{16}`)},
-	{"private_key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9 ]* )?PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9 ]* )?PRIVATE KEY-----|$)`)},
-	{"github", regexp.MustCompile(`(?:ghp_|github_pat_)[A-Za-z0-9_]+`)},
-	{"bearer_jwt", regexp.MustCompile(`(?i:Bearer)\s+eyJ[A-Za-z0-9_.-]*`)},
-}
+} {
+	patterns := make([]struct {
+		kind string
+		re   *regexp.Regexp
+	}, 0, len(signing.CredentialPatterns))
+	for _, pattern := range signing.CredentialPatterns {
+		patterns = append(patterns, struct {
+			kind string
+			re   *regexp.Regexp
+		}{pattern.Kind, pattern.Regexp})
+	}
+	return patterns
+}()
 
 type scanBudget struct {
 	remaining int
@@ -51,6 +54,9 @@ func PrepareExport(t Tape, redact bool) (Tape, error) {
 
 func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, bool, *scanBudget) (reflect.Value, bool, error)) (Tape, error) {
 	active, revision := t.signingSensitive.State()
+	if active && t.unprotectedClippedBodies {
+		return Tape{}, &ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
+	}
 	remaining := 32 << 20
 	if err := boundExport(reflect.ValueOf(t), &remaining, 0, nil); err != nil {
 		return Tape{}, err
@@ -196,6 +202,9 @@ func scanText(s, field string, redact bool) (string, bool, error) {
 func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
+	}
+	if budget.sensitive != nil && budget.sensitive.Matches(s) {
+		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
 	}
 	if redact {
 		if err := checkPEMClosers(s, field); err != nil {
@@ -440,9 +449,6 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 			s = p.re.ReplaceAllString(s, "REDACTED")
 			changed = true
 		}
-	}
-	if budget.sensitive != nil && budget.sensitive.Matches(s) {
-		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
 	}
 	return s, changed, nil
 }

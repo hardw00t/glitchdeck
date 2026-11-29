@@ -129,21 +129,16 @@ expect:
 			t.Fatal("the recorded original and its replay must both be signed on playback")
 		}
 	})
-	t.Run("record blocks or redacts reflected signature", func(t *testing.T) {
+	t.Run("record blocks reflected signature before redaction", func(t *testing.T) {
 		doc := doc
 		doc.Assertions = []tape.Assertion{{Name: "check state", HTTPGet: "/state", ExpectStatus: 200}}
 		for _, redact := range []bool{false, true} {
 			path := filepath.Join(t.TempDir(), "reflected.yaml")
 			r := Run(t.Context(), doc, Options{Mode: "record", TapeOut: path, Command: command, JSON: true, RedactSecrets: redact})
-			raw, err := os.ReadFile(path)
-			if !redact {
-				if r.ExitCode != 2 || !os.IsNotExist(err) {
-					t.Fatal("export did not block a reflected signature")
-				}
-				continue
-			}
-			if r.ExitCode != 0 || err != nil || strings.Contains(string(raw), "v1=") || !strings.Contains(string(raw), "REDACTED") {
-				t.Fatalf("redacted export failed or contained the reflected signature (exit=%d)", r.ExitCode)
+			_, err := os.Stat(path)
+			detail, _ := r.Error.(map[string]string)
+			if r.ExitCode != 2 || !os.IsNotExist(err) || detail["code"] != "EXPORT_BLOCKED" {
+				t.Fatalf("export did not block a reflected signature (redact=%t, exit=%d)", redact, r.ExitCode)
 			}
 		}
 	})

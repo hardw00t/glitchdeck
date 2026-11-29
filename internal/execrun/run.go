@@ -371,6 +371,14 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	p.OnOutcome = frameErrors.Observe
 	p.SetSeq(t.StartSeq)
 	defer p.Close()
+	registerScriptSigning := func() {
+		for _, step := range t.Script {
+			if step.HTTP != nil && step.HTTP.Signing != nil {
+				step.HTTP.Signing.ObserveSecret(p.SigningSensitive())
+			}
+		}
+	}
+	registerScriptSigning()
 	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow}
 	opts.SigningEnabled = signingEnabled
 	opts.SuppressStderr = o.DetachStdio || o.Mode == "record"
@@ -427,6 +435,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	opts.BeforeRequest = applyChanges
 	opts.OnAdmission = evidence.admit
 	opts.OnReset = func() {
+		registerScriptSigning()
 		evidence.reset()
 		tlsFailures.reset()
 		hosts.reset()
@@ -910,9 +919,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	e.Summary.RequestsTotal = p.RequestsTotal()
 	e.SetAppliedFaults(p.AppliedFaults())
 	e.FrameErrors, e.FrameErrorsOmitted = frameErrors.Snapshot()
-	e.Exec.TLSHandshakeFailureCount, e.Exec.TLSHandshakeFailures = tlsFailures.snapshot()
+	sensitive := p.SigningSensitive()
+	e.Exec.TLSHandshakeFailureCount, e.Exec.TLSHandshakeFailures = tlsFailures.snapshot(sensitive)
 	e.Exec.TLSHandshakeFailuresOmitted = e.Exec.TLSHandshakeFailureCount - uint64(len(e.Exec.TLSHandshakeFailures))
-	if sensitive := p.SigningSensitive(); sensitive.Active() {
+	if sensitive.Active() {
 		childStats.EgressDeniedHosts = slices.DeleteFunc(childStats.EgressDeniedHosts, sensitive.Matches)
 	}
 	e.Exec.Traffic = childStats
@@ -966,7 +976,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	tlsOnly := childStats.TLSRejected > 0 && !innerOK && childStats.PassthroughOK+childStats.BlindOK == 0
 	// Denied replicas are report evidence, not a new denied-only verdict input.
 	deniedOnly := childStats.EgressDenied > childStats.ReplayAdmissionDenied && !innerOK && childStats.InterceptedOK+childStats.PassthroughOK+childStats.BlindOK == 0
-	tlsHosts := hosts.tlsList()
+	tlsHosts := hosts.tlsList(sensitive)
 	if opts.ProxyAuth != "" {
 		tlsHosts = strings.ReplaceAll(tlsHosts, opts.ProxyAuth, "[redacted]")
 	}

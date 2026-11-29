@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"maps"
 	"net"
 	"net/url"
 	"reflect"
@@ -36,18 +37,20 @@ type recordingStatus struct {
 }
 
 type recorded struct {
-	seq           uint64
-	at            time.Time
-	http          *tape.HTTP
-	ws            *tape.WS
-	bytes, events int
-	done          bool
-	sse           bool
-	mitm          bool
-	cassette      *tape.Cassette
-	probe         bool
-	demoScheme    string
-	intentional   bool
+	seq                 uint64
+	at                  time.Time
+	http                *tape.HTTP
+	ws                  *tape.WS
+	bytes, events       int
+	done                bool
+	sse                 bool
+	mitm                bool
+	responseBodyClipped bool
+	cassette            *tape.Cassette
+	probe               bool
+	demoScheme          string
+	intentional         bool
+	bodyTruncated       bool
 }
 
 type recordedChange struct {
@@ -82,6 +85,7 @@ type recorder struct {
 	ignoreJSONPaths       []string
 	bodyMatcher           tape.BodyMatcher
 	signingRegistry       func() *signing.Sensitive
+	signingEnabled        func() bool
 	signingCaptureOwner   *signing.Sensitive
 	signingCapture        *signing.Sensitive
 }
@@ -147,6 +151,7 @@ func (r *recorder) attach(p *proxy.Proxy) {
 	p.ShouldCaptureResponse = r.shouldCaptureResponse
 	p.OnResponse = r.response
 	r.signingRegistry = p.SigningSensitive
+	r.signingEnabled = p.SigningEnabled
 	p.ReserveResponseBytes = r.reserveResponseBytes
 	p.ReserveRequestBytes = r.reserveRequestBytes
 	p.OnClientFrame = r.clientFrame
@@ -258,6 +263,7 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			r.bytes += len(k) + len(headers[k])
 		}
 		e.cassette.Response = tape.NewCassetteResponse(res.Status, headers, res.Body, res.Truncated)
+		e.responseBodyClipped = res.Truncated && !res.TrailersOnly
 		e.cassette.Response.UnscannableEncoding = res.UnscannableEncoding || res.FilteredRepresentation && len(res.Body) != 0
 		size := len(e.cassette.Response.Body)
 		e.bytes += size
@@ -509,6 +515,7 @@ func (r *recorder) request(req proxy.Record) {
 		requestPath = "/"
 	}
 	e := &recorded{seq: req.Seq, at: req.At, events: 1, bytes: len(req.Path) + len(req.Method), mitm: req.MITM, sse: req.SSE, probe: req.AssertionProbe, demoScheme: demoScheme}
+	e.bodyTruncated = req.BodyTruncated || req.UnrecordableBody && len(req.Body) != 0
 	if req.WebSocket {
 		if req.MITM || req.URL != "" {
 			r.markIncomplete("forwarded WebSocket authority cannot be replayed")
@@ -758,8 +765,22 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 			break
 		}
 	}
+	const clippedBodyMarker = "REDACTED"
+	protectClipped := r.signingCapture != nil && r.signingCapture.Active() || r.signingEnabled != nil && r.signingEnabled()
+	var clippedCassetteRequests []int
+	unprotectedClips := false
 	for _, e := range entries {
 		step := tape.Step{Seq: e.seq, AtMS: max(e.at.Sub(entries[0].at).Milliseconds(), 0), HTTP: e.http}
+		if !protectClipped && (e.bodyTruncated || e.responseBodyClipped) {
+			unprotectedClips = true
+		}
+		if protectClipped && e.bodyTruncated && e.http != nil {
+			h := *e.http
+			h.Body = clippedBodyMarker
+			h.Headers = clippedBodyHeaders(h.Headers)
+			h.UnscannableEncoding = false
+			step.HTTP = &h
+		}
 		if e.mitm {
 			doc.Version, doc.TLSMITM = 2, true
 		}
@@ -768,7 +789,7 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 				doc.Version = 2
 			}
 			if e.sse && e.http.Signing == nil {
-				h := e.http
+				h := step.HTTP
 				step.HTTP = nil
 				step.Stream = &tape.Stream{Method: h.Method, Path: h.Path, URL: h.URL, Proto: h.Proto, Headers: h.Headers, Body: h.Body, UnscannableEncoding: h.UnscannableEncoding}
 			}
@@ -780,14 +801,21 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 			step.WS = &ws
 		}
 		if e.cassette != nil && e.cassette.Response.Status != 0 {
+			cassette := *e.cassette
+			if protectClipped && e.responseBodyClipped {
+				cassette.Response.Body = clippedBodyMarker
+				cassette.Response.Headers = clippedBodyHeaders(cassette.Response.Headers)
+				cassette.Response.BodyEncoding = ""
+				cassette.Response.UnscannableEncoding = false
+			}
 			found := false
 			for _, c := range doc.Cassettes {
-				if cassetteKeysOverlap(c.Request, e.cassette.Request) {
+				if cassetteKeysOverlap(c.Request, cassette.Request) {
 					found = true
-					if (!reflect.DeepEqual(c.Response, e.cassette.Response) ||
-						!tape.SameAuthority(c.Request.Host, e.cassette.Request.Host, "http") ||
-						!tape.SameAuthority(c.Request.Host, e.cassette.Request.Host, "https") ||
-						(c.Request.BodySHA256 == "") != (e.cassette.Request.BodySHA256 == "")) && !doc.Incomplete {
+					if (!reflect.DeepEqual(c.Response, cassette.Response) ||
+						!tape.SameAuthority(c.Request.Host, cassette.Request.Host, "http") ||
+						!tape.SameAuthority(c.Request.Host, cassette.Request.Host, "https") ||
+						(c.Request.BodySHA256 == "") != (cassette.Request.BodySHA256 == "")) && !doc.Incomplete {
 						doc.Incomplete = true
 						doc.IncompleteReason = "overlapping cassette keys are not interchangeable"
 					}
@@ -795,12 +823,21 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 				}
 			}
 			if !found {
-				doc.Cassettes = append(doc.Cassettes, *e.cassette)
+				if protectClipped && e.bodyTruncated {
+					clippedCassetteRequests = append(clippedCassetteRequests, len(doc.Cassettes))
+				}
+				doc.Cassettes = append(doc.Cassettes, cassette)
 			}
 		}
 		if !e.probe {
 			doc.Script = append(doc.Script, step)
 		}
+	}
+	if unprotectedClips {
+		doc = doc.WithUnprotectedClippedBodies()
+	}
+	for _, i := range clippedCassetteRequests {
+		doc.Cassettes[i].Request.BodySHA256 = ""
 	}
 	if len(doc.Cassettes) != 0 {
 		doc.Version = 3
@@ -878,4 +915,21 @@ func v2Rules(rules []fault.Rule) bool {
 		}
 	}
 	return false
+}
+
+func clippedBodyHeaders(headers map[string]string) map[string]string {
+	var clean map[string]string
+	for name := range headers {
+		switch strings.ToLower(name) {
+		case "content-type", "content-encoding", "content-transfer-encoding", "content-range", "grpc-encoding":
+			if clean == nil {
+				clean = maps.Clone(headers)
+			}
+			delete(clean, name)
+		}
+	}
+	if clean == nil {
+		return headers
+	}
+	return clean
 }

@@ -306,15 +306,15 @@ func TestTrafficEvidenceReset(t *testing.T) {
 	failures.observe(tls)
 	hosts.reset()
 	failures.reset()
-	if hosts.tlsList() != "" {
+	if hosts.tlsList(nil) != "" {
 		t.Fatal("reset retained old hosts")
 	}
-	if count, details := failures.snapshot(); count != 0 || len(details) != 0 {
+	if count, details := failures.snapshot(nil); count != 0 || len(details) != 0 {
 		t.Fatalf("reset retained failures: %d %s", count, details)
 	}
 	hosts.observe(tls)
 	failures.observe(tls)
-	if count, _ := failures.snapshot(); count != 1 || hosts.tlsList() != "old.test" {
+	if count, _ := failures.snapshot(nil); count != 1 || hosts.tlsList(nil) != "old.test" {
 		t.Fatal("evidence not recorded after reset")
 	}
 }

@@ -7,10 +7,24 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
 const MissingSecret = "signing_secret_missing"
+
+const HTTP2DebugRefusal = "signing_http2_debug_enabled"
+
+// Go's HTTP/2 debug flags are latched during package initialization.
+var http2DebugAtStartup = http2Debug(os.Getenv("GODEBUG"))
+
+func http2Debug(value string) bool {
+	return strings.Contains(value, "http2debug=1") || strings.Contains(value, "http2debug=2")
+}
+
+func HTTP2DebugEnabled() bool {
+	return http2DebugAtStartup || http2Debug(os.Getenv("GODEBUG"))
+}
 
 // Apply signs the bytes about to be sent. A false result means no request may be sent.
 func (c Config) Apply(header http.Header, body []byte, sensitive *Sensitive) bool {

@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
@@ -68,10 +70,14 @@ func (c *trafficHosts) observe(e telemetry.Event) {
 	c.tls[i] = host
 }
 
-func (c *trafficHosts) tlsList() string {
+func (c *trafficHosts) tlsList(sensitive *signing.Sensitive) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return strings.Join(c.tls, ", ")
+	hosts := c.tls
+	if sensitive.Active() {
+		hosts = slices.DeleteFunc(slices.Clone(hosts), sensitive.Matches)
+	}
+	return strings.Join(hosts, ", ")
 }
 
 func (c *tlsFailureEvidence) observe(e telemetry.Event) {
@@ -86,10 +92,20 @@ func (c *tlsFailureEvidence) observe(e telemetry.Event) {
 	}
 }
 
-func (c *tlsFailureEvidence) snapshot() (uint64, []json.RawMessage) {
+func (c *tlsFailureEvidence) snapshot(sensitive *signing.Sensitive) (uint64, []json.RawMessage) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.count, append([]json.RawMessage(nil), c.details...)
+	details := slices.Clone(c.details)
+	if sensitive.Active() {
+		details = slices.DeleteFunc(details, func(raw json.RawMessage) bool {
+			var data struct {
+				Host, SNI, Error string
+			}
+			return json.Unmarshal(raw, &data) != nil || sensitive.Matches(data.Host) ||
+				sensitive.Matches(data.SNI) || sensitive.Matches(data.Error)
+		})
+	}
+	return c.count, details
 }
 
 type assertionEvidence struct {

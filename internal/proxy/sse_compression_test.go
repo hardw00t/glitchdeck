@@ -315,7 +315,8 @@ func TestUnsignedSSEEncodingDiagnosticsMatchLegacy(t *testing.T) {
 		t.Fatal("unsigned skip reasons did not preserve the upstream encodings")
 	}
 	for i := range 32 {
-		p.skipUnsupportedSSE(0, &cfg.Rules[0], fmt.Sprintf("b-%d", i))
+		encoding := fmt.Sprintf("b-%d", i)
+		p.skipUnsupportedSSE(0, &cfg.Rules[0], encoding, encoding)
 	}
 	stats = p.Stats()["stream"]
 	if len(stats.SkipReasons) > 17 || stats.SkipReasons["encoding_unsupported:other"] == 0 || stats.Skipped != 35 {

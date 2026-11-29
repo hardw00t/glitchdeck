@@ -99,6 +99,9 @@ func (p *Proxy) AppliedFaults() []AppliedFault {
 	return out
 }
 
+// SigningEnabled reports whether signing protection is configured.
+func (p *Proxy) SigningEnabled() bool { return p.signingEnabled() }
+
 // SetOptions configures the proxy before serving any requests.
 func (p *Proxy) SetOptions(o Options) {
 	p.mu.Lock()
@@ -123,8 +126,18 @@ func (p *Proxy) Stats() map[string]RuleStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make(map[string]RuleStats, len(p.stats))
+	sensitive := p.SigningSensitive()
+	screenReasons := sensitive.Active()
 	for k, v := range p.stats {
 		v.SkipReasons = cloneReasons(v.SkipReasons)
+		if screenReasons {
+			for reason, count := range v.SkipReasons {
+				if encoding, ok := strings.CutPrefix(reason, unsupportedSSEEncoding+":"); ok && sensitive.Matches(encoding) {
+					delete(v.SkipReasons, reason)
+					v.SkipReasons[unsupportedSSEEncoding] += count
+				}
+			}
+		}
 		v.Replays = cloneReplay(v.Replays)
 		out[k] = v
 	}

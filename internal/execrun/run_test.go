@@ -686,7 +686,7 @@ func TestTLSFailureEvidenceSurvivesHistoryEvictionAndIsBounded(t *testing.T) {
 	for range 4100 {
 		bus.Publish("http_req", nil)
 	}
-	count, details := failures.snapshot()
+	count, details := failures.snapshot(nil)
 	if count != 111 || len(details) != 100 {
 		t.Fatalf("count=%d details=%d", count, len(details))
 	}

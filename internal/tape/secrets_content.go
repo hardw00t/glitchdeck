@@ -282,6 +282,9 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
+	if (class.kind == exportMultipart || media == "text/event-stream") && budget.sensitive != nil && budget.sensitive.Matches(body) {
+		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+	}
 	if class.kind == exportMultipart {
 		if err := scanExportMultipart(body, media, class.params["boundary"], field, &body, redact, depth, budget); err != nil {
 			return "", false, err
