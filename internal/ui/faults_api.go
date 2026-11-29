@@ -6,9 +6,11 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func (c *control) faults(w http.ResponseWriter, r *http.Request) {
@@ -25,17 +27,17 @@ func (c *control) mutateFault(w http.ResponseWriter, r *http.Request) {
 	var rule fault.Rule
 	if r.Method != http.MethodDelete {
 		if err := readJSON(w, r, &rule); err != nil {
-			faultError(w, r, 400, "invalid_rule", id, "", err)
+			c.faultError(w, r, 400, "invalid_rule", id, "", err)
 			return
 		}
 		if _, signed := rule.Fault.Params["signing"]; c.BlockLiveSigning && signed {
-			invalidFault(w, r, "", errLiveSigning)
+			c.invalidFault(w, r, "", errLiveSigning)
 			return
 		}
 		if r.Method == http.MethodPost {
 			id = rule.ID
 		} else if rule.ID != "" && rule.ID != id {
-			faultError(w, r, 400, "invalid_rule", id, "", errors.New("rule id must match path"))
+			c.faultError(w, r, 400, "invalid_rule", id, "", errors.New("rule id must match path"))
 			return
 		}
 		rule.ID = id
@@ -47,14 +49,14 @@ func (c *control) mutateFault(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && index >= 0:
 		c.cfgMu.Unlock()
-		faultError(w, r, 409, "duplicate_id", id, "", fmt.Errorf("duplicate rule id %q", id))
+		c.faultError(w, r, 409, "duplicate_id", id, "", fmt.Errorf("duplicate rule id %q", id))
 		return
 	case r.Method == http.MethodPost:
 		status = http.StatusCreated
 		cfg.Rules = append(cfg.Rules, rule)
 	case index < 0:
 		c.cfgMu.Unlock()
-		faultError(w, r, 404, "not_found", id, "", errRuleNotFound)
+		c.faultError(w, r, 404, "not_found", id, "", errRuleNotFound)
 		return
 	case r.Method == http.MethodDelete:
 		cfg.Rules = slices.Delete(cfg.Rules, index, index+1)
@@ -64,7 +66,7 @@ func (c *control) mutateFault(w http.ResponseWriter, r *http.Request) {
 	state, err := c.set(cfg)
 	c.cfgMu.Unlock()
 	if err != nil {
-		invalidFault(w, r, id, err)
+		c.invalidFault(w, r, id, err)
 		return
 	}
 	respondStatus(w, status, c.p.PublicFaultState(state))
@@ -80,10 +82,45 @@ func acceptsJSON(r *http.Request) bool {
 	return false
 }
 
-func faultError(w http.ResponseWriter, r *http.Request, status int, code, id, param string, err error) {
+func screenFaultMessage(registry *signing.Sensitive, message string) string {
+	if !registry.Active() {
+		return message
+	}
+	if registry.Matches(message) {
+		return "REDACTED"
+	}
+	// Validation errors can quote a value with Go escapes.
+	for rest := message; ; {
+		i := strings.IndexByte(rest, '"')
+		if i < 0 {
+			return message
+		}
+		quoted, err := strconv.QuotedPrefix(rest[i:])
+		if err != nil {
+			rest = rest[i+1:]
+			continue
+		}
+		if value, err := strconv.Unquote(quoted); err == nil && registry.Matches(value) {
+			return "REDACTED"
+		}
+		rest = rest[i+len(quoted):]
+	}
+}
+
+func (c *control) faultError(w http.ResponseWriter, r *http.Request, status int, code, id, param string, err error) {
+	registry := c.p.SigningSensitive()
+	message := screenFaultMessage(registry, err.Error())
 	if acceptsJSON(r) {
+		if registry.Active() {
+			if registry.Matches(id) {
+				id = "REDACTED"
+			}
+			if registry.Matches(param) {
+				param = "REDACTED"
+			}
+		}
 		respondStatus(w, status, map[string]any{"error": map[string]string{
-			"code": code, "message": err.Error(), "rule_id": id, "param": param,
+			"code": code, "message": message, "rule_id": id, "param": param,
 		}})
 		return
 	}
@@ -91,10 +128,10 @@ func faultError(w http.ResponseWriter, r *http.Request, status int, code, id, pa
 		http.NotFound(w, r)
 		return
 	}
-	http.Error(w, err.Error(), status)
+	http.Error(w, message, status)
 }
 
-func invalidFault(w http.ResponseWriter, r *http.Request, id string, err error) {
+func (c *control) invalidFault(w http.ResponseWriter, r *http.Request, id string, err error) {
 	code, param := "invalid_rule", ""
 	if errors.Is(err, errLiveSigning) {
 		id = ""
@@ -103,5 +140,5 @@ func invalidFault(w http.ResponseWriter, r *http.Request, id string, err error) 
 	if errors.As(err, &validation) {
 		code, id, param = validation.Code, validation.RuleID, validation.Param
 	}
-	faultError(w, r, 400, code, id, param, err)
+	c.faultError(w, r, 400, code, id, param, err)
 }

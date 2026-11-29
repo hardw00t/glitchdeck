@@ -155,6 +155,7 @@ func TestGD245N7ScriptBearingMarkup(t *testing.T) {
 }
 
 // N9: the TLS handshake completes before reading the key for the opaque delivery.
+// R1: an invalid old header must not prevent acquisition of the connection.
 func TestGD245N9PassthroughSignsAfterHandshake(t *testing.T) {
 	const env = "GD245_TUNNEL_KEY"
 	initial, rotated := strings.Repeat("initial-", 3), strings.Repeat("rotated-", 3)
@@ -197,7 +198,10 @@ func TestGD245N9PassthroughSignsAfterHandshake(t *testing.T) {
 	}}
 	upstream.StartTLS()
 	doc := Tape{Version: 2, Target: upstream.URL, TLSMITM: true, UpstreamAllow: []string{"127.0.0.1"}, TLSPassthrough: []string{"127.0.0.1"},
-		Script: []Step{{HTTP: &HTTP{URL: strings.Replace(upstream.URL, "://", "://fixture@", 1), Signing: &signing.Config{Scheme: "stripe", SecretEnv: env}}}},
+		Script: []Step{{HTTP: &HTTP{
+			URL: strings.Replace(upstream.URL, "://", "://fixture@", 1), Signing: &signing.Config{Scheme: "stripe", SecretEnv: env},
+			Headers: map[string]string{"Stripe-Signature": "old\nplaceholder"},
+		}}},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

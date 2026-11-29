@@ -49,8 +49,8 @@ type scanBudget struct {
 	protectSigning bool
 }
 
-var base64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[\r\n]+[A-Za-z0-9+/_-]+)*`)
-var standardBase64 = strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "")
+var base64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
+var standardBase64 = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 
 func (b *scanBudget) checkSigningBase64(s, field string) error {
 	var scratch [256]byte
@@ -65,7 +65,7 @@ func (b *scanBudget) checkSigningBase64(s, field string) error {
 		if len(token)-1 > b.remaining {
 			return unsupportedBody(field)
 		}
-		if strings.ContainsAny(token, "-_\r\n") {
+		if strings.ContainsAny(token, "-_ \t\r\n\f") {
 			if len(token) > b.remaining {
 				return unsupportedBody(field)
 			}

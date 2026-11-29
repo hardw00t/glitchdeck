@@ -326,12 +326,30 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
-	if budget.protectSigning && (media == "application/xml" || media == "text/xml" ||
-		media == "application/xml-dtd" || media == "application/xml-external-parsed-entity" ||
-		media == "text/xml-external-parsed-entity" || strings.HasSuffix(media, "+xml") ||
-		looksLikeXML(body)) &&
-		(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body) || hasXMLProcessingInstruction(body)) {
-		return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
+	if budget.protectSigning {
+		xmlMedia := xmlMarkupMedia(media)
+		xmlEntity := (xmlMedia || looksLikeXML(body)) &&
+			(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body) || hasXMLProcessingInstruction(body))
+		if xmlMedia {
+			if len(body) > budget.remaining {
+				return "", false, &ExportBlockedError{Kind: "unscannable_markup", Field: field}
+			}
+			budget.remaining -= len(body)
+			script, complete := scanXMLScriptMarkup(body, class.order)
+			if script {
+				return "", false, &ExportBlockedError{Kind: "unscannable_script", Field: field}
+			}
+			// Keep the existing XML entity diagnostic, but never replace malformed XML.
+			if !complete && (!xmlEntity || redact) {
+				return "", false, &ExportBlockedError{Kind: "unscannable_markup", Field: field}
+			}
+		}
+		if xmlEntity {
+			return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
+		}
+		if media == "image/svg+xml" {
+			return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
+		}
 	}
 	if (class.kind == exportMultipart || media == "text/event-stream") && budget.sensitive != nil && budget.sensitive.Matches(body) {
 		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}

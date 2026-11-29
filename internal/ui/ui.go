@@ -289,12 +289,12 @@ func (c *control) set(cfg fault.Config) (map[string]any, error) {
 	return c.changed(cfg), nil
 }
 
-func respondConfig(w http.ResponseWriter, state map[string]any, err error) {
+func (c *control) respondConfig(w http.ResponseWriter, state map[string]any, err error) {
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, screenFaultMessage(c.p.SigningSensitive(), err.Error()), http.StatusBadRequest)
 		return
 	}
-	respond(w, state)
+	respond(w, c.p.PublicFaultState(state))
 }
 
 func (c *control) replace(w http.ResponseWriter, r *http.Request) {
@@ -303,11 +303,11 @@ func (c *control) replace(w http.ResponseWriter, r *http.Request) {
 		Seed  *uint64      `json:"seed"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
-		faultError(w, r, 400, "invalid_rule", "", "", err)
+		c.faultError(w, r, 400, "invalid_rule", "", "", err)
 		return
 	}
 	if req.Rules == nil {
-		faultError(w, r, 400, "invalid_rule", "", "", errors.New("rules array is required"))
+		c.faultError(w, r, 400, "invalid_rule", "", "", errors.New("rules array is required"))
 		return
 	}
 	c.cfgMu.Lock()
@@ -319,7 +319,7 @@ func (c *control) replace(w http.ResponseWriter, r *http.Request) {
 	state, err := c.set(cfg)
 	c.cfgMu.Unlock()
 	if err != nil {
-		invalidFault(w, r, "", err)
+		c.invalidFault(w, r, "", err)
 		return
 	}
 	respond(w, c.p.PublicFaultState(state))
@@ -333,18 +333,18 @@ func (c *control) patch(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := readJSON(w, r, &patch); err != nil {
-		faultError(w, r, 400, "invalid_rule", id, "", err)
+		c.faultError(w, r, 400, "invalid_rule", id, "", err)
 		return
 	}
 	c.cfgMu.Lock()
 	state, err := c.patchConfig(id, patch.Enabled, patch.Match, patch.Params)
 	c.cfgMu.Unlock()
 	if errors.Is(err, errRuleNotFound) {
-		faultError(w, r, 404, "not_found", id, "", err)
+		c.faultError(w, r, 404, "not_found", id, "", errRuleNotFound)
 		return
 	}
 	if err != nil {
-		invalidFault(w, r, id, err)
+		c.invalidFault(w, r, id, err)
 		return
 	}
 	respond(w, c.p.PublicFaultState(state))
@@ -441,17 +441,17 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 func (c *control) importTape(w http.ResponseWriter, r *http.Request) {
 	doc, err := tape.Decode(http.MaxBytesReader(w, r.Body, maxInput))
 	if c.BlockLiveSigning && doc.HasSigning() {
-		respondConfig(w, nil, errLiveSigning)
+		c.respondConfig(w, nil, errLiveSigning)
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		c.respondConfig(w, nil, err)
 		return
 	}
 	c.cfgMu.Lock()
 	state, err := c.set(fault.Config{Seed: doc.Seed, Rules: doc.Rules})
 	c.cfgMu.Unlock()
-	respondConfig(w, state, err)
+	c.respondConfig(w, state, err)
 }
 
 func (c *control) call(ctx context.Context, method, endpoint string, body []byte) (int, []byte, error) {

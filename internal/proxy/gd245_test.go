@@ -57,8 +57,11 @@ func TestGD245N8ReplaySignsAfterHandshake(t *testing.T) {
 			p := webhookProxy(t, upstream, params)
 			p.SetOptions(Options{AllowLoopbackEgress: true, UpstreamCA: roots})
 			rule := &fault.Rule{ID: "delivery", Fault: fault.Fault{Type: "dup-webhook"}}
+			req := webhookRequest("/", "payload")
+			// R1: the old header must not be validated or sent for a fresh replay.
+			req.Header.Set("Stripe-Signature", "old\nplaceholder")
 			if mode == "timeout_retry" {
-				release := p.timeoutReplays(webhookRequest("/", "payload"), []byte("payload"), 1, p.generation, rule, params)
+				release := p.timeoutReplays(req, []byte("payload"), 1, p.generation, rule, params)
 				release(true, "timeout", 504, 0)
 				settleReplays(t, p)
 				stats := p.AppliedFaults()
@@ -67,7 +70,7 @@ func TestGD245N8ReplaySignsAfterHandshake(t *testing.T) {
 				}
 				return
 			}
-			p.sendReplay(t.Context(), webhookRequest("/", "payload"), []byte("payload"), 1, p.generation, rule, params, 1, nil, "", 0)
+			p.sendReplay(t.Context(), req, []byte("payload"), 1, p.generation, rule, params, 1, nil, "", 0)
 			if handshakes.Load() != 1 || deliveries.Load() != 1 {
 				t.Fatal("expected exactly one replay delivery over TLS")
 			}

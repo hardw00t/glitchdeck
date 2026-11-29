@@ -3,6 +3,8 @@ package tape
 import (
 	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
+	"io"
 	"mime"
 	"regexp"
 	"strings"
@@ -94,7 +96,68 @@ func exportCompressionMedia(media string) string {
 
 var scriptURLWhitespace = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 
-func hasScriptMarkup(body string, xml bool) bool {
+func unsafeScriptAttribute(name, value string) bool {
+	name = strings.ToLower(name)
+	if name == "srcdoc" || len(name) > 2 && strings.HasPrefix(name, "on") {
+		return true
+	}
+	scheme, _, ok := strings.Cut(value, ":")
+	if !ok {
+		return false
+	}
+	scheme = strings.TrimLeftFunc(scheme, func(c rune) bool { return c <= ' ' })
+	return strings.EqualFold(scriptURLWhitespace.Replace(scheme), "javascript")
+}
+
+func xmlMarkupMedia(media string) bool {
+	switch media {
+	case "application/xml", "text/xml", "application/xml-dtd", "application/xml-external-parsed-entity", "text/xml-external-parsed-entity":
+		return true
+	}
+	return strings.HasSuffix(media, "+xml")
+}
+
+func scanXMLScriptMarkup(body string, order utf16Order) (script, complete bool) {
+	d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(body, "\ufeff")))
+	d.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
+		// textScanView has already decoded and checked the declared charset.
+		if !allowedTextEncoding(charset, order) {
+			return nil, &xml.SyntaxError{Msg: "unsupported XML charset"}
+		}
+		return input, nil
+	}
+	depth, seenRoot := 0, false
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return false, err == io.EOF && seenRoot && depth == 0
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if depth == 0 && seenRoot || depth == 256 {
+				return false, false
+			}
+			depth++
+			seenRoot = true
+			if strings.EqualFold(token.Name.Local, "script") {
+				return true, true
+			}
+			for _, attr := range token.Attr {
+				if unsafeScriptAttribute(attr.Name.Local, attr.Value) {
+					return true, true
+				}
+			}
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && strings.Trim(string(token), " \t\r\n") != "" {
+				return false, false
+			}
+		}
+	}
+}
+
+func hasHTMLScriptMarkup(body string) bool {
 	z := html.NewTokenizer(strings.NewReader(body))
 	var nesting [8]string
 	foreign := nesting[:0]
@@ -115,7 +178,7 @@ func hasScriptMarkup(body string, xml bool) bool {
 				foreign = append(foreign, name)
 			}
 			// The tokenizer's raw-text inference applies to HTML, not foreign content.
-			if xml || len(foreign) != 0 {
+			if len(foreign) != 0 {
 				z.NextIsNotRawText()
 			}
 			if name[strings.LastIndexByte(name, ':')+1:] == "script" {
@@ -125,15 +188,8 @@ func hasScriptMarkup(body string, xml bool) bool {
 				var attr, value []byte
 				attr, value, more = z.TagAttr()
 				name := string(attr)
-				name = name[strings.LastIndexByte(name, ':')+1:]
-				if len(name) > 2 && strings.HasPrefix(name, "on") {
+				if unsafeScriptAttribute(name[strings.LastIndexByte(name, ':')+1:], string(value)) {
 					return true
-				}
-				if scheme, _, ok := strings.Cut(string(value), ":"); ok {
-					scheme = strings.TrimLeftFunc(scheme, func(c rune) bool { return c <= ' ' })
-					if strings.EqualFold(scriptURLWhitespace.Replace(scheme), "javascript") {
-						return true
-					}
 				}
 			}
 		}
@@ -275,18 +331,15 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		if err != nil {
 			return exportBodyClass{}, err
 		}
-		if budget.protectSigning && (result.media == "text/html" || result.media == "application/xhtml+xml" || protectedSVG ||
-			strings.HasPrefix(strings.TrimLeft(result.text, "\ufeff \t\r\n"), "<")) {
+		if budget.protectSigning && !xmlMarkupMedia(result.media) &&
+			(result.media == "text/html" || strings.HasPrefix(strings.TrimLeft(result.text, "\ufeff \t\r\n"), "<")) {
 			if len(result.text) > budget.remaining {
 				return blocked()
 			}
 			budget.remaining -= len(result.text)
-			if hasScriptMarkup(result.text, strings.HasSuffix(result.media, "+xml") || result.media == "application/xml" || result.media == "text/xml") {
+			if hasHTMLScriptMarkup(result.text) {
 				return exportBodyClass{}, &ExportBlockedError{Kind: "unscannable_script", Field: field}
 			}
-		}
-		if protectedSVG {
-			return blocked()
 		}
 		result.kind = exportCleanText
 		return result, nil

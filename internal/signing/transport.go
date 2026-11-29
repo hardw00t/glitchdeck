@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 )
 
 var ErrMissingSecret = errors.New(MissingSecret)
@@ -13,6 +14,12 @@ var ErrMissingSecret = errors.New(MissingSecret)
 // AtConnection signs each attempt after connection acquisition. The caller must
 // cancel the returned context after handling the response.
 func AtConnection(req *http.Request, h2c bool, sign func(http.Header) bool) (*http.Request, context.CancelCauseFunc) {
+	// The transport validates headers before GotConn can replace the signature.
+	for name := range req.Header {
+		if strings.EqualFold(name, "Stripe-Signature") {
+			delete(req.Header, name)
+		}
+	}
 	ctx, cancel := context.WithCancelCause(req.Context())
 	return req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
