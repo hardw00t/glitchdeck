@@ -18,7 +18,7 @@ type Event struct {
 	Type        string          `json:"type"`
 	Data        json.RawMessage `json:"data"`
 	filterEpoch uint64
-	metadata    uint8
+	metadata    uint32
 }
 
 type Bus struct {
@@ -29,7 +29,7 @@ type Bus struct {
 	bytes        int
 	subs         map[chan Event]struct{}
 	observer     func(Event)
-	dataFilter   func(json.RawMessage, uint8) json.RawMessage
+	dataFilter   func(json.RawMessage, uint32) json.RawMessage
 	filterEpoch  uint64
 }
 
@@ -47,10 +47,10 @@ func (b *Bus) SetDataFilter(filter func(json.RawMessage) json.RawMessage) {
 		b.SetEventDataFilter(nil)
 		return
 	}
-	b.SetEventDataFilter(func(data json.RawMessage, _ uint8) json.RawMessage { return filter(data) })
+	b.SetEventDataFilter(func(data json.RawMessage, _ uint32) json.RawMessage { return filter(data) })
 }
 
-func (b *Bus) SetEventDataFilter(filter func(json.RawMessage, uint8) json.RawMessage) {
+func (b *Bus) SetEventDataFilter(filter func(json.RawMessage, uint32) json.RawMessage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.filterEpoch++
@@ -83,7 +83,7 @@ func (b *Bus) Publish(kind string, data any) {
 	b.PublishWithMetadata(kind, data, 0)
 }
 
-func (b *Bus) PublishWithMetadata(kind string, data any, metadata uint8) {
+func (b *Bus) PublishWithMetadata(kind string, data any, metadata uint32) {
 	payload, err := json.Marshal(data)
 	if err != nil || len(payload)+len(kind) > maxEventBytes {
 		return

@@ -789,6 +789,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	p := proxy.New(u, fault.Config{Seed: t.Seed, Rules: t.Rules}, telemetry.New())
 	var frameErrors proxy.FrameErrorLog
+	var clippedDiagnostics [][2]int
 	defer func() {
 		p.Close()
 		_ = p.Wait(context.Background())
@@ -811,6 +812,24 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				report.CassetteError = err
 				if runErr == nil {
 					runErr = err
+				}
+			}
+		}
+		if sensitive := p.SigningSensitive(); sensitive.Active() {
+			for _, pos := range clippedDiagnostics {
+				if pos[0] < len(results) {
+					results[pos[0]].Failures[pos[1]] = "REDACTED"
+				}
+			}
+			for i := range results {
+				r := &results[i]
+				if sensitive.Matches(r.Name) {
+					r.Name = "REDACTED"
+				}
+				for j, failure := range r.Failures {
+					if sensitive.Matches(failure) {
+						r.Failures[j] = "REDACTED"
+					}
 				}
 			}
 		}
@@ -1203,6 +1222,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	outcomeMu.Unlock()
 	results = make([]Result, 0, len(t.Assertions))
 	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redactDiagnostics}
+	diagnostics.onClip = func(index int) {
+		clippedDiagnostics = append(clippedDiagnostics, [2]int{len(results), index})
+	}
 	for _, a := range t.Assertions {
 		result := Result{Name: a.Name, Failures: []string{}}
 		if a.StreamStep != "" {
@@ -1295,6 +1317,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 					data["ws_broken"] = true
 				}
 				diagnostics.sensitive = p.SigningSensitive()
+				diagnostics.offset = len(result.Failures)
 				result.Failures = append(result.Failures, diagnostics.compare(data, a.JSONEq, nil)...)
 			}
 		}
@@ -1369,6 +1392,8 @@ type assertionDiagnostics struct {
 	remaining int
 	redact    bool
 	sensitive *signing.Sensitive
+	onClip    func(int)
+	offset    int
 }
 
 func assertionValueMatches(sensitive *signing.Sensitive, value any) bool {
@@ -1435,6 +1460,9 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			hideExpected = assertionValueMatches(d.sensitive, en)
 		}
 		if d.redact {
+			if d.onClip != nil && len(label) > diagnosticPreviewLimit {
+				d.onClip(d.offset)
+			}
 			if !present {
 				return []string{diagnosticPreview(label) + ": missing JSON field"}
 			}
@@ -1463,6 +1491,9 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			omitted++
 			continue
 		}
+		if d.onClip != nil && (len(label) > diagnosticPreviewLimit || len(eb) > diagnosticPreviewLimit || len(gb) > diagnosticPreviewLimit) {
+			d.onClip(d.offset + len(failures))
+		}
 		d.remaining -= len(failure)
 		failures = append(failures, failure)
 	}
@@ -1472,11 +1503,13 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 	return failures
 }
 
+const diagnosticPreviewLimit = 256
+
 func diagnosticPreview(s string) string {
-	if len(s) <= 256 {
+	if len(s) <= diagnosticPreviewLimit {
 		return s
 	}
-	return strings.ToValidUTF8(s[:256], "") + "… (truncated)"
+	return strings.ToValidUTF8(s[:diagnosticPreviewLimit], "") + "… (truncated)"
 }
 func jsonEqual(a, b any) bool {
 	if x, ok := a.(json.Number); ok {

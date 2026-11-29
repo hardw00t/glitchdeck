@@ -3,9 +3,12 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"strings"
 
@@ -15,26 +18,53 @@ import (
 
 func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
 
-func (p *Proxy) observeResponseSigning(resp *http.Response) {
+var errInformationalHeaders = errors.New("upstream informational headers exceed limit")
+
+func (p *Proxy) withInformationalSigning(r *http.Request) *http.Request {
+	sensitive := p.SigningSensitive()
+	// An httptrace handler replaces net/http's aggregate informational header limit.
+	remaining := 10 << 20
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+		remaining -= 32
+		for name, values := range header {
+			for _, value := range values {
+				remaining -= len(name) + len(value) + 32
+			}
+		}
+		if remaining < 0 {
+			return errInformationalHeaders
+		}
+		sensitive.ObserveHeader(http.Header(header))
+		return nil
+	}}
+	return r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
+}
+
+func (p *Proxy) observeResponseSigning(resp *http.Response) *signingResponseBody {
 	sensitive := p.SigningSensitive()
 	sensitive.ObserveHeader(resp.Header)
 	if resp.Body == http.NoBody {
 		sensitive.ObserveHeader(resp.Trailer)
 	} else if resp.StatusCode != http.StatusSwitchingProtocols &&
 		(resp.ProtoMajor == 2 || resp.ContentLength < 0 || len(resp.Trailer) != 0) {
-		resp.Body = &signingResponseBody{ReadCloser: resp.Body, response: resp, sensitive: sensitive}
+		body := &signingResponseBody{ReadCloser: resp.Body, response: resp, sensitive: sensitive}
+		resp.Body = body
+		return body
 	}
+	return nil
 }
 
 type signingResponseBody struct {
 	io.ReadCloser
 	response  *http.Response
 	sensitive *signing.Sensitive
+	eof       bool
 }
 
 func (b *signingResponseBody) Read(dst []byte) (int, error) {
 	n, err := b.ReadCloser.Read(dst)
 	if err == io.EOF {
+		b.eof = true
 		b.sensitive.ObserveHeader(b.response.Trailer)
 	}
 	return n, err
@@ -76,15 +106,19 @@ func (p *Proxy) signingPreview(body string, complete bool) string {
 const bodyPreviewLimit = 256
 
 const (
-	previewMetadataScannable uint8 = 1 << iota
+	previewMetadataScannable uint32 = 1 << iota
 	previewMetadataForm
-	previewMetadataRequestHeaderClip
-	previewMetadataResponseHeaderClip
 	previewMetadataWS
 	previewMetadataWSComplete
+	previewMetadataReplayTrailersIncomplete
 )
 
-func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint8) {
+const (
+	previewMetadataRequestHeaderShift  = 5
+	previewMetadataResponseHeaderShift = previewMetadataRequestHeaderShift + len(inspectorHeaderNames)
+)
+
+func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
 	if scannable {
 		metadata |= previewMetadataScannable
 	}
@@ -134,7 +168,7 @@ func scannablePreview(r *http.Request) (scannable, form, unambiguous bool) {
 func (p *Proxy) resetSigningRegistry() {
 	registry := new(signing.Sensitive)
 	if p.bus != nil {
-		p.bus.SetEventDataFilter(func(data json.RawMessage, metadata uint8) json.RawMessage {
+		p.bus.SetEventDataFilter(func(data json.RawMessage, metadata uint32) json.RawMessage {
 			return safeSigningEvent(registry, data, metadata)
 		})
 	}
@@ -168,7 +202,22 @@ func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
 }
 
 func safeBodyPreview(sensitive *signing.Sensitive, preview string) bool {
-	if sensitive.Matches(preview) {
+	return safePreview(preview, sensitive.Matches)
+}
+
+func safeWSPreview(sensitive *signing.Sensitive, preview string) bool {
+	return safePreview(preview, func(text string) bool {
+		if strings.ContainsRune(text, '%') {
+			if _, err := url.PathUnescape(text); err != nil {
+				return true
+			}
+		}
+		return sensitive.Matches(text)
+	})
+}
+
+func safePreview(preview string, unsafe func(string) bool) bool {
+	if unsafe(preview) {
 		return false
 	}
 	if !strings.ContainsRune(preview, '\\') {
@@ -184,13 +233,13 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string) bool {
 		if err != nil {
 			return err == io.EOF
 		}
-		if text, ok := token.(string); ok && (sensitive.Matches(text) || strings.ContainsRune(text, '\\')) {
+		if text, ok := token.(string); ok && (unsafe(text) || strings.ContainsRune(text, '\\')) {
 			return false
 		}
 	}
 }
 
-func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint8) json.RawMessage {
+func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint32) json.RawMessage {
 	if !sensitive.Active() {
 		return data
 	}
@@ -201,6 +250,14 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 		return json.RawMessage("null")
 	}
 	changed := false
+	if metadata&previewMetadataReplayTrailersIncomplete != 0 {
+		if fields, ok := event.(map[string]any); ok {
+			fields["path"] = "[redacted]"
+			delete(fields, "rule_id")
+			delete(fields, "method")
+			changed = true
+		}
+	}
 	var scrub func(any) any
 	scrub = func(value any) any {
 		switch v := value.(type) {
@@ -233,17 +290,21 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						v[key] = "[redacted]"
 					}
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
-					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeBodyPreview(sensitive, text)) {
+					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeWSPreview(sensitive, text)) {
 						changed = true
 						delete(v, key)
 					}
 				} else {
 					v[key] = scrub(item)
-					if key == "request_headers" && metadata&previewMetadataRequestHeaderClip != 0 ||
-						key == "response_headers" && metadata&previewMetadataResponseHeaderClip != 0 {
-						if headers, ok := item.(map[string]any); ok {
-							for name, value := range headers {
-								if text, ok := value.(string); ok && len(text) >= inspectorHeaderLimit {
+					if key == "request_headers" || key == "response_headers" {
+						shift := previewMetadataRequestHeaderShift
+						if key == "response_headers" {
+							shift = previewMetadataResponseHeaderShift
+						}
+						clipped := (metadata >> shift) & ((1 << len(inspectorHeaderNames)) - 1)
+						if headers, ok := item.(map[string]any); ok && clipped != 0 {
+							for i, name := range inspectorHeaderNames {
+								if _, present := headers[name]; present && clipped&(1<<i) != 0 {
 									changed = true
 									delete(headers, name)
 								}

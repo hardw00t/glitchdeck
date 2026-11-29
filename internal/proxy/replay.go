@@ -347,7 +347,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		resp, err = p.cassetteResponse(q)
 	} else {
 		transport := p.transportFor(replayCtx, r.ProtoMajor == 2 && q.URL.Scheme == "http")
-		resp, err = transport.RoundTrip(q)
+		resp, err = transport.RoundTrip(p.withInformationalSigning(q))
 		if origin, _ := r.Context().Value(replayDialOriginKey{}).(*replayDialOrigin); origin != nil && (origin.client.Err() == nil || origin.completed.Load()) {
 			p.noteRoundTripDial(replayCtx, gen, q.URL.Host, origin.reverse, replicaDial, err)
 		}
@@ -357,10 +357,14 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	}
 	status := 0
 	var n int64
+	var metadata uint32
 	if err == nil {
-		p.observeResponseSigning(resp)
+		trailerBody := p.observeResponseSigning(resp)
 		status = resp.StatusCode
 		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+		if trailerBody != nil && !trailerBody.eof {
+			metadata |= previewMetadataReplayTrailersIncomplete
+		}
 		_ = resp.Body.Close()
 	}
 	outcome := "ok"
@@ -386,7 +390,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		}
 	})
 	if ctx.Err() == nil && (outcome == "transport_error" || outcome == "timeout") {
-		if signed {
+		if signed || metadata&previewMetadataReplayTrailersIncomplete != 0 && p.SigningSensitive().Active() {
 			err = fmt.Errorf("signed webhook replay: %s", outcome)
 		}
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
@@ -402,7 +406,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		event["original_outcome"] = originalOutcome
 		event["committed_status"] = committedStatus
 	}
-	p.publish(gen, "http_req", event)
+	p.publishWithMetadata(gen, "http_req", event, metadata)
 }
 
 func (p *Proxy) skipDeniedReplay(gen, seq uint64, rule *fault.Rule, host string, replay deniedReplay) {

@@ -56,6 +56,38 @@ func (s *Sensitive) StopCapture(capture *Sensitive) {
 	}
 }
 
+// MergeFrom retains another registry's observations within this registry's limits.
+func (s *Sensitive) MergeFrom(other *Sensitive) {
+	if other == nil || s == other {
+		return
+	}
+	other.mu.RLock()
+	defer other.mu.RUnlock()
+	for value := range other.secrets {
+		s.addSecret(value)
+	}
+	for value := range other.inheritedSecrets {
+		s.addSecret(value)
+	}
+	for value := range other.digests {
+		s.addDigest(value)
+	}
+	for value := range other.inheritedDigests {
+		s.addDigest(value)
+	}
+	secretOverflow := other.secretOverflow
+	digestOverflow := other.digestOverflow || other.inheritedDigestOverflow
+	if secretOverflow || digestOverflow {
+		s.mu.Lock()
+		if secretOverflow && !s.secretOverflow || digestOverflow && !s.digestOverflow {
+			s.secretOverflow = s.secretOverflow || secretOverflow
+			s.digestOverflow = s.digestOverflow || digestOverflow
+			s.revision++
+		}
+		s.mu.Unlock()
+	}
+}
+
 func (s *Sensitive) addSecret(value string) {
 	s.add(value, false)
 }

@@ -115,6 +115,16 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
 		resp.Body.Close()
+		var sensitive *signing.Sensitive
+		if registry != nil {
+			sensitive = registry()
+		}
+		if a.Direct && sensitive != nil {
+			sensitive.ObserveHeader(resp.Header)
+			if err == nil {
+				sensitive.ObserveHeader(resp.Trailer)
+			}
+		}
 		if err != nil {
 			if redact {
 				r.Failures = append(r.Failures, "could not read assertion response")
@@ -127,10 +137,6 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		}
 		if a.MaxLatencyMS > 0 && time.Since(start) > time.Duration(a.MaxLatencyMS)*time.Millisecond {
 			r.Failures = append(r.Failures, "latency exceeded")
-		}
-		var sensitive *signing.Sensitive
-		if registry != nil {
-			sensitive = registry()
 		}
 		if len(a.JSONEq) > 0 {
 			if private && len(body) > 4<<20 {

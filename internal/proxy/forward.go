@@ -19,6 +19,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/localweb"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
 )
 
@@ -40,6 +41,7 @@ type Options struct {
 	AllowLoopbackEgress  bool
 	SuppressStderr       bool
 	SigningEnabled       bool
+	SigningReport        *signing.Sensitive
 	CassetteUpstream     func(*http.Request) (*http.Response, error)
 	RewriteRequest       func(*http.Request)
 }

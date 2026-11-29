@@ -394,14 +394,19 @@ func (p *Proxy) pump(ctx context.Context, src io.Reader, dst *wsWriter, masked b
 		metadata := previewMetadataWS
 		if f.Opcode == 1 {
 			const limit = 80
-			if f.Fin && len(f.Payload) <= limit {
+			complete := f.Fin && len(f.Payload) <= limit
+			if complete {
 				metadata |= previewMetadataWSComplete
 			}
 			sensitive := p.SigningSensitive()
-			if !sensitive.Active() || f.Fin && safeBodyPreview(sensitive, string(f.Payload)) {
+			active := sensitive.Active()
+			if (!active || complete) && (f.Fin || !p.signingEnabled()) {
 				snippet := f.Payload[:min(len(f.Payload), limit)]
-				if (f.Fin || !p.signingEnabled()) && utf8.Valid(snippet) {
-					preview = string(snippet)
+				if utf8.Valid(snippet) {
+					text := string(snippet)
+					if !active || safeWSPreview(sensitive, text) {
+						preview = text
+					}
 				}
 			}
 		}

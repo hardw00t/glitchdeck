@@ -192,6 +192,35 @@ var lowerAWSKeyID = regexp.MustCompile(`akia[a-z0-9]{16}`)
 func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	var safeRecordMessage string
 	signingEnabled := t.HasSigning()
+	var p *proxy.Proxy
+	var reportSigning signing.Sensitive
+	registerSigning := func(registry *signing.Sensitive) {
+		for _, step := range t.Script {
+			if step.HTTP != nil && step.HTTP.Signing != nil {
+				step.HTTP.Signing.ObserveSecret(registry)
+			}
+		}
+		for _, change := range t.ConfigChanges {
+			for _, rule := range change.Rules {
+				if c, ok := rule.FreshSigning(); ok {
+					c.ObserveSecret(registry)
+				}
+			}
+		}
+	}
+	registerSigning(&reportSigning)
+	for _, rule := range t.Rules {
+		if c, ok := rule.FreshSigning(); ok {
+			c.ObserveSecret(&reportSigning)
+		}
+	}
+	liveReportSigning := func() *signing.Sensitive {
+		if p != nil {
+			reportSigning.MergeFrom(p.SigningSensitive())
+		}
+		return &reportSigning
+	}
+	defer func() { result.screenSigningOutput(liveReportSigning()) }()
 	if o.Mode == "record" {
 		defer func() {
 			result.Tape, result.Target = "", nil
@@ -251,7 +280,6 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if o.DetachStdio || o.Mode == "record" {
 		caWarn = warn
 	}
-	var p *proxy.Proxy
 	finish := func(code int, kind string, err error) Envelope {
 		e.ExitCode = code
 		e.OK = code == 0
@@ -266,9 +294,6 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 				}
 			}
 			e.Error = map[string]string{"code": kind, "message": err.Error()}
-		}
-		if p != nil {
-			e.screenSigningOutput(p.SigningSensitive())
 		}
 		return e
 	}
@@ -379,24 +404,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	p.OnOutcome = frameErrors.Observe
 	p.SetSeq(t.StartSeq)
 	defer p.Close()
-	registerSigning := func() {
-		registry := p.SigningSensitive()
-		for _, step := range t.Script {
-			if step.HTTP != nil && step.HTTP.Signing != nil {
-				step.HTTP.Signing.ObserveSecret(registry)
-			}
-		}
-		for _, change := range t.ConfigChanges {
-			for _, rule := range change.Rules {
-				if c, ok := rule.FreshSigning(); ok {
-					c.ObserveSecret(registry)
-				}
-			}
-		}
-	}
-	registerSigning()
+	registerSigning(p.SigningSensitive())
 	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow}
 	opts.SigningEnabled = signingEnabled
+	opts.SigningReport = &reportSigning
 	opts.SuppressStderr = o.DetachStdio || o.Mode == "record"
 	var demoTLSPhysical, targetPhysical string
 	if replay {
@@ -451,7 +462,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	opts.BeforeRequest = applyChanges
 	opts.OnAdmission = evidence.admit
 	opts.OnReset = func() {
-		registerSigning()
+		registerSigning(p.SigningSensitive())
 		evidence.reset()
 		tlsFailures.reset()
 		hosts.reset()
@@ -869,7 +880,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		e.Exec.StdoutTail = strings.ReplaceAll(e.Exec.StdoutTail, opts.ProxyAuth, "[redacted]")
 		e.Exec.StderrTail = strings.ReplaceAll(e.Exec.StderrTail, opts.ProxyAuth, "[redacted]")
 		if !o.JSON && !o.DetachStdio && recording == nil {
-			e.Exec.screenSigningTails(p.SigningSensitive())
+			e.Exec.screenSigningTails(liveReportSigning())
 			fmt.Fprintln(os.Stdout, e.Exec.StdoutTail)
 			fmt.Fprintln(os.Stderr, e.Exec.StderrTail)
 		}
@@ -909,7 +920,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			}
 		}
 		if waitErr == nil {
-			httpResults = assertions(assertCtx, httpTape, probeURL, target, probePassword, nil, limits, p.SigningSensitive, opts.UpstreamCA)
+			httpResults = assertions(assertCtx, httpTape, probeURL, target, probePassword, nil, limits, liveReportSigning, opts.UpstreamCA)
 			if o.DetachStdio {
 				waitCtx, cancelWait := context.WithTimeout(assertCtx, o.Grace)
 				waitErr = p.Wait(waitCtx)
@@ -936,7 +947,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	e.Summary.RequestsTotal = p.RequestsTotal()
 	e.SetAppliedFaults(p.AppliedFaults())
 	e.FrameErrors, e.FrameErrorsOmitted = frameErrors.Snapshot()
-	sensitive := p.SigningSensitive()
+	sensitive := liveReportSigning()
 	e.Exec.TLSHandshakeFailureCount, e.Exec.TLSHandshakeFailures = tlsFailures.snapshot(sensitive)
 	e.Exec.TLSHandshakeFailuresOmitted = e.Exec.TLSHandshakeFailureCount - uint64(len(e.Exec.TLSHandshakeFailures))
 	if sensitive.Active() {
@@ -971,7 +982,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			protocolTape.Assertions = append(protocolTape.Assertions, a)
 		}
 	}
-	results := append(httpResults, assertions(assertCtx, protocolTape, "", target, "", evidence.history(), limits, p.SigningSensitive)...)
+	results := append(httpResults, assertions(assertCtx, protocolTape, "", target, "", evidence.history(), limits, liveReportSigning)...)
 	if o.DetachStdio && errors.Is(childCtx.Err(), context.DeadlineExceeded) {
 		e.Exec.TimedOut = true
 		return finish(124, "TIMEOUT", context.DeadlineExceeded)

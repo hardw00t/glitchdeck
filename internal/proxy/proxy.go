@@ -498,6 +498,9 @@ func (p *Proxy) ResetWith(fn func()) {
 			p.cassetteFailure = &CassetteError{Kind: err.Kind, Method: method, Path: path}
 		}
 	}
+	if report := p.options.SigningReport; report != nil {
+		report.MergeFrom(p.SigningSensitive())
+	}
 	p.resetSigningRegistry()
 	registerSigningKeys(p.cfg.Load(), p.SigningSensitive())
 	if !p.closed {
@@ -679,7 +682,7 @@ func (p *Proxy) publish(gen uint64, kind string, v any) {
 	p.publishWithMetadata(gen, kind, v, 0)
 }
 
-func (p *Proxy) publishWithMetadata(gen uint64, kind string, v any, metadata uint8) {
+func (p *Proxy) publishWithMetadata(gen uint64, kind string, v any, metadata uint32) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if gen == p.generation && p.bus != nil {
@@ -1045,13 +1048,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			screenHeaders := sensitive.Active()
 			requestHeaders, requestClipped := inspectorHeaders(r.Header, sensitive, screenHeaders)
 			responseHeaders, responseClipped := inspectorHeaders(upstreamHeaders, sensitive, screenHeaders)
-			var metadata uint8
-			if requestClipped {
-				metadata |= previewMetadataRequestHeaderClip
-			}
-			if responseClipped {
-				metadata |= previewMetadataResponseHeaderClip
-			}
+			metadata := requestClipped<<previewMetadataRequestHeaderShift | responseClipped<<previewMetadataResponseHeaderShift
 			p.publishPreview(gen, map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,
@@ -1446,7 +1443,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(q.Body, maxBody+1))
 		}
 	} else {
-		resp, err = transport.RoundTrip(q)
+		resp, err = transport.RoundTrip(p.withInformationalSigning(q))
 		p.noteRoundTripDial(incoming.Context(), gen, q.URL.Host, reverse, innerDial, err)
 	}
 	if err == nil {
@@ -1973,15 +1970,19 @@ func (w flushWriter) Write(b []byte) (int, error) {
 
 const inspectorHeaderLimit = 256
 
-func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) (map[string]string, bool) {
+var inspectorHeaderNames = [...]string{"Accept", "Content-Type", "Content-Length", "Content-Encoding", "Retry-After", "X-Glitchdeck-Fault"}
+
+func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) (map[string]string, uint32) {
 	var out map[string]string
-	clipped := false
-	for _, k := range [...]string{"Accept", "Content-Type", "Content-Length", "Content-Encoding", "Retry-After", "X-Glitchdeck-Fault"} {
+	var clipped uint32
+	for i, k := range inspectorHeaderNames {
 		if v := h.Get(k); v != "" && (!active || !sensitive.Matches(v)) {
 			if out == nil {
 				out = make(map[string]string)
 			}
-			clipped = clipped || len(v) > inspectorHeaderLimit
+			if len(v) > inspectorHeaderLimit {
+				clipped |= 1 << i
+			}
 			out[k] = v[:min(len(v), inspectorHeaderLimit)]
 		}
 	}
