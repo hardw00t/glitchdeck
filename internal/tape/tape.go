@@ -996,7 +996,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			case <-timer.C:
 			}
 		case s.HTTP != nil:
-			if c := s.HTTP.Signing; c != nil && c.Mode != "preserve" && signing.HTTP2DebugEnabled() {
+			if s.HTTP.Signing != nil && signing.HTTP2DebugEnabled() {
 				return []Result{{Name: s.Name, Failures: []string{signing.HTTP2DebugRefusal}}}, nil
 			}
 			method := s.HTTP.Method
@@ -1286,7 +1286,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 			if e != nil {
 				message := "invalid JSON response"
-				if !redactDiagnostics {
+				if !redactDiagnostics && !p.SigningSensitive().Matches(e.Error()) {
 					message += ": " + e.Error()
 				}
 				result.Failures = append(result.Failures, message)
@@ -1294,6 +1294,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				if _, ok := data["ws_broken"]; ok && broken && isDemo && a.HTTPGet == "/api/state" {
 					data["ws_broken"] = true
 				}
+				diagnostics.sensitive = p.SigningSensitive()
 				result.Failures = append(result.Failures, diagnostics.compare(data, a.JSONEq, nil)...)
 			}
 		}
@@ -1326,16 +1327,20 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 }
 
 // CheckAssertionJSON compares the selected dotted keys against a JSON object.
-func CheckAssertionJSON(body []byte, expected map[string]any, keys []string) []string {
-	return checkAssertionJSON(body, expected, keys, false)
+func CheckAssertionJSON(body []byte, expected map[string]any, keys []string, sensitive ...*signing.Sensitive) []string {
+	return checkAssertionJSON(body, expected, keys, false, sensitive)
 }
 
 // CheckAssertionJSONRedacted reports the first JSON mismatch without exposing values.
-func CheckAssertionJSONRedacted(body []byte, expected map[string]any) []string {
-	return checkAssertionJSON(body, expected, nil, true)
+func CheckAssertionJSONRedacted(body []byte, expected map[string]any, sensitive ...*signing.Sensitive) []string {
+	return checkAssertionJSON(body, expected, nil, true, sensitive)
 }
 
-func checkAssertionJSON(body []byte, expected map[string]any, keys []string, redact bool) []string {
+func checkAssertionJSON(body []byte, expected map[string]any, keys []string, redact bool, registries []*signing.Sensitive) []string {
+	var sensitive *signing.Sensitive
+	if len(registries) != 0 {
+		sensitive = registries[0]
+	}
 	var data map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -1349,12 +1354,12 @@ func checkAssertionJSON(body []byte, expected map[string]any, keys []string, red
 		}
 	}
 	if err != nil {
-		if redact {
+		if redact || sensitive.Active() && sensitive.Matches(err.Error()) {
 			return []string{"invalid JSON response"}
 		}
 		return []string{"invalid JSON response: " + err.Error()}
 	}
-	budget := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redact}
+	budget := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redact, sensitive: sensitive}
 	return budget.compare(data, expected, keys)
 }
 
@@ -1363,6 +1368,29 @@ const assertionDiagnosticBudget = 64 << 10
 type assertionDiagnostics struct {
 	remaining int
 	redact    bool
+	sensitive *signing.Sensitive
+}
+
+func assertionValueMatches(sensitive *signing.Sensitive, value any) bool {
+	switch v := value.(type) {
+	case string:
+		return sensitive.Matches(v)
+	case json.Number:
+		return sensitive.Matches(string(v))
+	case map[string]any:
+		for key, item := range v {
+			if sensitive.Matches(key) || assertionValueMatches(sensitive, item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if assertionValueMatches(sensitive, item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]any, keys []string) []string {
@@ -1397,21 +1425,39 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 		if present && jsonEqual(en, got) {
 			continue
 		}
+		label := k
+		var hideActual, hideExpected bool
+		if d.sensitive.Active() {
+			if d.sensitive.Matches(label) {
+				label = "REDACTED"
+			}
+			hideActual = assertionValueMatches(d.sensitive, got)
+			hideExpected = assertionValueMatches(d.sensitive, en)
+		}
 		if d.redact {
 			if !present {
-				return []string{diagnosticPreview(k) + ": missing JSON field"}
+				return []string{diagnosticPreview(label) + ": missing JSON field"}
 			}
-			return []string{diagnosticPreview(k) + ": JSON value mismatch"}
+			message := diagnosticPreview(label) + ": JSON value mismatch"
+			if hideActual {
+				message += " (REDACTED)"
+			}
+			return []string{message}
 		}
 		if d.remaining == 0 {
 			omitted++
 			continue
 		}
 		gb := []byte("<missing>")
-		if present {
+		if hideActual {
+			gb = []byte("REDACTED")
+		} else if present {
 			gb, _ = json.Marshal(got)
 		}
-		failure := fmt.Sprintf("%s: expected %s, got %s", diagnosticPreview(k), diagnosticPreview(string(eb)), diagnosticPreview(string(gb)))
+		if hideExpected {
+			eb = []byte("REDACTED")
+		}
+		failure := fmt.Sprintf("%s: expected %s, got %s", diagnosticPreview(label), diagnosticPreview(string(eb)), diagnosticPreview(string(gb)))
 		if len(failure) > d.remaining {
 			d.remaining = 0
 			omitted++

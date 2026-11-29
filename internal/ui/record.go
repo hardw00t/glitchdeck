@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net"
+	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
@@ -263,7 +264,7 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			r.bytes += len(k) + len(headers[k])
 		}
 		e.cassette.Response = tape.NewCassetteResponse(res.Status, headers, res.Body, res.Truncated)
-		e.responseBodyClipped = res.Truncated && !res.TrailersOnly
+		e.responseBodyClipped = res.Status == http.StatusPartialContent || res.Truncated && !res.TrailersOnly
 		e.cassette.Response.UnscannableEncoding = res.UnscannableEncoding || res.FilteredRepresentation && len(res.Body) != 0
 		size := len(e.cassette.Response.Body)
 		e.bytes += size
@@ -807,6 +808,13 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 				cassette.Response.Headers = clippedBodyHeaders(cassette.Response.Headers)
 				cassette.Response.BodyEncoding = ""
 				cassette.Response.UnscannableEncoding = false
+				if cassette.Response.Status == http.StatusPartialContent {
+					cassette.Response.Truncated = true
+					doc.Truncated = true
+					if !doc.Incomplete {
+						doc.Incomplete, doc.IncompleteReason = true, "recorded response body was truncated"
+					}
+				}
 			}
 			found := false
 			for _, c := range doc.Cassettes {

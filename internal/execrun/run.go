@@ -31,6 +31,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/localweb"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
@@ -250,6 +251,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if o.DetachStdio || o.Mode == "record" {
 		caWarn = warn
 	}
+	var p *proxy.Proxy
 	finish := func(code int, kind string, err error) Envelope {
 		e.ExitCode = code
 		e.OK = code == 0
@@ -264,6 +266,9 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 				}
 			}
 			e.Error = map[string]string{"code": kind, "message": err.Error()}
+		}
+		if p != nil {
+			e.screenSigningOutput(p.SigningSensitive())
 		}
 		return e
 	}
@@ -369,7 +374,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		tlsFailures.observe(event)
 		hosts.observe(event)
 	})
-	p := proxy.New(parsed, fault.Config{Seed: seed, Rules: t.Rules}, bus)
+	p = proxy.New(parsed, fault.Config{Seed: seed, Rules: t.Rules}, bus)
 	var frameErrors proxy.FrameErrorLog
 	p.OnOutcome = frameErrors.Observe
 	p.SetSeq(t.StartSeq)
@@ -864,6 +869,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		e.Exec.StdoutTail = strings.ReplaceAll(e.Exec.StdoutTail, opts.ProxyAuth, "[redacted]")
 		e.Exec.StderrTail = strings.ReplaceAll(e.Exec.StderrTail, opts.ProxyAuth, "[redacted]")
 		if !o.JSON && !o.DetachStdio && recording == nil {
+			e.Exec.screenSigningTails(p.SigningSensitive())
 			fmt.Fprintln(os.Stdout, e.Exec.StdoutTail)
 			fmt.Fprintln(os.Stderr, e.Exec.StderrTail)
 		}
@@ -903,7 +909,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			}
 		}
 		if waitErr == nil {
-			httpResults = assertions(assertCtx, httpTape, probeURL, target, probePassword, nil, limits, opts.UpstreamCA)
+			httpResults = assertions(assertCtx, httpTape, probeURL, target, probePassword, nil, limits, p.SigningSensitive, opts.UpstreamCA)
 			if o.DetachStdio {
 				waitCtx, cancelWait := context.WithTimeout(assertCtx, o.Grace)
 				waitErr = p.Wait(waitCtx)
@@ -965,7 +971,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			protocolTape.Assertions = append(protocolTape.Assertions, a)
 		}
 	}
-	results := append(httpResults, assertions(assertCtx, protocolTape, "", target, "", evidence.history(), limits)...)
+	results := append(httpResults, assertions(assertCtx, protocolTape, "", target, "", evidence.history(), limits, p.SigningSensitive)...)
 	if o.DetachStdio && errors.Is(childCtx.Err(), context.DeadlineExceeded) {
 		e.Exec.TimedOut = true
 		return finish(124, "TIMEOUT", context.DeadlineExceeded)
@@ -1085,6 +1091,89 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		return finish(1, "", nil)
 	}
 	return finish(0, "", nil)
+}
+
+func (x *Exec) screenSigningTails(sensitive *signing.Sensitive) {
+	if !sensitive.Active() {
+		return
+	}
+	if x.StdoutTruncated || sensitive.Matches(x.StdoutTail) {
+		x.StdoutTail, x.StdoutTruncated = "", x.StdoutBytes != 0
+	}
+	if x.StderrTruncated || sensitive.Matches(x.StderrTail) {
+		x.StderrTail, x.StderrTruncated = "", x.StderrBytes != 0
+	}
+}
+
+func (e *Envelope) screenSigningOutput(sensitive *signing.Sensitive) {
+	if !sensitive.Active() {
+		return
+	}
+	const redacted = "[redacted]"
+	safe := func(s string) string {
+		if s != "" && sensitive.Matches(s) {
+			return redacted
+		}
+		return s
+	}
+	screen := func(items []string) {
+		for i, value := range items {
+			items[i] = safe(value)
+		}
+	}
+	screenCounts := func(counts map[string]uint64) {
+		for value, count := range counts {
+			if value != redacted && safe(value) == redacted {
+				delete(counts, value)
+				counts[redacted] += count
+			}
+		}
+	}
+	x := e.Exec
+	if x != nil {
+		x.screenSigningTails(sensitive)
+		if slices.ContainsFunc(x.Cmd, sensitive.Matches) {
+			x.Cmd = []string{}
+		}
+		screen(x.Warnings)
+		screen(x.NoProxyDropped)
+		screen(x.Traffic.EgressDeniedHosts)
+		x.ProxyURL, x.UIURL, x.NoProxy = safe(x.ProxyURL), safe(x.UIURL), safe(x.NoProxy)
+	}
+	e.Tape = safe(e.Tape)
+	if e.Target != nil {
+		target := safe(*e.Target)
+		e.Target = &target
+	}
+	for i := range e.Assertions {
+		a := &e.Assertions[i]
+		a.Name = safe(a.Name)
+		screen(a.Failures)
+	}
+	for i := range e.FrameErrors {
+		frame := &e.FrameErrors[i]
+		frame.Detail = safe(frame.Detail)
+	}
+	screen(e.Diff)
+	if detail, ok := e.Error.(map[string]string); ok {
+		detail["message"] = safe(detail["message"])
+	}
+	for _, entry := range e.FaultsTriggered {
+		fault, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, ok := fault["rule_id"].(string); ok {
+			fault["rule_id"] = safe(id)
+		}
+		if replays, ok := fault["replays"].(*proxy.ReplayStats); ok {
+			screenCounts(replays.MissingSigningEnv)
+			for _, mode := range replays.ByMode {
+				screenCounts(mode.MissingSigningEnv)
+			}
+		}
+	}
+	screenCounts(e.SigningSecretMissing)
 }
 
 func startAssertionProxy(p *proxy.Proxy, proxyPassword string) (addr, password string, closeServer func(), err error) {

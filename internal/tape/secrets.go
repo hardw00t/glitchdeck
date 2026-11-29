@@ -43,8 +43,9 @@ var secretPatterns = func() []struct {
 }()
 
 type scanBudget struct {
-	remaining int
-	sensitive *signing.Sensitive
+	remaining      int
+	sensitive      *signing.Sensitive
+	protectSigning bool
 }
 
 // PrepareExport scans the tape without exposing secret values in errors.
@@ -65,7 +66,7 @@ func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, b
 	if active {
 		sensitive = t.signingSensitive
 	}
-	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive}
+	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive, protectSigning: active || t.HasSigning()}
 	v, changed, err := scan(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
 	redacted := err != nil && redact
 	if redacted {

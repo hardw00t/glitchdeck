@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
@@ -33,7 +34,7 @@ func (l *assertionLimits) trim(r tape.Result) tape.Result {
 	return r
 }
 
-func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password string, events []telemetry.Event, limits *assertionLimits, roots ...*x509.CertPool) []tape.Result {
+func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password string, events []telemetry.Event, limits *assertionLimits, registry func() *signing.Sensitive, roots ...*x509.CertPool) []tape.Result {
 	if len(t.Assertions) == 0 {
 		return nil
 	}
@@ -127,13 +128,17 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if a.MaxLatencyMS > 0 && time.Since(start) > time.Duration(a.MaxLatencyMS)*time.Millisecond {
 			r.Failures = append(r.Failures, "latency exceeded")
 		}
+		var sensitive *signing.Sensitive
+		if registry != nil {
+			sensitive = registry()
+		}
 		if len(a.JSONEq) > 0 {
 			if private && len(body) > 4<<20 {
 				r.Failures = append(r.Failures, "assertion response too large")
 			} else if redact {
-				r.Failures = append(r.Failures, tape.CheckAssertionJSONRedacted(body, a.JSONEq)...)
+				r.Failures = append(r.Failures, tape.CheckAssertionJSONRedacted(body, a.JSONEq, sensitive)...)
 			} else {
-				r.Failures = append(r.Failures, tape.CheckAssertionJSON(body, a.JSONEq, nil)...)
+				r.Failures = append(r.Failures, tape.CheckAssertionJSON(body, a.JSONEq, nil, sensitive)...)
 			}
 		}
 		add(r)

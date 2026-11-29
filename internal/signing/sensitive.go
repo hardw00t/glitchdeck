@@ -128,6 +128,10 @@ func (s *Sensitive) ObserveHeader(header http.Header) {
 func (s *Sensitive) Matches(value string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.matchesEncoded(value)
+}
+
+func (s *Sensitive) matchesEncoded(value string) bool {
 	if s.matches(value) {
 		return true
 	}
@@ -137,6 +141,36 @@ func (s *Sensitive) Matches(value string) bool {
 		}
 		if decoded, err := url.PathUnescape(value); err == nil && s.matches(decoded) {
 			return true
+		}
+	}
+	return false
+}
+
+// UnsafeRequestURI checks URL components separately and rejects malformed escapes.
+func (s *Sensitive) UnsafeRequestURI(uri string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.matchesEncoded(uri) {
+		return true
+	}
+	if !strings.ContainsAny(uri, "%+") {
+		return false
+	}
+	path, query, _ := strings.Cut(uri, "?")
+	decoded, err := url.PathUnescape(path)
+	if err != nil || s.matches(decoded) {
+		return true
+	}
+	for field := range strings.SplitSeq(query, "&") {
+		decoded, err := url.QueryUnescape(field)
+		if err != nil || s.matches(decoded) {
+			return true
+		}
+		if strings.ContainsRune(field, '+') {
+			decoded, _ = url.PathUnescape(field)
+			if s.matches(decoded) {
+				return true
+			}
 		}
 	}
 	return false

@@ -39,19 +39,24 @@ type Fault struct {
 
 // FreshSigning returns the signing configuration of an enabled fresh replay rule.
 func (r Rule) FreshSigning() (signing.Config, bool) {
+	c, ok := r.replaySigning()
+	return c, ok && c.Mode != "preserve"
+}
+
+func (r Rule) replaySigning() (signing.Config, bool) {
 	value, ok := r.Fault.Params["signing"]
 	if !r.Enabled || r.Fault.Type != "dup-webhook" || !ok {
 		return signing.Config{}, false
 	}
 	c, err := signing.Parse(value, "fault.params.signing")
-	return c, err == nil && c.Mode != "preserve"
+	return c, err == nil
 }
 
-// CheckSigningDebug prevents activation of fresh signing with HTTP/2 debug logs.
+// CheckSigningDebug prevents activation of signing with HTTP/2 debug logs.
 func CheckSigningDebug(rules []Rule) error {
 	if signing.HTTP2DebugEnabled() {
 		for _, rule := range rules {
-			if _, ok := rule.FreshSigning(); ok {
+			if _, ok := rule.replaySigning(); ok {
 				return signing.ErrHTTP2Debug
 			}
 		}

@@ -131,6 +131,7 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 			http.Error(w, "upstream handshake failed", 502)
 			return
 		}
+		p.observeResponseSigning(resp)
 		if resp.StatusCode < 100 || resp.StatusCode >= 200 || resp.StatusCode == 101 {
 			break
 		}
@@ -390,13 +391,21 @@ func (p *Proxy) pump(ctx context.Context, src io.Reader, dst *wsWriter, masked b
 			p.callback(gen, func() { p.OnServerFrame(seq, action, f.Opcode) })
 		}
 		preview := ""
-		if f.Opcode == 1 && (!p.signingEnabled() || p.signingPreview(string(f.Payload), f.Fin) != "") {
-			snippet := f.Payload[:min(len(f.Payload), 80)]
-			if utf8.Valid(snippet) {
-				preview = string(snippet)
+		metadata := previewMetadataWS
+		if f.Opcode == 1 {
+			const limit = 80
+			if f.Fin && len(f.Payload) <= limit {
+				metadata |= previewMetadataWSComplete
+			}
+			sensitive := p.SigningSensitive()
+			if !sensitive.Active() || f.Fin && safeBodyPreview(sensitive, string(f.Payload)) {
+				snippet := f.Payload[:min(len(f.Payload), limit)]
+				if (f.Fin || !p.signingEnabled()) && utf8.Valid(snippet) {
+					preview = string(snippet)
+				}
 			}
 		}
-		p.publish(gen, "ws_frame", map[string]any{"conn_id": seq, "frame_seq": frameSeq, "data_seq": dataSeq, "control_seq": controlSeq, "class": class, "ts_ms": time.Now().UnixMilli(), "dir": dir, "opcode": f.Opcode, "bytes": len(f.Payload), "fault": action, "fault_type": "ws-glitch", "rule_id": ruleID, "applied": action != "", "action": action, "preview": preview})
+		p.publishWithMetadata(gen, "ws_frame", map[string]any{"conn_id": seq, "frame_seq": frameSeq, "data_seq": dataSeq, "control_seq": controlSeq, "class": class, "ts_ms": time.Now().UnixMilli(), "dir": dir, "opcode": f.Opcode, "bytes": len(f.Payload), "fault": action, "fault_type": "ws-glitch", "rule_id": ruleID, "applied": action != "", "action": action, "preview": preview}, metadata)
 		switch action {
 		case "drop":
 			if dir == "s2c" && data {

@@ -324,7 +324,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "")
 			return
 		}
-		if config.Mode != "preserve" && signing.HTTP2DebugEnabled() {
+		if signing.HTTP2DebugEnabled() {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "")
 			return
 		}
@@ -358,6 +358,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	status := 0
 	var n int64
 	if err == nil {
+		p.observeResponseSigning(resp)
 		status = resp.StatusCode
 		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
 		_ = resp.Body.Close()

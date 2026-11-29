@@ -194,13 +194,13 @@ func (t Tape) HasSigning() bool {
 	})
 }
 
-// CheckSigningDebug rejects fresh signing before any script traffic can run.
+// CheckSigningDebug rejects signing before any script traffic can run.
 func (t Tape) CheckSigningDebug() error {
 	if !signing.HTTP2DebugEnabled() {
 		return nil
 	}
 	for _, step := range t.Script {
-		if h := step.HTTP; h != nil && h.Signing != nil && h.Signing.Mode != "preserve" {
+		if h := step.HTTP; h != nil && h.Signing != nil {
 			return signing.ErrHTTP2Debug
 		}
 	}

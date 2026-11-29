@@ -676,10 +676,14 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEn
 }
 
 func (p *Proxy) publish(gen uint64, kind string, v any) {
+	p.publishWithMetadata(gen, kind, v, 0)
+}
+
+func (p *Proxy) publishWithMetadata(gen uint64, kind string, v any, metadata uint8) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if gen == p.generation && p.bus != nil {
-		p.bus.Publish(kind, v)
+		p.bus.PublishWithMetadata(kind, v, metadata)
 	}
 }
 func (p *Proxy) outcome(gen uint64, o Outcome) {
@@ -1007,7 +1011,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			sensitive := p.SigningSensitive()
 			configured := p.signingEnabled()
-			screenHeaders := configured && sensitive.Active()
 			scannable, form, unambiguous := scannablePreview(r)
 			var snippet string
 			if configured {
@@ -1039,15 +1042,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if proto == "h2" && !isGRPC {
 				protocol = "h2"
 			}
+			screenHeaders := sensitive.Active()
+			requestHeaders, requestClipped := inspectorHeaders(r.Header, sensitive, screenHeaders)
+			responseHeaders, responseClipped := inspectorHeaders(upstreamHeaders, sensitive, screenHeaders)
+			var metadata uint8
+			if requestClipped {
+				metadata |= previewMetadataRequestHeaderClip
+			}
+			if responseClipped {
+				metadata |= previewMetadataResponseHeaderClip
+			}
 			p.publishPreview(gen, map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,
-				"fault": kind, "replay_index": 0, "request_headers": inspectorHeaders(r.Header, sensitive, screenHeaders),
+				"fault": kind, "replay_index": 0, "request_headers": requestHeaders,
 				"applied": applied, "rule_id": ruleID,
-				"response_headers": inspectorHeaders(upstreamHeaders, sensitive, screenHeaders), "body_snippet": snippet,
+				"response_headers": responseHeaders, "body_snippet": snippet,
 				"proto": r.Proto, "protocol": protocol, "scheme": scheme, "host": host, "stream_id": streamID, "sse": isSSE,
 				"sse_events": sseEvents, "grpc_status": grpcStatus, "fault_action": action, "fault_skipped": skip, "end": end, "run_id": runID, "tunnel": tunnel,
-			}, scannable, form)
+			}, scannable, form, metadata)
 		}()
 	}
 	if runID != "" {
@@ -1435,6 +1448,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp, err = transport.RoundTrip(q)
 		p.noteRoundTripDial(incoming.Context(), gen, q.URL.Host, reverse, innerDial, err)
+	}
+	if err == nil {
+		p.observeResponseSigning(resp)
 	}
 	if errors.Is(err, errEgressDenied) {
 		dialDenied, deniedHost = true, p.deniedHost(q.URL.Host)
@@ -1955,17 +1971,21 @@ func (w flushWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) map[string]string {
+const inspectorHeaderLimit = 256
+
+func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) (map[string]string, bool) {
 	var out map[string]string
+	clipped := false
 	for _, k := range [...]string{"Accept", "Content-Type", "Content-Length", "Content-Encoding", "Retry-After", "X-Glitchdeck-Fault"} {
 		if v := h.Get(k); v != "" && (!active || !sensitive.Matches(v)) {
 			if out == nil {
 				out = make(map[string]string)
 			}
-			out[k] = v[:min(len(v), 256)]
+			clipped = clipped || len(v) > inspectorHeaderLimit
+			out[k] = v[:min(len(v), inspectorHeaderLimit)]
 		}
 	}
-	return out
+	return out, clipped
 }
 func unscannableEncoding(h http.Header, transfer []string) bool {
 	encoding := strings.ToLower(strings.TrimSpace(strings.Join(h.Values("Content-Encoding"), ", ")))

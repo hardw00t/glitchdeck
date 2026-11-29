@@ -15,6 +15,31 @@ import (
 
 func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
 
+func (p *Proxy) observeResponseSigning(resp *http.Response) {
+	sensitive := p.SigningSensitive()
+	sensitive.ObserveHeader(resp.Header)
+	if resp.Body == http.NoBody {
+		sensitive.ObserveHeader(resp.Trailer)
+	} else if resp.StatusCode != http.StatusSwitchingProtocols &&
+		(resp.ProtoMajor == 2 || resp.ContentLength < 0 || len(resp.Trailer) != 0) {
+		resp.Body = &signingResponseBody{ReadCloser: resp.Body, response: resp, sensitive: sensitive}
+	}
+}
+
+type signingResponseBody struct {
+	io.ReadCloser
+	response  *http.Response
+	sensitive *signing.Sensitive
+}
+
+func (b *signingResponseBody) Read(dst []byte) (int, error) {
+	n, err := b.ReadCloser.Read(dst)
+	if err == io.EOF {
+		b.sensitive.ObserveHeader(b.response.Trailer)
+	}
+	return n, err
+}
+
 func (p *Proxy) signingEnabled() bool {
 	return p.options.SigningEnabled || p.signingConfigured.Load()
 }
@@ -53,21 +78,20 @@ const bodyPreviewLimit = 256
 const (
 	previewMetadataScannable uint8 = 1 << iota
 	previewMetadataForm
+	previewMetadataRequestHeaderClip
+	previewMetadataResponseHeaderClip
+	previewMetadataWS
+	previewMetadataWSComplete
 )
 
-func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool) {
-	var metadata uint8
+func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint8) {
 	if scannable {
 		metadata |= previewMetadataScannable
 	}
 	if form {
 		metadata |= previewMetadataForm
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if gen == p.generation && p.bus != nil {
-		p.bus.PublishWithMetadata("http_req", event, metadata)
-	}
+	p.publishWithMetadata(gen, "http_req", event, metadata)
 }
 
 func previewEncodingUnambiguous(h http.Header) bool {
@@ -203,8 +227,29 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						changed = true
 						delete(v, key)
 					}
+				} else if key == "path" && ok {
+					if sensitive.UnsafeRequestURI(text) {
+						changed = true
+						v[key] = "[redacted]"
+					}
+				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
+					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeBodyPreview(sensitive, text)) {
+						changed = true
+						delete(v, key)
+					}
 				} else {
 					v[key] = scrub(item)
+					if key == "request_headers" && metadata&previewMetadataRequestHeaderClip != 0 ||
+						key == "response_headers" && metadata&previewMetadataResponseHeaderClip != 0 {
+						if headers, ok := item.(map[string]any); ok {
+							for name, value := range headers {
+								if text, ok := value.(string); ok && len(text) >= inspectorHeaderLimit {
+									changed = true
+									delete(headers, name)
+								}
+							}
+						}
+					}
 				}
 			}
 		case []any:

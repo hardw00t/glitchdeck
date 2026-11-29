@@ -159,7 +159,7 @@ func TestDetachedAssertionBudgetSpansChecks(t *testing.T) {
 		{Name: "second", HTTPGet: "/", Direct: true, JSONEq: map[string]any{"x": 1}},
 	}}
 	limits := &assertionLimits{remaining: len("x: JSON value mismatch")}
-	got := assertions(context.Background(), doc, "", target.URL, "", nil, limits)
+	got := assertions(context.Background(), doc, "", target.URL, "", nil, limits, nil)
 	if len(got) != 2 || strings.Join(got[0].Failures, "") != "x: JSON value mismatch" ||
 		strings.Join(got[1].Failures, "") != "assertion diagnostics omitted" || limits.omitted != 1 {
 		t.Fatalf("unbounded or lost diagnostic: %+v", got)

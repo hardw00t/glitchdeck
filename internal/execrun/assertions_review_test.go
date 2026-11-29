@@ -60,7 +60,7 @@ func TestDetachedJSONAssertionRejectsOversizedResponse(t *testing.T) {
 			}))
 			defer target.Close()
 			doc := tape.Tape{Assertions: []tape.Assertion{{HTTPGet: "/", Direct: true, JSONEq: map[string]any{"x": 1}}}}
-			result := assertions(context.Background(), doc, "", target.URL, "", nil, &assertionLimits{remaining: 64 << 10})
+			result := assertions(context.Background(), doc, "", target.URL, "", nil, &assertionLimits{remaining: 64 << 10}, nil)
 			if len(result) != 1 || (len(result[0].Failures) != 0) != tc.wantFailure {
 				t.Fatalf("unexpected assertion result: %+v", result)
 			}

@@ -112,6 +112,15 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 			return blocked()
 		}
 	}
+	if budget.protectSigning {
+		switch result.media {
+		case "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml":
+			return blocked()
+		}
+		if strings.HasSuffix(result.media, "+yaml") {
+			return blocked()
+		}
+	}
 	if inheritedCharset != "" && textMedia(result.media) {
 		if _, ok := result.params["charset"]; !ok {
 			if result.params == nil {
