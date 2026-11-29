@@ -584,7 +584,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			if !authorizeReplayListener(w, r) {
 				return
 			}
-			r = proxy.WithReplayListenerOrigin(r, parsed.Scheme+"://"+targetPhysical)
+			*r = *proxy.WithReplayListenerOrigin(r, parsed.Scheme+"://"+targetPhysical)
 			p.ServeHTTP(w, r)
 		})
 		server := &http.Server{Handler: handler}
@@ -617,7 +617,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			if !authorizeReplayListener(w, r) {
 				return
 			}
-			r = proxy.WithReplayListenerOrigin(r, "https://"+demoTLSPhysical)
+			*r = *proxy.WithReplayListenerOrigin(r, "https://"+demoTLSPhysical)
 			p.ServeHTTP(w, r)
 		}), TLSConfig: &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}}
 		defer server.Close()

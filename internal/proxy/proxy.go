@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -43,24 +45,25 @@ type Outcome struct {
 }
 
 type Record struct {
-	Seq                    uint64
-	Method, Path           string
-	Header                 http.Header
-	URL                    string
-	Proto                  string
-	Body                   []byte
-	WebSocket              bool
-	SSE                    bool
-	At                     time.Time
-	MITM                   bool
-	UnrecordableBody       bool
-	BodyTruncated          bool
-	HasTrailers            bool
-	BodyCaptureStarted     bool
-	FilteredRepresentation bool
-	UnscannableEncoding    bool
-	AssertionProbe         bool
-	Signing                *signing.Config
+	Seq                       uint64
+	Method, Path              string
+	Header                    http.Header
+	URL                       string
+	Proto                     string
+	Body                      []byte
+	WebSocket                 bool
+	SSE                       bool
+	At                        time.Time
+	MITM                      bool
+	UnrecordableBody          bool
+	BodyTruncated             bool
+	HasTrailers               bool
+	RequestTrailersIncomplete bool
+	BodyCaptureStarted        bool
+	FilteredRepresentation    bool
+	UnscannableEncoding       bool
+	AssertionProbe            bool
+	Signing                   *signing.Config
 }
 type ResponseRecord struct {
 	Seq                    uint64
@@ -637,6 +640,12 @@ func (p *Proxy) retainSSEEncoding(rule, reason, raw string) {
 }
 
 func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) string {
+	reason, warn := p.deferUnsupportedSSE(gen, rule, encoding, rawEncoding)
+	warn(false)
+	return reason
+}
+
+func (p *Proxy) deferUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) (string, func(bool)) {
 	sensitive := p.SigningSensitive()
 	fixed := p.signingEnabled() || sensitive.Active() &&
 		(sensitive.Matches(rawEncoding) || encoding != rawEncoding && sensitive.Matches(encoding))
@@ -647,7 +656,7 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEn
 	p.mu.Lock()
 	if gen != p.generation {
 		p.mu.Unlock()
-		return reason
+		return reason, func(bool) {}
 	}
 	stats := p.stats[rule.ID]
 	// Preserve the legacy cap on per-encoding reasons for unsigned sessions.
@@ -668,18 +677,24 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEn
 	}
 	report := first && !p.options.SuppressStderr
 	p.mu.Unlock()
-	ruleName := rule.ID
-	if sensitive.Active() && sensitive.Matches(ruleName) {
-		ruleName = "[redacted]"
-	}
-	if report {
+	return reason, func(incomplete bool) {
+		if !report {
+			return
+		}
+		sensitive := p.SigningSensitive()
+		protectedIncomplete := incomplete && (p.signingEnabled() || sensitive.Active())
+		ruleName := rule.ID
+		if protectedIncomplete || sensitive.Active() && sensitive.Matches(ruleName) {
+			ruleName = "[redacted]"
+		}
+		fixed := fixed || protectedIncomplete || sensitive.Active() &&
+			(sensitive.Matches(rawEncoding) || encoding != rawEncoding && sensitive.Matches(encoding))
 		if fixed {
 			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", ruleName)
 		} else {
 			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding %s is not decodable (stdlib supports gzip/deflate)\n", ruleName, encoding)
 		}
 	}
-	return reason
 }
 
 func (p *Proxy) publish(gen uint64, kind string, v any) {
@@ -1007,6 +1022,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	previewComplete := false
 	var upstreamHeaders http.Header
 	var previewMetadata uint32
+	var requestTrailerEOF atomic.Bool
+	requestTrailersDeclared := len(r.Trailer) != 0
 	var grpcStatus *int
 	grpcSource, grpcMessage := "proxy", ""
 	var grpcIn, grpcOut grpcwire.MsgCounter
@@ -1023,6 +1040,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			sensitive := p.SigningSensitive()
 			configured := p.signingEnabled()
+			if requestTrailersDeclared && !requestTrailerEOF.Load() {
+				previewMetadata |= previewMetadataRequestTrailersIncomplete
+			}
+			if configured && previewMetadata&(previewMetadataRequestTrailersIncomplete|previewMetadataReplayTrailersIncomplete) != 0 {
+				previewMetadata |= previewMetadataProtected
+			}
 			scannable, form, unambiguous := scannablePreview(r)
 			var snippet string
 			if configured {
@@ -1044,7 +1067,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if isGRPC {
-				p.grpcEvent(gen, seq, r, status, grpcStatus, grpcSource, grpcMessage, kind, action, h2Error, ruleID, applied, grpcIn.Count(), grpcOut.Count(), start)
+				p.grpcEvent(gen, seq, r, status, grpcStatus, grpcSource, grpcMessage, kind, action, h2Error, ruleID, applied, grpcIn.Count(), grpcOut.Count(), start, previewMetadata)
 			}
 			var tunnel string
 			if meta.MITM {
@@ -1095,7 +1118,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rec := Record{Seq: seq, Method: recordMethod, Path: r.URL.RequestURI(), Header: headers, Body: captured,
 			WebSocket: ws, SSE: isSSE, At: start, Proto: recordProto, UnrecordableBody: missing, BodyTruncated: truncated,
-			BodyCaptureStarted: capturing, MITM: meta.MITM, HasTrailers: hasTrailers, AssertionProbe: r.Context().Value(probeKey{}) == true, FilteredRepresentation: representationRemoved(r.Header, headers, unsafeEncoding), UnscannableEncoding: unsafeEncoding && len(captured) != 0}
+			BodyCaptureStarted: capturing, MITM: meta.MITM, HasTrailers: hasTrailers, RequestTrailersIncomplete: requestTrailersDeclared && !requestTrailerEOF.Load(), AssertionProbe: r.Context().Value(probeKey{}) == true, FilteredRepresentation: representationRemoved(r.Header, headers, unsafeEncoding), UnscannableEncoding: unsafeEncoding && len(captured) != 0}
 		if requestSigning.Scheme != "" && headers.Get("Stripe-Signature") != "" {
 			c := requestSigning
 			rec.Signing = &c
@@ -1104,6 +1127,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rec.URL = r.URL.String()
 		} else if meta.MITM {
 			rec.URL = scheme + "://" + host + r.URL.RequestURI()
+		}
+		if requestTrailersDeclared && !requestTrailerEOF.Load() && (p.signingEnabled() || p.SigningSensitive().Active()) {
+			rec.UnrecordableBody = true
+			rec.Method, rec.Path, rec.URL, rec.Header, rec.Body, rec.Signing = "", "", "", nil, nil, nil
 		}
 		if capturing {
 			p.OnRequest(rec)
@@ -1237,6 +1264,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hasTrailers = hasTrailers || len(r.Trailer) != 0
 		if err == nil {
 			p.SigningSensitive().ObserveHeader(incoming.Trailer)
+			if len(body) <= maxBody {
+				requestTrailerEOF.Store(true)
+			}
 		}
 		streamedBytes.Add(int64(len(body)))
 		preview = body[:min(len(body), bodyPreviewLimit)]
@@ -1265,14 +1295,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "cassette unavailable", http.StatusBadGateway)
 			return
 		}
-		p.serveWS(w, r, gen, match)
+		p.serveWS(w, r, gen, match, signStep)
 		return
 	}
 	if kind == "rate-limit" && skip == "" {
 		var recorded []byte
 		missing, truncated := hasBody, false
 		if capture && !isGRPC {
-			b := &countingBody{ReadCloser: r.Body, incoming: incoming, sensitive: p.SigningSensitive(), count: &streamedBytes, capture: true, previewMu: &previewMu, preview: &preview}
+			b := &countingBody{ReadCloser: r.Body, incoming: incoming, sensitive: p.SigningSensitive(), count: &streamedBytes, capture: true, previewMu: &previewMu, preview: &preview, trailerEOF: &requestTrailerEOF}
 			if capturing && p.ReserveRequestBytes != nil {
 				b.reserve = func(n int) int { return p.ReserveRequestBytes(seq, n) }
 			}
@@ -1315,11 +1345,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	mode := fault.String(params, "mode", "sequential")
-	var releaseTimeout func(bool, string, int)
+	var releaseTimeout func(bool, string, int, uint32)
 	if kind == "dup-webhook" && buffered && mode == "timeout_retry" {
 		releaseTimeout = p.timeoutReplays(r, body, seq, gen, rule, params)
 		if releaseTimeout != nil {
-			defer releaseTimeout(false, "", 0)
+			defer releaseTimeout(false, "", 0, 0)
 			detached, stopDetached := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(fault.Int(params, "replay_timeout_ms", 5000))*time.Millisecond)
 			defer stopDetached()
 			stopSession := context.AfterFunc(session, stopDetached)
@@ -1386,7 +1416,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !buffered && hasBody {
-		b := &countingBody{ReadCloser: r.Body, incoming: incoming, sensitive: p.SigningSensitive(), count: &streamedBytes, capture: capture, previewMu: &previewMu, preview: &preview}
+		b := &countingBody{ReadCloser: r.Body, incoming: incoming, sensitive: p.SigningSensitive(), count: &streamedBytes, capture: capture, previewMu: &previewMu, preview: &preview, trailerEOF: &requestTrailerEOF}
 		if p.ReserveRequestBytes != nil {
 			b.reserve = func(n int) int { return p.ReserveRequestBytes(seq, n) }
 		}
@@ -1400,7 +1430,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			b.mu.Lock()
-			missing := !capture || b.failed || !b.eof && (r.ContentLength < 0 || b.count.Load() < r.ContentLength)
+			missing := !capture || b.failed || !b.eof && (requestTrailersDeclared && (p.signingEnabled() || p.SigningSensitive().Active()) || r.ContentLength < 0 || b.count.Load() < r.ContentLength)
 			if missing && capture && !force {
 				b.mu.Unlock()
 				return
@@ -1438,18 +1468,54 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	var err error
-	if p.options.CassetteUpstream == nil && signStep != nil {
-		if !signStep(q.Header) {
-			err = errors.New(signing.MissingSecret)
-		} else if buffered {
-			// Preserved copies use the signature delivered on the original request.
-			r.Header.Set("Stripe-Signature", q.Header.Get("Stripe-Signature"))
-		}
+	var signingFailed atomic.Bool
+	var stepSigned atomic.Bool
+	var cancelStepSign context.CancelCauseFunc
+	var releaseOnce sync.Once
+	releaseCopies := func() {
+		releaseOnce.Do(func() {
+			if buffered && signStep != nil && releaseReplay != nil {
+				r.Header.Set("Stripe-Signature", q.Header.Get("Stripe-Signature"))
+			}
+			if releaseReplay != nil {
+				replayClock.start()
+				releaseReplay(true)
+			}
+		})
 	}
-	if err == nil && releaseReplay != nil {
-		// A concurrent group is counted by the first copy that clears egress.
-		replayClock.start()
-		releaseReplay(true)
+	if p.options.CassetteUpstream == nil && signStep != nil {
+		var signCtx context.Context
+		signCtx, cancelStepSign = context.WithCancelCause(q.Context())
+		defer func() {
+			if !responseAsync {
+				cancelStepSign(nil)
+			}
+		}()
+		q = q.WithContext(httptrace.WithClientTrace(signCtx, &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				if signingFailed.Load() || !signStep(q.Header) {
+					signingFailed.Store(true)
+					cancelStepSign(errors.New(signing.MissingSecret))
+					// HTTP/2 checks cancellation before encoding headers. HTTP/1
+					// can already have queued its writer, so block the socket write.
+					conn := info.Conn
+					if tlsConn, ok := conn.(*tls.Conn); ok {
+						if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+							return
+						}
+						conn = tlsConn.NetConn()
+					}
+					if r.ProtoMajor != 2 || q.URL.Scheme != "http" {
+						conn.(*signingWriteConn).blocked.Store(true)
+					}
+					return
+				}
+				stepSigned.Store(true)
+				releaseCopies()
+			},
+		}))
+	} else {
+		releaseCopies()
 	}
 	var resp *http.Response
 	if p.options.CassetteUpstream != nil {
@@ -1462,18 +1528,40 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if capturing && !buffered && hasBody {
 			_, _ = io.Copy(io.Discard, io.LimitReader(q.Body, maxBody+1))
 		}
-	} else if err == nil {
+	} else {
 		resp, err = transport.RoundTrip(p.withInformationalSigning(q))
 		p.noteRoundTripDial(incoming.Context(), gen, q.URL.Host, reverse, innerDial, err)
+	}
+	if signingFailed.Load() {
+		err = errors.New(signing.MissingSecret)
+		p.outcome(gen, Outcome{Seq: seq, Err: err})
+		status, end = http.StatusBadGateway, "upstream_error"
+		w.Header().Set(TransportErrorHeader, "1")
+		http.Error(w, "upstream unavailable", status)
+		return
+	}
+	if buffered && releaseReplay == nil && stepSigned.Load() {
+		r.Header.Set("Stripe-Signature", q.Header.Get("Stripe-Signature"))
 	}
 	var trailerBody *signingResponseBody
 	if err == nil {
 		trailerBody = p.observeResponseSigning(resp)
 	}
+	var sseWarning func(bool)
+	warnSSE := func() {
+		if sseWarning != nil {
+			sseWarning(trailerBody != nil && !trailerBody.eof || requestTrailersDeclared && !requestTrailerEOF.Load())
+		}
+	}
+	defer func() {
+		if !responseAsync {
+			warnSSE()
+		}
+	}()
 	if errors.Is(err, errEgressDenied) {
 		dialDenied, deniedHost = true, p.deniedHost(q.URL.Host)
 	}
-	if releaseTimeout != nil {
+	if releaseTimeout != nil && (signStep == nil || stepSigned.Load() || p.options.CassetteUpstream != nil) {
 		originalOutcome := ""
 		committedStatus := 0
 		if err != nil {
@@ -1538,6 +1626,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if trailerBody != nil && !trailerBody.eof {
 				previewMetadata |= previewMetadataReplayTrailersIncomplete
+				if p.signingEnabled() {
+					previewMetadata |= previewMetadataProtected
+				}
 			}
 			if drainErr != nil {
 				originalOutcome = replayError(drainErr)
@@ -1552,7 +1643,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			end = "client_cancel"
 			return
 		}
-		defer releaseTimeout(true, originalOutcome, committedStatus)
+		defer releaseTimeout(true, originalOutcome, committedStatus, previewMetadata)
 		applied = !freshReplay(params)
 		if fault.String(params, "client_result", "gateway_timeout") == "reset" {
 			end = "rst"
@@ -1727,11 +1818,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						defer p.finishPending()
 						defer stopCaptureSession()
 						defer captureCancel()
+						if cancelStepSign != nil {
+							defer cancelStepSign(nil)
+						}
 						if cancelLookahead != nil {
 							defer cancelLookahead()
 						}
 						defer capture.Close()
 						finishCapture()
+						warnSSE()
 						p.OnResponse(responseRecord)
 					}()
 				} else {
@@ -1786,7 +1881,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				resp.Header.Set("X-Glitchdeck-Decoded", decoded)
 			default:
-				skip = p.skipUnsupportedSSE(gen, rule, encoding, rawEncoding)
+				skip, sseWarning = p.deferUnsupportedSSE(gen, rule, encoding, rawEncoding)
 				rule = nil
 			}
 		}
@@ -1946,6 +2041,7 @@ type countingBody struct {
 	incoming    *http.Request
 	sensitive   *signing.Sensitive
 	hasTrailers bool
+	trailerEOF  *atomic.Bool
 }
 
 func (b *countingBody) Read(p []byte) (int, error) {
@@ -1971,6 +2067,9 @@ func (b *countingBody) Read(p []byte) (int, error) {
 		b.sensitive.ObserveHeader(b.incoming.Trailer)
 		b.hasTrailers = len(b.incoming.Trailer) != 0
 		b.eof = true
+		if b.trailerEOF != nil {
+			b.trailerEOF.Store(true)
+		}
 	} else if err != nil {
 		b.failed = true
 	}
@@ -2002,7 +2101,7 @@ func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) 
 	var out map[string]string
 	var clipped uint32
 	for i, k := range inspectorHeaderNames {
-		if v := h.Get(k); v != "" && (!active || safeInspectorHeader(sensitive, v)) {
+		if v := h.Get(k); v != "" && (!active || safeInspectorHeader(sensitive, k, v)) {
 			if out == nil {
 				out = make(map[string]string)
 			}
@@ -2015,35 +2114,139 @@ func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) 
 	return out, clipped
 }
 
-func safeInspectorHeader(sensitive *signing.Sensitive, value string) bool {
+func safeInspectorHeader(sensitive *signing.Sensitive, name, value string) bool {
 	if sensitive.Matches(value) {
 		return false
 	}
-	// mime.ParseMediaType preserves escapes before ordinary characters for
-	// compatibility with legacy file paths. HTTP quoted-pairs decode them.
-	encoded := strings.ContainsRune(value, '\\')
-	if encoded {
-		var normalized strings.Builder
-		normalized.Grow(len(value))
-		quoted := false
-		for i := 0; i < len(value); i++ {
-			c := value[i]
-			if quoted && c == '\\' && i+1 < len(value) {
-				i++
-				c = value[i]
-				if c == '"' || c == '\\' {
-					normalized.WriteByte('\\')
-				}
-			} else if c == '"' {
-				quoted = !quoted
-			}
-			normalized.WriteByte(c)
-		}
-		value = normalized.String()
+	if !strings.ContainsRune(value, ';') {
+		return true
 	}
+	for name == "Accept" {
+		part, rest, more := cutUnquoted(value, ',')
+		if !safeInspectorMedia(sensitive, part) {
+			return false
+		}
+		if !more {
+			return true
+		}
+		value = rest
+	}
+	return safeInspectorMedia(sensitive, value)
+}
+
+func cutUnquoted(value string, delimiter byte) (string, string, bool) {
+	quoted, escaped := false, false
+	for i := range len(value) {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && value[i] == '\\':
+			escaped = true
+		case value[i] == '"':
+			quoted = !quoted
+		case !quoted && value[i] == delimiter:
+			return value[:i], value[i+1:], true
+		}
+	}
+	return value, "", false
+}
+
+func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
+	value = strings.TrimSpace(value)
+	// Normalize HTTP quoted-pairs before MIME parsing, which preserves some escapes.
+	var normalized strings.Builder
+	normalized.Grow(len(value))
+	quoted := false
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if quoted && c == '\\' {
+			i++
+			if i == len(value) || value[i] < 0x20 && value[i] != '\t' || value[i] == 0x7f {
+				return false
+			}
+			c = value[i]
+			if c == '"' || c == '\\' {
+				normalized.WriteByte('\\')
+			}
+		} else if c == '"' {
+			quoted = !quoted
+		}
+		normalized.WriteByte(c)
+	}
+	if quoted {
+		return false
+	}
+	value = normalized.String()
 	_, params, err := mime.ParseMediaType(value)
 	if err != nil {
-		return !strings.ContainsRune(value, ';') || !encoded && !strings.Contains(value, "*=")
+		return false
+	}
+	type parts struct {
+		plain, single bool
+		indices       map[int]bool
+	}
+	groups := make(map[string]*parts)
+	seen := make(map[string]bool)
+	_, rest, _ := strings.Cut(value, ";")
+	for rest != "" {
+		var segment string
+		segment, rest, _ = cutUnquoted(rest, ';')
+		name, raw, ok := strings.Cut(segment, "=")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !ok || name == "" || seen[name] || sensitive.Matches(name) {
+			return false
+		}
+		seen[name] = true
+		base, suffix, extended := strings.Cut(name, "*")
+		group := groups[base]
+		if group == nil {
+			group = &parts{}
+			groups[base] = group
+		}
+		if !extended {
+			group.plain = true
+			continue
+		}
+		if suffix == "" {
+			group.single = true
+		} else {
+			indexText := strings.TrimSuffix(suffix, "*")
+			index, err := strconv.Atoi(indexText)
+			if err != nil || index < 0 || strconv.Itoa(index) != indexText || group.indices[index] {
+				return false
+			}
+			if group.indices == nil {
+				group.indices = make(map[int]bool)
+			}
+			group.indices[index] = true
+		}
+		if suffix == "" || strings.HasSuffix(suffix, "*") {
+			_, single, err := mime.ParseMediaType("x; v=" + strings.TrimSpace(raw))
+			if err != nil {
+				return false
+			}
+			if suffix == "" || suffix == "0*" {
+				_, decoded, err := mime.ParseMediaType("x; v*=" + strings.TrimSpace(raw))
+				if err != nil {
+					return false
+				}
+				if _, ok := decoded["v"]; !ok {
+					return false
+				}
+			} else if _, err := url.PathUnescape(single["v"]); err != nil {
+				return false
+			}
+		}
+	}
+	for _, group := range groups {
+		if group.plain && (group.single || len(group.indices) != 0) || group.single && len(group.indices) != 0 {
+			return false
+		}
+		for i := range len(group.indices) {
+			if !group.indices[i] {
+				return false
+			}
+		}
 	}
 	for name, param := range params {
 		if sensitive.Matches(name) || sensitive.Matches(param) {

@@ -38,20 +38,21 @@ type recordingStatus struct {
 }
 
 type recorded struct {
-	seq                 uint64
-	at                  time.Time
-	http                *tape.HTTP
-	ws                  *tape.WS
-	bytes, events       int
-	done                bool
-	sse                 bool
-	mitm                bool
-	responseBodyClipped bool
-	cassette            *tape.Cassette
-	probe               bool
-	demoScheme          string
-	intentional         bool
-	bodyTruncated       bool
+	seq                       uint64
+	at                        time.Time
+	http                      *tape.HTTP
+	ws                        *tape.WS
+	bytes, events             int
+	done                      bool
+	sse                       bool
+	mitm                      bool
+	responseBodyClipped       bool
+	cassette                  *tape.Cassette
+	probe                     bool
+	demoScheme                string
+	intentional               bool
+	bodyTruncated             bool
+	requestTrailersIncomplete bool
 }
 
 type recordedChange struct {
@@ -517,6 +518,7 @@ func (r *recorder) request(req proxy.Record) {
 	}
 	e := &recorded{seq: req.Seq, at: req.At, events: 1, bytes: len(req.Path) + len(req.Method), mitm: req.MITM, sse: req.SSE, probe: req.AssertionProbe, demoScheme: demoScheme}
 	e.bodyTruncated = req.BodyTruncated || req.UnrecordableBody && len(req.Body) != 0
+	e.requestTrailersIncomplete = req.RequestTrailersIncomplete
 	if req.WebSocket {
 		if req.MITM || req.URL != "" {
 			r.markIncomplete("forwarded WebSocket authority cannot be replayed")
@@ -771,6 +773,12 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 	var clippedCassetteRequests []int
 	unprotectedClips := false
 	for _, e := range entries {
+		if e.requestTrailersIncomplete {
+			if protectClipped {
+				continue
+			}
+			unprotectedClips = true
+		}
 		step := tape.Step{Seq: e.seq, AtMS: max(e.at.Sub(entries[0].at).Milliseconds(), 0), HTTP: e.http}
 		if !protectClipped && (e.bodyTruncated || e.responseBodyClipped) {
 			unprotectedClips = true

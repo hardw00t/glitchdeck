@@ -859,6 +859,27 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		opts.CassetteUpstream = t.CassetteUpstream()
 	}
 	p.SetOptions(opts)
+	if redactDiagnostics {
+		registry := p.SigningSensitive()
+		for _, step := range t.Script {
+			if step.HTTP != nil && step.HTTP.Signing != nil {
+				step.HTTP.Signing.ObserveSecret(registry)
+			}
+		}
+		registerRules := func(rules []fault.Rule) {
+			for _, rule := range rules {
+				// A configured key needs protection even if the rule never runs.
+				rule.Enabled = true
+				if config, ok := rule.FreshSigning(); ok {
+					config.ObserveSecret(registry)
+				}
+			}
+		}
+		registerRules(t.Rules)
+		for _, change := range t.ConfigChanges {
+			registerRules(change.Rules)
+		}
+	}
 	transportError := func(err error) error {
 		if redactDiagnostics {
 			return errors.New("transport failure on signing-enabled tape")

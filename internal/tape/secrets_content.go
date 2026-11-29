@@ -12,6 +12,35 @@ import (
 var bodyEntity = regexp.MustCompile(`&(?:amp|lt|gt|quot|apos|#[0-9]+|#[xX][0-9a-fA-F]+);`)
 var xmlEntityDeclaration = regexp.MustCompile(`(?is)<!ENTITY\b|<!DOCTYPE\b(?:[^>"'\[]|"[^"]*"|'[^']*')*\[`)
 
+const xmlNameStart = `A-Z_a-z:\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{2FF}\x{370}-\x{37D}\x{37F}-\x{1FFF}\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}`
+const xmlName = `[` + xmlNameStart + `][` + xmlNameStart + `0-9.\-\x{B7}\x{300}-\x{36F}\x{203F}-\x{2040}]*`
+
+var xmlElementStart = regexp.MustCompile(`^<` + xmlName + `[\t\r\n />]`)
+var xmlReference = regexp.MustCompile(`&(?:` + xmlName + `|#[0-9]+|#x[0-9a-fA-F]+);`)
+
+func looksLikeXML(body string) bool {
+	for {
+		body = strings.TrimLeft(body, "\ufeff \t\r\n")
+		if xmlDeclaration.MatchString(body) || xmlElementStart.MatchString(body) {
+			return true
+		}
+		var end string
+		switch {
+		case strings.HasPrefix(body, "<!--"):
+			body, end = body[4:], "-->"
+		case strings.HasPrefix(body, "<?"):
+			body, end = body[2:], "?>"
+		default:
+			return false
+		}
+		_, rest, ok := strings.Cut(body, end)
+		if !ok {
+			return false
+		}
+		body = rest
+	}
+}
+
 func decodeBodyEntity(entity string) string {
 	switch entity {
 	case "&amp;":
@@ -288,8 +317,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	if budget.protectSigning && (media == "application/xml" || media == "text/xml" ||
 		media == "application/xml-dtd" || media == "application/xml-external-parsed-entity" ||
 		media == "text/xml-external-parsed-entity" || strings.HasSuffix(media, "+xml") ||
-		strings.HasPrefix(strings.TrimLeft(body, "\ufeff \t\r\n"), "<")) &&
-		(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || strings.Contains(body, "&")) {
+		looksLikeXML(body)) &&
+		(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body)) {
 		return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
 	}
 	if (class.kind == exportMultipart || media == "text/event-stream") && budget.sensitive != nil && budget.sensitive.Matches(body) {

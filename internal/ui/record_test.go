@@ -14,6 +14,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
 	"github.com/hardw00t/glitchdeck/internal/tape"
+	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
 
 func TestStoppedTapeFreezesConfigChangesAndSequenceGaps(t *testing.T) {
@@ -224,6 +225,21 @@ func TestRecordingWithTrailersIsIncomplete(t *testing.T) {
 	doc := r.tape(fault.Config{})
 	if !doc.Incomplete || !strings.Contains(doc.IncompleteReason, "trailer") {
 		t.Fatalf("trailer-bearing recording marked complete: %+v", doc)
+	}
+	for _, configured := range []bool{false, true} {
+		p := proxy.New(nil, fault.Config{}, telemetry.New())
+		p.SetOptions(proxy.Options{SigningEnabled: configured})
+		recording := NewRecorder()
+		recording.Start(p)
+		recording.rec.request(proxy.Record{Seq: 1, Method: "POST", Path: "/private", At: time.Now(), HasTrailers: true, RequestTrailersIncomplete: true})
+		if !configured {
+			p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + strings.Repeat("a", 64)}})
+		}
+		doc, _ := recording.Export("capture")
+		if !doc.Incomplete || len(doc.Script) != 0 || len(doc.Cassettes) != 0 {
+			t.Fatal("protected incomplete trailer request was exported")
+		}
+		p.Close()
 	}
 }
 

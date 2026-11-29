@@ -85,3 +85,46 @@ func TestProxyDebugRefusedWithoutSigning(t *testing.T) {
 		t.Fatal("unsigned tape started a proxy with HTTP/2 debug logging enabled")
 	}
 }
+
+func TestTapeRegistersFreshKeysBeforeAnyStep(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	defer upstream.Close()
+	const env = "GD244_PRESTART_KEY"
+	key := "whsec_" + "local-prestart-key"
+	t.Setenv(env, key)
+	freshRule := fault.Rule{ID: "delivery", Fault: fault.Fault{Type: "dup-webhook", Params: map[string]any{
+		"signing": map[string]any{"scheme": "stripe", "secret_env": env},
+	}}}
+	for _, source := range []string{"step", "rule", "config change", "preserve"} {
+		t.Run(source, func(t *testing.T) {
+			doc := Tape{Version: 2, Target: upstream.URL, UpstreamAllow: []string{"127.0.0.1"},
+				Script: []Step{{Name: key, HTTP: &HTTP{Path: "/fail"}}},
+			}
+			switch source {
+			case "step", "preserve":
+				config := signing.Config{Scheme: "stripe", SecretEnv: env}
+				if source == "preserve" {
+					config.Mode = "preserve"
+				}
+				doc.Script = append(doc.Script, Step{HTTP: &HTTP{Path: "/later", Signing: &config}})
+			case "rule":
+				doc.Rules = []fault.Rule{freshRule}
+			case "config change":
+				rule := freshRule
+				rule.Enabled = true
+				doc.ConfigChanges = []ConfigChange{{BeforeSeq: 2, Rules: []fault.Rule{rule}}}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			_, report, err := RunWithReport(ctx, doc, "")
+			if err == nil || report.RequestsTotal != 1 {
+				t.Fatal("first step did not fail before the later configuration ran")
+			}
+			if strings.Contains(err.Error(), key) != (source == "preserve") {
+				t.Fatal("final diagnostic did not respect configured fresh keys")
+			}
+		})
+	}
+}

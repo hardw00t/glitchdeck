@@ -78,6 +78,7 @@ func (p *Proxy) retainDeniedHost(host string) {
 type deniedReplay struct {
 	index, committedStatus int
 	mode, originalOutcome  string
+	metadata               uint32
 }
 
 func (p *Proxy) publishDeniedRequest(gen, seq uint64, status int, host string, replay *deniedReplay, in, out int64) {
@@ -99,7 +100,11 @@ func (p *Proxy) publishDeniedRequest(gen, seq uint64, status int, host string, r
 			}
 		}
 	}
-	p.publish(gen, "http_req", event)
+	var metadata uint32
+	if replay != nil {
+		metadata = replay.metadata
+	}
+	p.publishWithMetadata(gen, "http_req", event, metadata)
 }
 
 func (p *Proxy) publishDeniedGRPC(gen, seq uint64, status int, code *int, host string, in, out int) {
@@ -110,8 +115,11 @@ func (p *Proxy) publishDeniedGRPC(gen, seq uint64, status int, code *int, host s
 	p.publish(gen, "grpc_call", event)
 }
 
-func (p *Proxy) noteReplayAdmissionDenial(gen uint64, authority string, count int) string {
+func (p *Proxy) noteReplayAdmissionDenial(gen uint64, authority string, count int, metadata ...uint32) string {
 	host := p.deniedHost(authority)
+	if len(metadata) != 0 && metadata[0]&previewMetadataReplayTrailersIncomplete != 0 && (p.signingEnabled() || p.SigningSensitive().Active()) {
+		host = ""
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if gen == p.generation && count > 0 {

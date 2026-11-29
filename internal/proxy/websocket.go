@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/wsframe"
 )
 
@@ -65,7 +66,7 @@ func (w *wsWriter) truncate(b []byte) {
 	}
 }
 
-func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, match fault.Query) {
+func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, match fault.Query, signStep func(http.Header) bool) {
 	seq := match.Seq
 	key := r.Header.Get("Sec-WebSocket-Key")
 	decoded, err := base64.StdEncoding.DecodeString(key)
@@ -115,6 +116,12 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 	q.Header.Set("Connection", "Upgrade")
 	q.Header.Set("Upgrade", "websocket")
 	q.Header.Del("Sec-WebSocket-Extensions")
+	if signStep != nil && !signStep(q.Header) {
+		p.outcome(gen, Outcome{Seq: seq, Err: errors.New(signing.MissingSecret)})
+		w.Header().Set(TransportErrorHeader, "1")
+		http.Error(w, "upstream handshake failed", http.StatusBadGateway)
+		return
+	}
 	if err = q.Write(up); err != nil {
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
 		w.Header().Set(TransportErrorHeader, "1")

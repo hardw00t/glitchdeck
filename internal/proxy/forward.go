@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -426,7 +427,20 @@ func (p *Proxy) transportFor(ctx context.Context, h2c bool) *http.Transport {
 	return p.transports[i]
 }
 
+type signingWriteConn struct {
+	net.Conn
+	blocked atomic.Bool
+}
+
+func (c *signingWriteConn) Write(b []byte) (int, error) {
+	if c.blocked.Load() {
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(b)
+}
+
 func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
+	guardWrites := p.options.TakeStepSigner != nil
 	t := &http.Transport{
 		DisableCompression: true,
 		DisableKeepAlives:  p.signingEnabled(),
@@ -434,6 +448,9 @@ func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
 			conn, err := p.dialWithPolicy(ctx, network, address, restrict)
 			if err != nil {
 				return nil, &transportDialError{err}
+			}
+			if guardWrites {
+				return &signingWriteConn{Conn: conn}, nil
 			}
 			return conn, nil
 		},

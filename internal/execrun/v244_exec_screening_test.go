@@ -23,9 +23,7 @@ func TestDirectAssertionScreensInformationalHeadersAndIncompleteTrailers(t *test
 		}
 		t.Run(name, func(t *testing.T) {
 			var sensitive signing.Sensitive
-			if incomplete {
-				sensitive.ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + strings.Repeat("c3", 32)}})
-			}
+			sensitive.ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + strings.Repeat("c3", 32)}})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if incomplete {
 					w.Header().Set("Trailer", "Stripe-Signature")

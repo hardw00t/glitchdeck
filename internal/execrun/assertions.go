@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -94,22 +95,26 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if password != "" && !a.Direct {
 			req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("glitchdeck:"+password)))
 		}
-		if a.Direct && registry != nil {
+		if a.Direct && (signingEnabled || registry != nil && registry().Active()) {
 			// Installing a trace replaces net/http's aggregate 1xx header limit.
 			remaining := 10 << 20
+			count := 0
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 				Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+					count++
 					remaining -= 32
 					for name, values := range header {
 						for _, value := range values {
 							remaining -= len(name) + len(value) + 32
 						}
 					}
-					if remaining < 0 {
+					if remaining < 0 || count > 100 {
 						return fmt.Errorf("upstream informational headers exceed limit")
 					}
-					if sensitive := registry(); sensitive != nil {
-						sensitive.ObserveHeader(http.Header(header))
+					if registry != nil {
+						if sensitive := registry(); sensitive != nil {
+							sensitive.ObserveHeader(http.Header(header))
+						}
 					}
 					return nil
 				},
@@ -148,8 +153,12 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 			sensitive.ObserveHeader(resp.Header)
 			sensitive.ObserveHeader(resp.Trailer)
 		}
+		directTrailers := a.Direct && len(resp.Trailer) != 0
 		if err != nil {
-			if redact {
+			var trailerError textproto.ProtocolError
+			// Undeclared chunked trailers can fail before Go populates Trailer.
+			directTrailers = directTrailers || a.Direct && len(resp.TransferEncoding) != 0 && errors.As(err, &trailerError)
+			if redact || directTrailers {
 				r.Failures = append(r.Failures, "could not read assertion response")
 			} else {
 				r.Failures = append(r.Failures, err.Error())
@@ -164,7 +173,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if len(a.JSONEq) > 0 {
 			if private && len(body) > 4<<20 {
 				r.Failures = append(r.Failures, "assertion response too large")
-			} else if redact || a.Direct && incomplete && sensitive != nil && sensitive.Active() {
+			} else if redact || a.Direct && incomplete && (directTrailers || sensitive != nil && sensitive.Active()) {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSONRedacted(body, a.JSONEq, sensitive)...)
 			} else {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSON(body, a.JSONEq, nil, sensitive)...)

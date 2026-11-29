@@ -482,19 +482,41 @@ func (c *control) authenticateProxy(r *http.Request) {
 
 func (c *control) demoState(w http.ResponseWriter, r *http.Request) {
 	c.cfgMu.Lock()
-	defer c.cfgMu.Unlock()
-	if c.demoStateBlocked {
+	state := c.screenDemoState(r)
+	c.cfgMu.Unlock()
+	if state == nil {
 		http.Error(w, "demo state unavailable", http.StatusBadGateway)
 		return
 	}
+	respond(w, state)
+}
+
+func (c *control) screenDemoState(r *http.Request) map[string]json.RawMessage {
+	if c.demoStateBlocked {
+		return nil
+	}
+	registry := c.p.SigningSensitive()
+	active, revision := registry.State()
 	status, data, err := c.call(r.Context(), http.MethodGet, c.DemoURL+"/api/state", nil)
 	var state map[string]json.RawMessage
 	if err != nil || status != http.StatusOK || json.Unmarshal(data, &state) != nil || state == nil {
-		http.Error(w, "demo state unavailable", 502)
-		return
+		return nil
 	}
-	registry := c.p.SigningSensitive()
-	if registry.Active() {
+	if active {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		for {
+			token, err := decoder.Token()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil
+			}
+			if number, ok := token.(json.Number); ok && registry.Matches(number.String()) {
+				return nil
+			}
+		}
 		for _, field := range []string{"orders", "charges"} {
 			raw, ok := state[field]
 			if !ok {
@@ -502,16 +524,14 @@ func (c *control) demoState(w http.ResponseWriter, r *http.Request) {
 			}
 			var entries []map[string]json.RawMessage
 			if json.Unmarshal(raw, &entries) != nil {
-				http.Error(w, "demo state unavailable", http.StatusBadGateway)
-				return
+				return nil
 			}
 			changed := false
 			for _, entry := range entries {
 				var id string
 				if rawID, ok := entry["order_id"]; ok {
 					if json.Unmarshal(rawID, &id) != nil {
-						http.Error(w, "demo state unavailable", http.StatusBadGateway)
-						return
+						return nil
 					}
 					if registry.Matches(id) {
 						entry["order_id"] = json.RawMessage(`"REDACTED"`)
@@ -525,7 +545,11 @@ func (c *control) demoState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	state["ws_broken"] = json.RawMessage(strconv.FormatBool(c.broken.Load()))
-	respond(w, state)
+	_, currentRevision := registry.State()
+	if registry != c.p.SigningSensitive() || revision != currentRevision {
+		return nil
+	}
+	return state
 }
 
 func localEndpoint(addr string) (string, error) {

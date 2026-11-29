@@ -57,18 +57,18 @@ func grpcHeader(resp *http.Response, key string) string {
 	return resp.Header.Get(key)
 }
 
-func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code *int, source, message, kind, action, h2Error, ruleID string, applied bool, reqCount, respCount int, start time.Time) {
+func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code *int, source, message, kind, action, h2Error, ruleID string, applied bool, reqCount, respCount int, start time.Time, metadata uint32) {
 	service, method, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	deadline, _ := grpcwire.ParseTimeout(r.Header.Get("Grpc-Timeout"))
 	name := ""
 	if code != nil {
 		name = grpcwire.Code(*code).String()
 	}
-	p.publish(gen, "grpc_call", map[string]any{
+	p.publishWithMetadata(gen, "grpc_call", map[string]any{
 		"seq": seq, "stream_id": streamFrom(r.Context()), "ts_ms": start.UnixMilli(), "service": service, "method": method,
 		"http_status": httpStatus, "grpc_status": code, "grpc_status_name": name, "grpc_message": message,
 		"source": source, "req_messages": reqCount, "resp_messages": respCount, "deadline_ms": deadline.Milliseconds(),
 		"latency_ms": time.Since(start).Milliseconds(), "fault": kind, "action": action, "h2_error": h2Error,
 		"applied": applied, "rule_id": ruleID,
-	})
+	}, metadata)
 }

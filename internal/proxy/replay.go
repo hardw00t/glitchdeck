@@ -180,11 +180,18 @@ func (p *Proxy) replayCapacity(gen, seq uint64, rule *fault.Rule, mode string, f
 			event["original_outcome"] = originalOutcome
 			event["committed_status"] = committedStatus
 		}
-		p.publish(gen, "http_req", event)
+		var metadata uint32
+		if mode == "timeout_retry" {
+			metadata = previewMetadataReplayTrailersIncomplete
+			if p.signingEnabled() {
+				metadata |= previewMetadataProtected
+			}
+		}
+		p.publishWithMetadata(gen, "http_req", event, metadata)
 	}
 	if report {
 		ruleName := rule.ID
-		if sensitive := p.SigningSensitive(); sensitive.Active() && sensitive.Matches(ruleName) {
+		if sensitive := p.SigningSensitive(); mode == "timeout_retry" && p.signingEnabled() || sensitive.Active() && sensitive.Matches(ruleName) {
 			ruleName = "[redacted]"
 		}
 		fmt.Fprintf(os.Stderr, "rule %q: webhook replay capacity exceeded\n", ruleName)
@@ -300,8 +307,14 @@ func freshReplay(params map[string]any) bool {
 	return fault.String(fields, "mode", "") != "preserve"
 }
 
+type originalTrailerMetadataKey struct{}
+
 func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any, index int, clock *replayTiming, originalOutcome string, committedStatus int) {
 	mode := fault.String(params, "mode", "sequential")
+	metadata, _ := ctx.Value(originalTrailerMetadataKey{}).(uint32)
+	if metadata&previewMetadataReplayTrailersIncomplete != 0 && p.signingEnabled() {
+		metadata |= previewMetadataProtected
+	}
 	if local := r.Context().Value(http.LocalAddrContextKey); local != nil {
 		ctx = context.WithValue(ctx, http.LocalAddrContextKey, local)
 	}
@@ -311,8 +324,8 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		if q != nil {
 			authority = q.URL.Host
 		}
-		host := p.noteReplayAdmissionDenial(gen, authority, 1)
-		p.skipDeniedReplay(gen, seq, rule, host, deniedReplay{index: index, mode: mode, originalOutcome: originalOutcome, committedStatus: committedStatus})
+		host := p.noteReplayAdmissionDenial(gen, authority, 1, metadata)
+		p.skipDeniedReplay(gen, seq, rule, host, deniedReplay{index: index, mode: mode, originalOutcome: originalOutcome, committedStatus: committedStatus, metadata: metadata})
 		return
 	}
 	if fault.Bool(params, "replay_header", false) {
@@ -325,15 +338,15 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	if value, ok := params["signing"]; ok {
 		config, err := signing.Parse(value, "fault.params.signing")
 		if err != nil {
-			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "")
+			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "", metadata)
 			return
 		}
 		if signing.HTTP2DebugEnabled() {
-			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "")
+			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "", metadata)
 			return
 		}
 		if !config.Apply(q.Header, body, p.SigningSensitive()) {
-			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv)
+			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv, metadata)
 			return
 		}
 		signed = true
@@ -361,13 +374,15 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	}
 	status := 0
 	var n int64
-	var metadata uint32
 	if err == nil {
 		trailerBody := p.observeResponseSigning(resp)
 		status = resp.StatusCode
 		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
 		if trailerBody != nil && !trailerBody.eof {
 			metadata |= previewMetadataReplayTrailersIncomplete
+			if p.signingEnabled() {
+				metadata |= previewMetadataProtected
+			}
 		}
 		_ = resp.Body.Close()
 	}
@@ -394,14 +409,14 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		}
 	})
 	if ctx.Err() == nil && (outcome == "transport_error" || outcome == "timeout") {
-		if signed || metadata&previewMetadataReplayTrailersIncomplete != 0 && p.SigningSensitive().Active() {
+		if signed || metadata&previewMetadataReplayTrailersIncomplete != 0 && (p.signingEnabled() || p.SigningSensitive().Active()) {
 			err = fmt.Errorf("signed webhook replay: %s", outcome)
 		}
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
 	}
 	if outcome == "egress_denied" {
 		p.publishDeniedRequest(gen, seq, status, p.deniedHost(q.URL.Host), &deniedReplay{
-			index: index, mode: mode, originalOutcome: originalOutcome, committedStatus: committedStatus,
+			index: index, mode: mode, originalOutcome: originalOutcome, committedStatus: committedStatus, metadata: metadata,
 		}, int64(len(body)), n)
 		return
 	}
@@ -418,7 +433,7 @@ func (p *Proxy) skipDeniedReplay(gen, seq uint64, rule *fault.Rule, host string,
 	p.publishDeniedRequest(gen, seq, 0, host, &replay, 0, 0)
 }
 
-func (p *Proxy) replaySkipped(gen, seq uint64, rule *fault.Rule, mode string, index int, outcome, originalOutcome string, committedStatus int, missingEnv string) {
+func (p *Proxy) replaySkipped(gen, seq uint64, rule *fault.Rule, mode string, index int, outcome, originalOutcome string, committedStatus int, missingEnv string, metadata ...uint32) {
 	p.updateReplay(gen, rule.ID, mode, func(s *ReplayStats) {
 		s.Outcomes[outcome]++
 		if missingEnv != "" {
@@ -436,10 +451,19 @@ func (p *Proxy) replaySkipped(gen, seq uint64, rule *fault.Rule, mode string, in
 		event["original_outcome"] = originalOutcome
 		event["committed_status"] = committedStatus
 	}
-	p.publish(gen, "http_req", event)
+	var flags uint32
+	if len(metadata) != 0 {
+		flags = metadata[0]
+	} else if mode == "timeout_retry" {
+		flags = previewMetadataReplayTrailersIncomplete
+	}
+	if flags&previewMetadataReplayTrailersIncomplete != 0 && p.signingEnabled() {
+		flags |= previewMetadataProtected
+	}
+	p.publishWithMetadata(gen, "http_req", event, flags)
 }
 
-func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any) func(bool, string, int) {
+func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any) func(bool, string, int, uint32) {
 	count := fault.Int(params, "count", 2) - 1
 	p.mu.Lock()
 	ctx := p.ctx
@@ -466,9 +490,10 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 	var proceed bool
 	var originalOutcome string
 	var committedStatus int
-	release := func(ok bool, outcome string, status int) {
+	var originalMetadata uint32
+	release := func(ok bool, outcome string, status int, metadata uint32) {
 		once.Do(func() {
-			proceed, originalOutcome, committedStatus = ok, outcome, status
+			proceed, originalOutcome, committedStatus, originalMetadata = ok, outcome, status, metadata
 			close(start)
 		})
 	}
@@ -490,22 +515,23 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 				return
 			}
 			if !proceed || ctx.Err() != nil {
-				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "")
+				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "", originalMetadata)
 				return
 			}
 			if prev != nil {
 				select {
 				case <-prev:
 				case <-ctx.Done():
-					p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "")
+					p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "", originalMetadata)
 					return
 				}
 			}
 			if !wait(ctx, time.Duration(fault.Int(params, "delay_ms", 150))*time.Millisecond) {
-				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "")
+				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "", originalMetadata)
 				return
 			}
-			p.sendReplay(ctx, r, body, seq, gen, rule, params, index, clock, originalOutcome, committedStatus)
+			replayCtx := context.WithValue(ctx, originalTrailerMetadataKey{}, originalMetadata)
+			p.sendReplay(replayCtx, r, body, seq, gen, rule, params, index, clock, originalOutcome, committedStatus)
 		}(i, previous)
 		previous = done
 	}

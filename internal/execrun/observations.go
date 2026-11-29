@@ -217,12 +217,13 @@ func (c *assertionEvidence) observe(e telemetry.Event) {
 		Seq         uint64 `json:"seq"`
 		Kind        string `json:"kind"`
 		Method      string `json:"method"`
+		Path        string `json:"path"`
 		ReplayIndex int    `json:"replay_index"`
 		Error       string `json:"error"`
 		Status      int    `json:"status"`
 	}
 	if json.Unmarshal(e.Data, &v) != nil || e.Type == "sse_event" && v.Kind != "end" ||
-		e.Type == "http_req" && (v.ReplayIndex != 0 || v.Method == "" && v.Error != "egress_denied") {
+		e.Type == "http_req" && (v.ReplayIndex != 0 || v.Method == "" && v.Error != "egress_denied" && v.Path != "[redacted]") {
 		return
 	}
 	c.mu.Lock()
@@ -231,7 +232,7 @@ func (c *assertionEvidence) observe(e telemetry.Event) {
 	if !ok {
 		return
 	}
-	if e.Type == "http_req" && v.Error == "egress_denied" {
+	if e.Type == "http_req" && (v.Error == "egress_denied" || v.Method == "" && v.Path == "[redacted]") {
 		// Restore the match key only in the private assertion view.
 		e.Data, _ = json.Marshal(map[string]any{"seq": v.Seq, "status": v.Status, "method": key.method, "path": key.path, "host": key.host})
 	}

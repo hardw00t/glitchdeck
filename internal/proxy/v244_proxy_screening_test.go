@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -119,6 +120,39 @@ func TestTimeoutOriginalIncompleteTrailersWithholdHistoryPath(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("missing original event")
+	}
+	for _, kind := range []string{"canceled", "invalid_signing", "denied", "incomplete_copy"} {
+		t.Run(kind, func(t *testing.T) {
+			bus := telemetry.New()
+			p := New(target, fault.Config{}, bus)
+			defer p.Close()
+			p.SetOptions(Options{SigningEnabled: true, CassetteUpstream: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", maxBody+1))), ContentLength: -1, Trailer: http.Header{"Stripe-Signature": nil}}, nil
+			}})
+			rule := &fault.Rule{ID: unseen, Fault: fault.Fault{Type: "dup-webhook"}}
+			req := httptest.NewRequest(http.MethodPost, "/"+unseen, nil)
+			req.Host = unseen
+			ctx := context.WithValue(t.Context(), originalTrailerMetadataKey{}, uint32(previewMetadataReplayTrailersIncomplete|previewMetadataProtected))
+			switch kind {
+			case "canceled":
+				release := p.timeoutReplays(req, nil, 1, 0, rule, map[string]any{"count": 2})
+				release(false, "timeout", 200, previewMetadataReplayTrailersIncomplete|previewMetadataProtected)
+				if p.Wait(t.Context()) != nil {
+					t.Fatal("retry did not finish")
+				}
+			case "invalid_signing":
+				p.sendReplay(ctx, req, nil, 1, 0, rule, map[string]any{"mode": "timeout_retry", "signing": "invalid"}, 1, nil, "timeout", 200)
+			case "denied":
+				p.SetOptions(Options{SigningEnabled: true})
+				p.sendReplay(ctx, req, nil, 1, 0, rule, map[string]any{"mode": "timeout_retry"}, 1, nil, "timeout", 200)
+			case "incomplete_copy":
+				p.sendReplay(t.Context(), req, nil, 1, 0, rule, nil, 1, nil, "", 0)
+			}
+			events := bus.History(0)
+			if len(events) != 1 || bytes.Contains(events[0].Data, []byte(unseen)) {
+				t.Fatal("retry exposed incomplete trailer metadata")
+			}
+		})
 	}
 }
 

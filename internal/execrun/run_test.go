@@ -363,6 +363,13 @@ func TestDeniedGRPCAssertionUsesPrivateAdmissionKey(t *testing.T) {
 	if got := observedAssertion(a, tp, evidence.history()); len(got.Failures) != 0 {
 		t.Error(got.Failures)
 	}
+	evidence = newAssertionEvidence(tp)
+	evidence.admit(1, "POST", path, "")
+	evidence.observe(telemetry.Event{Type: "http_req", Data: json.RawMessage(`{"seq":1,"path":"[redacted]","status":200}`)})
+	evidence.observe(telemetry.Event{Type: "grpc_call", Data: json.RawMessage(`{"seq":1,"grpc_status":14}`)})
+	if got := observedAssertion(a, tp, evidence.history()); len(got.Failures) != 0 {
+		t.Fatal(got.Failures)
+	}
 }
 
 func TestDeniedAssertionRetainsOnlyTapeHost(t *testing.T) {

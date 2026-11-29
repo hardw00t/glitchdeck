@@ -114,8 +114,10 @@ const (
 )
 
 const (
-	previewMetadataRequestHeaderShift  = 5
-	previewMetadataResponseHeaderShift = previewMetadataRequestHeaderShift + len(inspectorHeaderNames)
+	previewMetadataRequestHeaderShift        = 5
+	previewMetadataResponseHeaderShift       = previewMetadataRequestHeaderShift + len(inspectorHeaderNames)
+	previewMetadataProtected                 = uint32(1) << (previewMetadataResponseHeaderShift + len(inspectorHeaderNames))
+	previewMetadataRequestTrailersIncomplete = previewMetadataProtected << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
@@ -240,7 +242,7 @@ func safePreview(preview string, unsafe func(string) bool) bool {
 }
 
 func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint32) json.RawMessage {
-	if !sensitive.Active() {
+	if !sensitive.Active() && metadata&previewMetadataProtected == 0 {
 		return data
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -250,11 +252,20 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 		return json.RawMessage("null")
 	}
 	changed := false
-	if metadata&previewMetadataReplayTrailersIncomplete != 0 {
+	if metadata&(previewMetadataReplayTrailersIncomplete|previewMetadataRequestTrailersIncomplete) != 0 {
 		if fields, ok := event.(map[string]any); ok {
-			fields["path"] = "[redacted]"
+			if _, ok := fields["path"]; ok {
+				fields["path"] = "[redacted]"
+			}
 			delete(fields, "rule_id")
+			delete(fields, "secret_env")
+			delete(fields, "service")
+			delete(fields, "deadline_ms")
 			delete(fields, "method")
+			delete(fields, "body_snippet")
+			delete(fields, "request_headers")
+			delete(fields, "host")
+			delete(fields, "run_id")
 			changed = true
 		}
 	}
@@ -305,7 +316,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						if headers, ok := item.(map[string]any); ok {
 							for i, name := range inspectorHeaderNames {
 								text, present := headers[name].(string)
-								if present && (clipped&(1<<i) != 0 || !safeInspectorHeader(sensitive, text)) {
+								if present && (clipped&(1<<i) != 0 || !safeInspectorHeader(sensitive, name, text)) {
 									changed = true
 									delete(headers, name)
 								}
