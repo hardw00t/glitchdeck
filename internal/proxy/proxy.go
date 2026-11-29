@@ -504,8 +504,30 @@ func (p *Proxy) ResetWith(fn func()) {
 	if report := p.options.SigningReport; report != nil {
 		report.MergeFrom(p.SigningSensitive())
 	}
-	p.resetSigningRegistry()
-	registerSigningKeys(p.cfg.Load(), p.SigningSensitive())
+	previous := p.SigningSensitive()
+	registry := new(signing.Sensitive)
+	cfg := p.cfg.Load()
+	if previous.Active() && len(cfg.Rules) != 0 {
+		data, _ := json.Marshal(cfg.Rules)
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		var values []string
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				break
+			}
+			switch value := token.(type) {
+			case string:
+				values = append(values, value)
+			case json.Number:
+				values = append(values, string(value))
+			}
+		}
+		registry.RetainMatchingFrom(previous, values)
+	}
+	registerSigningKeys(cfg, registry)
+	p.installSigningRegistry(registry)
 	if !p.closed {
 		p.ctx, p.cancel = context.WithCancel(context.Background())
 	}

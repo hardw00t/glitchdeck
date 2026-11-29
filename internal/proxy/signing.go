@@ -93,10 +93,10 @@ func (p *Proxy) signingEnabled() bool {
 }
 
 func (p *Proxy) signingPreview(body string, complete bool) string {
-	if !p.signingEnabled() {
+	if !p.signingEnabled() && !p.SigningSensitive().Active() {
 		return body
 	}
-	if !complete {
+	if !complete && p.signingEnabled() {
 		return ""
 	}
 	if sensitive := p.SigningSensitive(); sensitive.Active() {
@@ -136,6 +136,8 @@ const (
 	previewMetadataResponseHeaderShift       = previewMetadataRequestHeaderShift + len(inspectorHeaderNames)
 	previewMetadataProtected                 = uint32(1) << (previewMetadataResponseHeaderShift + len(inspectorHeaderNames))
 	previewMetadataRequestTrailersIncomplete = previewMetadataProtected << 1
+	previewMetadataSSEClipped                = previewMetadataRequestTrailersIncomplete << 1
+	previewMetadataSSE                       = previewMetadataSSEClipped << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
@@ -186,7 +188,10 @@ func scannablePreview(r *http.Request) (scannable, form, unambiguous bool) {
 }
 
 func (p *Proxy) resetSigningRegistry() {
-	registry := new(signing.Sensitive)
+	p.installSigningRegistry(new(signing.Sensitive))
+}
+
+func (p *Proxy) installSigningRegistry(registry *signing.Sensitive) {
 	if p.bus != nil {
 		p.bus.SetEventDataFilter(func(data json.RawMessage, metadata uint32) json.RawMessage {
 			return safeSigningEvent(registry, data, metadata)
@@ -197,7 +202,7 @@ func (p *Proxy) resetSigningRegistry() {
 
 func registerSigningKeys(cfg *fault.Config, registry *signing.Sensitive) {
 	for _, rule := range cfg.Rules {
-		if value, ok := rule.Fault.Params["signing"]; ok && rule.Enabled && rule.Fault.Type == "dup-webhook" {
+		if value, ok := rule.Fault.Params["signing"]; ok && rule.Fault.Type == "dup-webhook" {
 			if config, err := signing.Parse(value, "fault.params.signing"); err == nil {
 				config.ObserveSecret(registry)
 			}
@@ -318,6 +323,10 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						changed = true
 						v[key] = "[redacted]"
 					}
+				} else if key == "preview" && ok && metadata&previewMetadataSSE != 0 &&
+					(metadata&previewMetadataSSEClipped != 0 || !safeBodyPreview(sensitive, text)) {
+					changed = true
+					delete(v, key)
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
 					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeWSPreview(sensitive, text)) {
 						changed = true

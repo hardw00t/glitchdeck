@@ -187,9 +187,9 @@ func (h HTTP) validateSigning() error {
 }
 
 func missingStepSigning(name string, config *signing.Config) []Result {
-	message := signing.MissingSecret
-	if config.Validate("signing") == nil {
-		message += ": " + config.SecretEnv
+	message := signing.MissingSecret + ": [invalid environment variable]"
+	if config != nil && config.Validate("signing") == nil {
+		message = signing.MissingSecret + ": " + config.SecretEnv
 	}
 	return []Result{{Name: name, Failures: []string{message}}}
 }

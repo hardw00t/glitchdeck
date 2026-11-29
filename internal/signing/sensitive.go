@@ -1,10 +1,12 @@
 package signing
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -82,6 +84,85 @@ func (s *Sensitive) MergeFrom(other *Sensitive) {
 		if secretOverflow && !s.secretOverflow || digestOverflow && !s.digestOverflow {
 			s.secretOverflow = s.secretOverflow || secretOverflow
 			s.digestOverflow = s.digestOverflow || digestOverflow
+			s.revision++
+		}
+		s.mu.Unlock()
+	}
+}
+
+var retainedBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
+var retainedBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
+
+// RetainMatchingFrom carries observations that occur in retained configuration.
+func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
+	if other == nil || s == other {
+		return
+	}
+	other.mu.RLock()
+	defer other.mu.RUnlock()
+	retain := func(value string) {
+		for secret := range other.secrets {
+			if strings.Contains(value, secret) {
+				s.addSecret(secret)
+			}
+		}
+		for secret := range other.inheritedSecrets {
+			if strings.Contains(value, secret) {
+				s.addSecret(secret)
+			}
+		}
+		overflow := other.digestOverflow || other.inheritedDigestOverflow
+		if len(other.digests)+len(other.inheritedDigests) != 0 || overflow {
+			scanDigests(value, func(digest string) bool {
+				_, observed := other.digests[digest]
+				_, inherited := other.inheritedDigests[digest]
+				if observed || inherited || overflow {
+					s.addDigest(digest)
+				}
+				return false
+			})
+		}
+	}
+	var scratch [256]byte
+	buf := scratch[:]
+	for _, value := range values {
+		retain(value)
+		if strings.ContainsRune(value, '%') {
+			if decoded, err := url.PathUnescape(value); err == nil {
+				retain(decoded)
+			}
+		}
+		if strings.ContainsRune(value, '+') {
+			if decoded, err := url.QueryUnescape(value); err == nil {
+				retain(decoded)
+			}
+		}
+		// Export also screens Base64 representations of retained fields.
+		for value != "" {
+			match := retainedBase64Run.FindStringIndex(value)
+			if match == nil {
+				break
+			}
+			token := retainedBase64Alphabet.Replace(value[match[0]:match[1]])
+			value = value[match[1]:]
+			for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
+				part := token[offset:]
+				if len(part)%4 == 1 {
+					part = part[:len(part)-1]
+				}
+				if size := base64.RawStdEncoding.DecodedLen(len(part)); len(buf) < size {
+					buf = make([]byte, size)
+				}
+				if n, err := base64.RawStdEncoding.Decode(buf, []byte(part)); err == nil {
+					retain(string(buf[:n]))
+				}
+			}
+		}
+	}
+	if len(values) != 0 && other.secretOverflow {
+		s.mu.Lock()
+		if !s.secretOverflow {
+			s.secretOverflow = true
 			s.revision++
 		}
 		s.mu.Unlock()
@@ -225,6 +306,17 @@ func (s *Sensitive) matches(value string) bool {
 	if len(s.digests)+len(s.inheritedDigests) == 0 && !s.digestOverflow && !s.inheritedDigestOverflow {
 		return false
 	}
+	return scanDigests(value, func(digest string) bool {
+		if s.digestOverflow || s.inheritedDigestOverflow {
+			return true
+		}
+		_, observed := s.digests[digest]
+		_, inherited := s.inheritedDigests[digest]
+		return observed || inherited
+	})
+}
+
+func scanDigests(value string, match func(string) bool) bool {
 	for i, run := 0, 0; i < len(value); i++ {
 		c := value[i] | 32
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
@@ -232,17 +324,8 @@ func (s *Sensitive) matches(value string) bool {
 			continue
 		}
 		run++
-		if run >= 64 {
-			if s.digestOverflow || s.inheritedDigestOverflow {
-				return true
-			}
-			digest := strings.ToLower(value[i+1-64 : i+1])
-			if _, exists := s.digests[digest]; exists {
-				return true
-			}
-			if _, exists := s.inheritedDigests[digest]; exists {
-				return true
-			}
+		if run >= 64 && match(strings.ToLower(value[i+1-64:i+1])) {
+			return true
 		}
 	}
 	return false

@@ -446,7 +446,7 @@ func exportMapString(v reflect.Value) string {
 }
 
 func scanExportHeader(name, value, field string, redact bool, budget *scanBudget) (string, bool, error) {
-	class, err := classifyExportBody(value, "", "", "", "", field, budget, false)
+	class, err := classifyExportBody(value, "", "", "", "", field, budget, false, false)
 	if err == nil && (class.kind != exportCleanText || class.order != nil) {
 		err = &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}

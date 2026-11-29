@@ -68,7 +68,7 @@ func TestMissingSecretDiagnosticOnlyIncludesValidatedName(t *testing.T) {
 		t.Setenv(tc.name, "")
 		doc := Tape{Version: 2, Target: "demo", Script: []Step{{HTTP: &HTTP{Path: "/", Signing: &signing.Config{Scheme: "stripe", SecretEnv: tc.name}}}}}
 		var report RunReport
-		results, err := run(context.Background(), doc, "", "", &report, false)
+		results, err := run(context.Background(), doc, "", "", &report, false, false)
 		if err != nil || len(results) != 1 || len(results[0].Failures) != 1 {
 			t.Fatal("missing signing key did not produce a failure")
 		}

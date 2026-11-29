@@ -235,13 +235,17 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		if current == "stall" {
 			delay = stallMS
 		}
-		p.publish(gen, "sse_event", map[string]any{
+		metadata := previewMetadataSSE
+		if len(f.Data) > 120 {
+			metadata |= previewMetadataSSEClipped
+		}
+		p.publishWithMetadata(gen, "sse_event", map[string]any{
 			"seq": seq, "stream_id": stream, "run_id": run, "kind": frameKind,
 			"event_index": index, "ts_ms": time.Now().UnixMilli(), "t_rel_ms": time.Since(start).Milliseconds(),
 			"event": clip(p.signingPreview(eventName, true), 256), "id": id, "data_bytes": len(f.Data), "raw_bytes": len(f.Raw), "is_done": f.IsDone(),
 			"applied": current != "none", "fault_id": faultID,
 			"fault": kind, "action": current, "stall_ms": delay, "preview": clip(p.signingPreview(f.Data, false), 120), "provider": provider,
-		})
+		}, metadata)
 	}
 	inject := func() {
 		if provider == "auto" {

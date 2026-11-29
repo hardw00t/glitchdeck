@@ -21,10 +21,8 @@ func (c Config) Validate(path string) error {
 	if !envName.MatchString(c.SecretEnv) || strings.Contains(c.SecretEnv, "whsec_") || strings.Contains(c.SecretEnv, "sk_") || strings.Contains(c.SecretEnv, "rk_") || strings.Contains(c.SecretEnv, "pk_") {
 		return fmt.Errorf("%s.secret_env: must be a POSIX environment variable name, not a secret", path)
 	}
-	for _, pattern := range CredentialPatterns {
-		if pattern.Regexp.MatchString(c.SecretEnv) {
-			return fmt.Errorf("%s.secret_env: must be a POSIX environment variable name, not a secret", path)
-		}
+	if MatchesCredential(c.SecretEnv) {
+		return fmt.Errorf("%s.secret_env: must be a POSIX environment variable name, not a secret", path)
 	}
 	if c.Mode != "" && c.Mode != "fresh" && c.Mode != "preserve" {
 		return fmt.Errorf("%s.mode: must be fresh or preserve", path)

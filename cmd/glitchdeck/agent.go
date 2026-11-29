@@ -171,7 +171,7 @@ func execCommand(args []string) int {
 			code, e.ExitCode = "TAPE_IO", 3
 		}
 		e.Error = map[string]string{"code": code, "message": err.Error()}
-		e.Exec = &execrun.Exec{Cmd: f.Args(), LeakedPIDs: []int{}}
+		e.Exec = &execrun.Exec{LeakedPIDs: []int{}}
 		return emit(e)
 	}
 	if sep < 0 {

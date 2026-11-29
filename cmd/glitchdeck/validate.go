@@ -12,6 +12,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/cli"
 	"github.com/hardw00t/glitchdeck/internal/fault"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
@@ -55,23 +56,30 @@ func validateCommand(args []string) int {
 	} else {
 		for _, path := range files {
 			t, err := readValidationTape(path)
-			result := validationResult{File: path, OK: err == nil, Version: t.Version, Name: t.Name, Rules: len(t.Rules)}
+			result := validationResult{File: path, OK: err == nil, Version: t.Version, Name: validateLabel(t.Name), Rules: len(t.Rules)}
 			if err != nil {
 				ok = false
 				result.Error = err.Error()
+				if signing.MatchesCredential(result.Error) {
+					result.Error = "invalid tape: [redacted]"
+				}
 			}
 			if err == nil {
-				warn := func(rules []fault.Rule) {
-					for _, rule := range rules {
+				warn := func(location string, rules []fault.Rule) {
+					for index, rule := range rules {
 						status := fault.Int(rule.Fault.Params, "status", 429)
 						if rule.Fault.Type == "rate-limit" && fault.String(rule.Fault.Params, "provider", "none") == "anthropic" && status != 429 && status != 529 && status != 503 {
-							fmt.Fprintf(os.Stderr, "warning: rule %s: unusual Anthropic rate-limit status %d\n", rule.ID, status)
+							label := fmt.Sprintf("%s[%d]", location, index)
+							if rule.ID != "" && !signing.MatchesCredential(rule.ID) {
+								label += " (" + rule.ID + ")"
+							}
+							fmt.Fprintf(os.Stderr, "warning: rule %s: unusual Anthropic rate-limit status %d\n", label, status)
 						}
 					}
 				}
-				warn(t.Rules)
-				for _, change := range t.ConfigChanges {
-					warn(change.Rules)
+				warn("rules", t.Rules)
+				for i, change := range t.ConfigChanges {
+					warn(fmt.Sprintf("config_changes[%d].rules", i), change.Rules)
 				}
 			}
 			if *asJSON {
@@ -95,6 +103,13 @@ func validateCommand(args []string) int {
 		return 2
 	}
 	return 0
+}
+
+func validateLabel(label string) string {
+	if signing.MatchesCredential(label) {
+		return "[redacted]"
+	}
+	return label
 }
 
 func readValidationTape(path string) (tape.Tape, error) {

@@ -514,7 +514,7 @@ func serve(args []string, isDemo bool) int {
 	servers := []*http.Server{{Handler: handler}}
 	listeners := []net.Listener{ul}
 	if isDemo {
-		servers = append(servers, &http.Server{Handler: demo.New(), Protocols: demo.Protocols()})
+		servers = append(servers, &http.Server{Handler: demo.NewWithSigning(p.SigningSensitive), Protocols: demo.Protocols()})
 		listeners = append(listeners, appListener)
 	}
 	errs := make(chan error, len(servers)+1)
@@ -543,18 +543,10 @@ func serve(args []string, isDemo bool) int {
 			demoValue = demoURL
 		}
 		json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "ready", "proxy": "http://" + pl.Addr().String(), "ui": "http://" + ul.Addr().String(), "demo": demoValue, "tls": map[string]any{"enabled": *tlsEnabled, "ca_cert": certPath, "fingerprint": fingerprint}})
-		encoder := json.NewEncoder(os.Stdout)
 		eventsDone = make(chan struct{})
 		go func() {
 			defer close(eventsDone)
-			var lastID uint64
-			for event := range events {
-				if event.ID > lastID+1 {
-					_ = encoder.Encode(map[string]any{"type": "event_gap", "first_id": lastID + 1, "last_id": event.ID - 1})
-				}
-				_ = encoder.Encode(map[string]any{"type": "event", "event": event})
-				lastID = event.ID
-			}
+			writeJSONEvents(os.Stdout, bus, events)
 		}()
 	} else {
 		fmt.Printf("Proxy: http://%s\nUI: http://%s\n", pl.Addr(), ul.Addr())
@@ -598,6 +590,18 @@ func serve(args []string, isDemo bool) int {
 		json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "shutdown", "exit_code": code})
 	}
 	return code
+}
+
+func writeJSONEvents(w io.Writer, bus *telemetry.Bus, events <-chan telemetry.Event) {
+	encoder := json.NewEncoder(w)
+	var lastID uint64
+	for event := range events {
+		if event.ID > lastID+1 {
+			_ = encoder.Encode(map[string]any{"type": "event_gap", "first_id": lastID + 1, "last_id": event.ID - 1})
+		}
+		_ = encoder.Encode(map[string]any{"type": "event", "event": bus.Filter(event)})
+		lastID = event.ID
+	}
 }
 
 func browserCommand(goos, rawURL string) (string, []string) {

@@ -539,7 +539,7 @@ func scanExportBodyPayload(body, contentType, encoding, transfer, inheritedChars
 	if depth > 8 || len(body) > maxCassetteBody {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
-	class, err := classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field, budget, storedBase64)
+	class, err := classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field, budget, storedBase64, redact)
 	if err != nil {
 		return "", false, err
 	}

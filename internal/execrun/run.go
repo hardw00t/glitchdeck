@@ -255,7 +255,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if signingEnabled {
 		e.Exec.Cmd = []string{}
 	} else {
-		e.Exec.Cmd = o.Command
+		e.Exec.Cmd = reportCommand(o.Command)
 	}
 	warn := func(message string) {
 		if o.Mode == "record" {
@@ -342,20 +342,18 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		o.Grace = 5 * time.Second
 	}
 	var demoHandler http.Handler
+	var demoListener net.Listener
 	if replay && target == "demo" {
 		target = "http://127.0.0.1"
 	}
 	if !replay && target == "demo" {
-		al, e := net.Listen("tcp", "127.0.0.1:0")
+		var e error
+		demoListener, e = net.Listen("tcp", "127.0.0.1:0")
 		if e != nil {
 			return finish(3, "PROXY_START_FAILED", e)
 		}
-		defer al.Close()
-		demoHandler = demo.New()
-		app := &http.Server{Handler: demoHandler, Protocols: demo.Protocols()}
-		go app.Serve(al)
-		defer app.Close()
-		target = "http://" + al.Addr().String()
+		defer demoListener.Close()
+		target = "http://" + demoListener.Addr().String()
 	}
 	var parsed *url.URL
 	if target != "" {
@@ -400,6 +398,12 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		hosts.observe(event)
 	})
 	p = proxy.New(parsed, fault.Config{Seed: seed, Rules: t.Rules}, bus)
+	if demoListener != nil {
+		demoHandler = demo.NewWithSigning(p.SigningSensitive)
+		app := &http.Server{Handler: demoHandler, Protocols: demo.Protocols()}
+		go app.Serve(demoListener)
+		defer app.Close()
+	}
 	var frameErrors proxy.FrameErrorLog
 	p.OnOutcome = frameErrors.Observe
 	p.SetSeq(t.StartSeq)

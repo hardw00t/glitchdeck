@@ -282,7 +282,7 @@ func FuzzExportClassifierInvariant(f *testing.F) {
 			in.Cassettes = []Cassette{{Request: CassetteRequest{Method: "GET", Path: "/"}, Response: CassetteResponse{Status: 200, Body: body, BodyEncoding: bodyEncoding, Headers: headers}}}
 		}
 		budget := scanBudget{remaining: 64 << 20}
-		class, classErr := classifyExportBody(string(raw), contentType, encoding, "", "", field, &budget, storedBase64)
+		class, classErr := classifyExportBody(string(raw), contentType, encoding, "", "", field, &budget, storedBase64, false)
 		budget.remaining = 64 << 20
 		_, _, scanErr := scanExportBodyPayload(string(raw), contentType, encoding, "", "", field, false, 0, &budget, storedBase64)
 		out, err := PrepareExport(in, false)

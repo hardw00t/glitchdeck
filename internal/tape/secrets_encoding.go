@@ -157,7 +157,7 @@ func scanXMLScriptMarkup(body string, order utf16Order) (script, complete bool) 
 	}
 }
 
-func hasHTMLScriptMarkup(body string) bool {
+func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (bool, error) {
 	z := html.NewTokenizer(strings.NewReader(body))
 	var nesting [8]string
 	foreign := nesting[:0]
@@ -165,7 +165,11 @@ func hasHTMLScriptMarkup(body string) bool {
 		kind := z.Next()
 		switch kind {
 		case html.ErrorToken:
-			return false
+			return false, z.Err()
+		case html.TextToken:
+			if _, _, err := scanTextDepth(string(z.Text()), field, redact, 0, budget); err != nil {
+				return false, err
+			}
 		case html.EndTagToken:
 			tag, _ := z.TagName()
 			if n := len(foreign); n != 0 && string(tag) == foreign[n-1] {
@@ -182,21 +186,24 @@ func hasHTMLScriptMarkup(body string) bool {
 				z.NextIsNotRawText()
 			}
 			if name[strings.LastIndexByte(name, ':')+1:] == "script" {
-				return true
+				return true, nil
 			}
 			for more {
 				var attr, value []byte
 				attr, value, more = z.TagAttr()
 				name := string(attr)
 				if unsafeScriptAttribute(name[strings.LastIndexByte(name, ':')+1:], string(value)) {
-					return true
+					return true, nil
+				}
+				if _, _, err := scanTextDepth(string(value), field, redact, 0, budget); err != nil {
+					return false, err
 				}
 			}
 		}
 	}
 }
 
-func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64 bool) (exportBodyClass, error) {
+func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64, redact bool) (exportBodyClass, error) {
 	blocked := func() (exportBodyClass, error) {
 		return exportBodyClass{}, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
@@ -331,13 +338,16 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		if err != nil {
 			return exportBodyClass{}, err
 		}
-		if budget.protectSigning && !xmlMarkupMedia(result.media) &&
-			(result.media == "text/html" || strings.HasPrefix(strings.TrimLeft(result.text, "\ufeff \t\r\n"), "<")) {
+		if budget.protectSigning && htmlMarkup(result.media, result.text) {
 			if len(result.text) > budget.remaining {
 				return blocked()
 			}
 			budget.remaining -= len(result.text)
-			if hasHTMLScriptMarkup(result.text) {
+			script, err := hasHTMLScriptMarkup(result.text, field, budget, redact)
+			if err != nil && err != io.EOF {
+				return exportBodyClass{}, err
+			}
+			if script {
 				return exportBodyClass{}, &ExportBlockedError{Kind: "unscannable_script", Field: field}
 			}
 		}
@@ -345,6 +355,10 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		return result, nil
 	}
 	return blocked()
+}
+
+func htmlMarkup(media, text string) bool {
+	return !xmlMarkupMedia(media) && (media == "text/html" || strings.HasPrefix(strings.TrimLeft(text, "\ufeff \t\r\n"), "<"))
 }
 
 func textScanView(body string, params map[string]string, field string, budget *scanBudget) (string, utf16Order, error) {

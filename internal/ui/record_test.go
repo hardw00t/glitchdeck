@@ -212,8 +212,8 @@ func TestRecordingRedactsSemicolonParametersAndSensitiveSuffixes(t *testing.T) {
 		{"/?token=prefix;keep=value&x=y", "/?token=REDACTED&x=y"},
 		{"/?a=b;%53ig=private;other=z", "/?a=b;%53ig=REDACTED"},
 	} {
-		if got := redactQuery(tc.input); got != tc.want {
-			t.Errorf("redactQuery(%q) = %q, want %q", tc.input, got, tc.want)
+		if got := RedactQuery(tc.input); got != tc.want {
+			t.Errorf("RedactQuery(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
 }

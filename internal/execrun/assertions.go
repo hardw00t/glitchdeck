@@ -81,6 +81,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 			add(observedAssertion(a, t, events))
 			continue
 		}
+		informationalIncomplete := false
 		r := tape.Result{Name: a.Name, Failures: []string{}}
 		base := proxyURL
 		if a.Direct {
@@ -95,7 +96,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if password != "" && !a.Direct {
 			req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("glitchdeck:"+password)))
 		}
-		if a.Direct && (signingEnabled || registry != nil && registry().Active()) {
+		if a.Direct && (signingEnabled || registry != nil) {
 			// Installing a trace replaces net/http's aggregate 1xx header limit.
 			remaining := 10 << 20
 			count := 0
@@ -108,13 +109,22 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 							remaining -= len(name) + len(value) + 32
 						}
 					}
-					if remaining < 0 || count > 100 {
+					if remaining < 0 {
 						return fmt.Errorf("upstream informational headers exceed limit")
 					}
+					var sensitive *signing.Sensitive
 					if registry != nil {
-						if sensitive := registry(); sensitive != nil {
-							sensitive.ObserveHeader(http.Header(header))
+						sensitive = registry()
+					}
+					if count > 100 {
+						if signingEnabled || sensitive.Active() {
+							return fmt.Errorf("upstream informational headers exceed limit")
 						}
+						informationalIncomplete = true
+						return nil
+					}
+					if sensitive != nil {
+						sensitive.ObserveHeader(http.Header(header))
 					}
 					return nil
 				},
@@ -173,7 +183,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if len(a.JSONEq) > 0 {
 			if private && len(body) > 4<<20 {
 				r.Failures = append(r.Failures, "assertion response too large")
-			} else if redact || a.Direct && incomplete && (directTrailers || sensitive != nil && sensitive.Active()) {
+			} else if redact || a.Direct && (informationalIncomplete || incomplete && (directTrailers || sensitive != nil && sensitive.Active())) {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSONRedacted(body, a.JSONEq, sensitive)...)
 			} else {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSON(body, a.JSONEq, nil, sensitive)...)

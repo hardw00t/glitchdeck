@@ -51,7 +51,7 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	results, report, err := tape.RunWithReport(ctx, t, override)
+	results, report, err := tape.RunWithScreenedAssertions(ctx, t, override)
 	envelope := execrun.Envelope{FaultsTriggered: []any{}}
 	envelope.SetAppliedFaults(report.AppliedFaults)
 	addDiagnostics := func(result map[string]any) map[string]any {

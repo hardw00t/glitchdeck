@@ -265,7 +265,7 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 				for _, value := range v {
 					if _, err := url.Parse(value); err == nil {
 						target, _, _ := strings.Cut(value, "#")
-						if screened := redactQuery(target); screened != target {
+						if screened := RedactQuery(target); screened != target {
 							value = screened + value[len(target):]
 						}
 						clean = append(clean, value)
@@ -513,7 +513,7 @@ func (r *recorder) request(req proxy.Record) {
 			r.forwardWarning = true
 		}
 	}
-	req.Path, req.URL = redactQuery(req.Path), redactQuery(req.URL)
+	req.Path, req.URL = RedactQuery(req.Path), RedactQuery(req.URL)
 	requestPath := req.Path
 	host := ""
 	demoScheme := ""
@@ -582,7 +582,8 @@ func (r *recorder) request(req proxy.Record) {
 	r.trim()
 }
 
-func redactQuery(raw string) string {
+// RedactQuery removes sensitive query parameter values from a recorded URL or path.
+func RedactQuery(raw string) string {
 	base, query, ok := strings.Cut(raw, "?")
 	if !ok {
 		return raw

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"reflect"
@@ -249,7 +250,50 @@ func decode(r io.Reader, cassetteLimit, rawLimit int) (Tape, error) {
 	d := yaml.NewDecoder(bytes.NewReader(raw))
 	d.KnownFields(true)
 	if err := d.Decode(&t); err != nil {
-		return t, err
+		category := "invalid tape YAML schema"
+		var typeErr *yaml.TypeError
+		if errors.As(err, &typeErr) && len(typeErr.Errors) != 0 {
+			if text, ok := strings.CutPrefix(typeErr.Errors[0], "line "); ok {
+				number, detail, _ := strings.Cut(text, ": ")
+				var key, tag string
+				switch {
+				case strings.HasPrefix(detail, "field "):
+					if name, _, ok := strings.Cut(strings.TrimPrefix(detail, "field "), " not found in type "); ok {
+						key = name
+						category += " (unknown_field: unexpected field)"
+					}
+				case strings.HasPrefix(detail, "cannot unmarshal "):
+					tag, _, _ = strings.Cut(strings.TrimPrefix(detail, "cannot unmarshal "), " ")
+					if strings.HasSuffix(detail, " into uint64") {
+						category += " (expected uint64)"
+					}
+				}
+				if line, parseErr := strconv.Atoi(number); parseErr == nil && line > 0 {
+					column := 0
+					ambiguous := false
+					var findColumn func(*yaml.Node)
+					findColumn = func(node *yaml.Node) {
+						if ambiguous {
+							return
+						}
+						if node.Line == line && (key != "" && node.Kind == yaml.ScalarNode && node.Value == key ||
+							tag != "" && node.Kind != yaml.DocumentNode && node.ShortTag() == tag) {
+							ambiguous = column != 0
+							column = node.Column
+						}
+						for _, child := range node.Content {
+							findColumn(child)
+						}
+					}
+					findColumn(&doc)
+					if column > 0 && !ambiguous {
+						return t, fmt.Errorf("%s at line %d, column %d", category, line, column)
+					}
+					return t, fmt.Errorf("%s at line %d", category, line)
+				}
+			}
+		}
+		return t, errors.New(category)
 	}
 	if len(doc.Content) != 0 {
 		if err := checkDecodedSigning(doc.Content[0], t); err != nil {
@@ -678,29 +722,34 @@ func RunWithReport(ctx context.Context, t Tape, targetOverride string) ([]Result
 	return RunWithOptions(ctx, t, targetOverride, "")
 }
 
+// RunWithScreenedAssertions also screens recognized credentials in JSON mismatch values.
+func RunWithScreenedAssertions(ctx context.Context, t Tape, targetOverride string) ([]Result, RunReport, error) {
+	return runWithMode(ctx, t, targetOverride, "", false, false, true)
+}
+
 func RunWithOptions(ctx context.Context, t Tape, targetOverride, caDir string) ([]Result, RunReport, error) {
 	return RunWithTLS(ctx, t, targetOverride, caDir, false)
 }
 
 func RunWithTLS(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride bool) ([]Result, RunReport, error) {
-	return runWithMode(ctx, t, targetOverride, caDir, tlsOverride, false)
+	return runWithMode(ctx, t, targetOverride, caDir, tlsOverride, false, false)
 }
 
 func RunReplay(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride bool) ([]Result, RunReport, error) {
-	return runWithMode(ctx, t, targetOverride, caDir, tlsOverride, true)
+	return runWithMode(ctx, t, targetOverride, caDir, tlsOverride, true, false)
 }
 
-func runWithMode(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride, replay bool) ([]Result, RunReport, error) {
+func runWithMode(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride, replay, screenCredentials bool) ([]Result, RunReport, error) {
 	if err := validate(t); err != nil {
 		return nil, RunReport{}, err
 	}
 	t.TLSMITM = t.TLSMITM || tlsOverride
 	var report RunReport
-	results, err := run(ctx, t, targetOverride, caDir, &report, replay)
+	results, err := run(ctx, t, targetOverride, caDir, &report, replay, screenCredentials)
 	return results, report, err
 }
 
-func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunReport, replay bool) (results []Result, runErr error) {
+func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunReport, replay, screenCredentials bool) (results []Result, runErr error) {
 	if err := t.CheckSigningDebug(); err != nil {
 		return nil, err
 	}
@@ -733,18 +782,18 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		roots.AddCert(ca.Cert)
 	}
-	var app *httptest.Server
+	var app, secure *httptest.Server
+	var demoProxy *proxy.Proxy
 	isDemo := !replay && target == "demo"
 	if replay && target == "demo" && ca != nil {
 		demoTLS = "https://localhost"
 	}
 	if isDemo {
-		handler := demo.New()
+		handler := demo.NewWithSigning(func() *signing.Sensitive { return demoProxy.SigningSensitive() })
 		app = httptest.NewUnstartedServer(handler)
 		app.Config.Protocols = demo.Protocols()
-		app.Start()
 		defer app.Close()
-		target = app.URL
+		target = "http://" + app.Listener.Addr().String()
 		if ca != nil {
 			upstreamRoots, _ = x509.SystemCertPool()
 			if upstreamRoots == nil {
@@ -755,13 +804,12 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			if err != nil {
 				return nil, err
 			}
-			secure := httptest.NewUnstartedServer(handler)
+			secure = httptest.NewUnstartedServer(handler)
 			secure.TLS = &tls.Config{Certificates: []tls.Certificate{*cert}, NextProtos: []string{"h2", "http/1.1"}}
 			secure.Config.Protocols = demo.Protocols()
 			secure.Config.Protocols.SetHTTP2(true)
-			secure.StartTLS()
 			defer secure.Close()
-			demoTLS = secure.URL
+			demoTLS = "https://" + secure.Listener.Addr().String()
 		}
 	}
 	for _, a := range t.Assertions {
@@ -795,6 +843,13 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 	}
 	p := proxy.New(u, fault.Config{Seed: t.Seed, Rules: t.Rules}, telemetry.New())
+	demoProxy = p
+	if app != nil {
+		app.Start()
+	}
+	if secure != nil {
+		secure.StartTLS()
+	}
 	var frameErrors proxy.FrameErrorLog
 	var clippedDiagnostics [][2]int
 	faultResultsAt := -1
@@ -1079,6 +1134,23 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			for k, v := range s.HTTP.Headers {
 				req.Header.Set(k, v)
 			}
+			p.SigningSensitive().ObserveHeader(req.Header)
+			remaining := 10 << 20
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+					remaining -= 32
+					for name, values := range header {
+						for _, value := range values {
+							remaining -= len(name) + len(value) + 32
+						}
+					}
+					if remaining < 0 {
+						return errors.New("upstream informational headers exceed limit")
+					}
+					p.SigningSensitive().ObserveHeader(http.Header(header))
+					return nil
+				},
+			}))
 			tr, e := replayTransport(req, serverURL, s.HTTP.URL != "", s.HTTP.Proto, roots)
 			if e != nil {
 				return nil, fmt.Errorf("step %s: %w", s.Name, e)
@@ -1183,6 +1255,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 			transportFailure := false
 			if e == nil {
+				p.SigningSensitive().ObserveHeader(resp.Header)
 				transportFailure = resp.Header.Get(proxy.TransportErrorHeader) != ""
 				if (s.HTTP.Proto == "h2" || s.HTTP.Proto == "h2c") && resp.ProtoMajor != 2 {
 					resp.Body.Close()
@@ -1192,6 +1265,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 					return nil, fmt.Errorf("step %s: expected HTTP/2, got %s", s.Name, resp.Proto)
 				}
 				_, e = io.Copy(io.Discard, resp.Body)
+				if e == nil {
+					p.SigningSensitive().ObserveHeader(resp.Trailer)
+				}
 				resp.Body.Close()
 			}
 			if cancelSign != nil {
@@ -1306,7 +1382,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	outcomeMu.Unlock()
 	results = make([]Result, 0, len(t.Assertions))
-	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redactDiagnostics}
+	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redactDiagnostics, screenCredentials: screenCredentials}
 	diagnostics.onClip = func(index int) {
 		clippedDiagnostics = append(clippedDiagnostics, [2]int{len(results), index})
 	}
@@ -1393,7 +1469,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 			if e != nil {
 				message := "invalid JSON response"
-				if !redactDiagnostics && !p.SigningSensitive().Matches(e.Error()) {
+				if !redactDiagnostics && !p.SigningSensitive().Matches(e.Error()) && !(screenCredentials && signing.MatchesCredential(e.Error())) {
 					message += ": " + e.Error()
 				}
 				result.Failures = append(result.Failures, message)
@@ -1475,33 +1551,38 @@ func checkAssertionJSON(body []byte, expected map[string]any, keys []string, red
 const assertionDiagnosticBudget = 64 << 10
 
 type assertionDiagnostics struct {
-	remaining int
-	redact    bool
-	sensitive *signing.Sensitive
-	onClip    func(int)
-	offset    int
+	remaining         int
+	redact            bool
+	sensitive         *signing.Sensitive
+	screenCredentials bool
+	onClip            func(int)
+	offset            int
 }
 
-func assertionValueMatches(sensitive *signing.Sensitive, value any) bool {
+func assertionValueMatches(matches func(string) bool, value any) bool {
 	switch v := value.(type) {
 	case string:
-		return sensitive.Matches(v)
+		return matches(v)
 	case json.Number:
-		return sensitive.Matches(string(v))
+		return matches(string(v))
 	case map[string]any:
 		for key, item := range v {
-			if sensitive.Matches(key) || assertionValueMatches(sensitive, item) {
+			if matches(key) || assertionValueMatches(matches, item) {
 				return true
 			}
 		}
 	case []any:
 		for _, item := range v {
-			if assertionValueMatches(sensitive, item) {
+			if assertionValueMatches(matches, item) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func (d *assertionDiagnostics) matches(value string) bool {
+	return d.sensitive.Matches(value) || d.screenCredentials && signing.MatchesCredential(value)
 }
 
 func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]any, keys []string) []string {
@@ -1538,12 +1619,16 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 		}
 		label := k
 		var hideActual, hideExpected bool
-		if d.sensitive.Active() {
-			if d.sensitive.Matches(label) {
-				label = "REDACTED"
+		marker := "REDACTED"
+		if d.screenCredentials && !d.redact {
+			marker = "[redacted]"
+		}
+		if d.screenCredentials || d.sensitive.Active() {
+			if d.matches(label) {
+				label = marker
 			}
-			hideActual = assertionValueMatches(d.sensitive, got)
-			hideExpected = assertionValueMatches(d.sensitive, en)
+			hideActual = assertionValueMatches(d.matches, got)
+			hideExpected = assertionValueMatches(d.matches, en)
 		}
 		if d.redact {
 			if d.onClip != nil && len(label) > diagnosticPreviewLimit {
@@ -1564,12 +1649,12 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 		}
 		gb := []byte("<missing>")
 		if hideActual {
-			gb = []byte("REDACTED")
+			gb = []byte(marker)
 		} else if present {
 			gb, _ = json.Marshal(got)
 		}
 		if hideExpected {
-			eb = []byte("REDACTED")
+			eb = []byte(marker)
 		}
 		failure := fmt.Sprintf("%s: expected %s, got %s", diagnosticPreview(label), diagnosticPreview(string(eb)), diagnosticPreview(string(gb)))
 		if len(failure) > d.remaining {

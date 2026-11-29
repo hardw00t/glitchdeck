@@ -432,8 +432,6 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 				return fail("INVALID_TARGET", e.Error()), nil
 			}
 			s.appListener = l
-			s.app = &http.Server{Handler: demo.New(), Protocols: demo.Protocols()}
-			go s.app.Serve(l)
 			target = "http://" + l.Addr().String()
 		}
 		u, e := proxy.ParseTarget(target)
@@ -450,6 +448,10 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		s.bus = telemetry.New()
 		s.p = proxy.New(u, cfg, s.bus)
 		s.p.SetOptions(proxy.Options{Demo: s.isDemo})
+		if s.isDemo {
+			s.app = &http.Server{Handler: demo.NewWithSigning(s.p.SigningSensitive), Protocols: demo.Protocols()}
+			go s.app.Serve(s.appListener)
+		}
 		s.target = target
 		s.proxyURL = "http://" + l.Addr().String()
 		if a.Record {

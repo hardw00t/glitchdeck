@@ -208,6 +208,8 @@ func (c *control) demoGRPC(w http.ResponseWriter, r *http.Request) {
 	c.authenticateProxy(req)
 	t := &http.Transport{Protocols: proxy.H2CProtocols(), DisableCompression: true}
 	defer t.CloseIdleConnections()
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
 	result := map[string]any{"grpc_status": nil, "grpc_message": "", "h2_error": "", "http_status": 0}
 	resp, err := t.RoundTrip(req)
 	if err == nil {
@@ -224,7 +226,13 @@ func (c *control) demoGRPC(w http.ResponseWriter, r *http.Request) {
 			if status, err := strconv.Atoi(get("Grpc-Status")); err == nil {
 				result["grpc_status"] = status
 			}
-			result["grpc_message"] = grpcwire.DecodeMessage(get("Grpc-Message"))
+			message := grpcwire.DecodeMessage(get("Grpc-Message"))
+			matches := registry.Matches(message)
+			_, currentRevision := registry.State()
+			if matches || registry != c.p.SigningSensitive() || revision != currentRevision {
+				message = "REDACTED"
+			}
+			result["grpc_message"] = message
 		}
 	}
 	if err != nil {
