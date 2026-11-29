@@ -416,8 +416,27 @@ func (p *Proxy) retireUnprotectedTransportsLocked() {
 	for i := range 8 {
 		if p.transports[i] != nil {
 			p.transports[i].CloseIdleConnections()
+			p.retiredTransports = append(p.retiredTransports, p.transports[i])
 			p.transports[i] = nil
 		}
+	}
+}
+
+func (p *Proxy) retireAllTransportsLocked() {
+	for i, t := range p.transports {
+		if t != nil {
+			t.CloseIdleConnections()
+			p.retiredTransports = append(p.retiredTransports, t)
+			p.transports[i] = nil
+		}
+	}
+}
+
+// A connection that was in use when its transport was retired returns to
+// that transport's idle pool afterwards; close it once the request ends.
+func (p *Proxy) closeRetiredIdleLocked() {
+	for _, t := range p.retiredTransports {
+		t.CloseIdleConnections()
 	}
 }
 

@@ -264,6 +264,7 @@ type Proxy struct {
 	interceptedEmpty      atomic.Int64
 	bus                   *telemetry.Bus
 	transports            [16]*http.Transport
+	retiredTransports     []*http.Transport
 	gate                  sync.Mutex
 	admission             sync.Mutex
 	resetBarrier          sync.RWMutex
@@ -382,8 +383,7 @@ func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
 	}) {
 		p.mu.Lock()
 		if !p.signingConfigured.Swap(true) {
-			closeIdleTransports(p.transports)
-			p.transports = [16]*http.Transport{}
+			p.retireAllTransportsLocked()
 		}
 		p.mu.Unlock()
 	}
@@ -497,6 +497,8 @@ func (p *Proxy) ResetWith(fn func()) {
 	p.mu.Lock()
 	closeIdleTransports(p.transports)
 	p.transports = [16]*http.Transport{}
+	p.closeRetiredIdleLocked()
+	p.retiredTransports = nil
 	if err, ok := p.cassetteFailure.(*CassetteError); ok {
 		method, path := p.screenCassetteRequest(err.Method, err.Path)
 		if method != err.Method || path != err.Path {
@@ -590,6 +592,7 @@ func (p *Proxy) finishPending() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.active--
+	p.closeRetiredIdleLocked()
 	if p.active == 0 {
 		close(p.done)
 	}
@@ -599,6 +602,7 @@ func (p *Proxy) finishReplay() {
 	p.mu.Lock()
 	p.pending--
 	p.active--
+	p.closeRetiredIdleLocked()
 	if p.active == 0 {
 		close(p.done)
 	}
