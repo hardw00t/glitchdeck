@@ -146,7 +146,7 @@ An explicit `Proxy::https` does not automatically honor `NO_PROXY` or `--no-prox
 glitchdeck test --mode replay examples/tapes/your-app-openai-sse-cassette.tape.yaml
 ```
 
-Exports block when the [secret scanner](docs/v2.3.0.md) finds a supported credential pattern. To replace matches with `REDACTED` and rescan, use `--redact-secrets` in record mode or the matching console/MCP export option. Review tapes before sharing: this is a fixed pattern set, not a guarantee that every credential is removed.
+Exports block when the [secret scanner](CHANGELOG.md#export-secret-gate) finds a supported credential pattern. To replace matches with `REDACTED` and rescan, use `--redact-secrets` in record mode or the matching console/MCP export option. Review tapes before sharing: this is a fixed pattern set, not a guarantee that every credential is removed.
 
 Export checks include recognizable compressed payloads inside Base64 and credential patterns split by HTML or XML markup or calendar line folding. An export is blocked if recognized compressed content cannot be fully inspected within the scan limits.
 
@@ -188,7 +188,7 @@ glitchdeck exec --tape examples/tapes/your-app-anthropic-sse-cut.tape.yaml --jso
   curl -q -fsSN --max-time 5 -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" -d '\''{"model":"local","max_tokens":32,"messages":[{"role":"user","content":"Hi"}],"stream":true}'\'' "$ANTHROPIC_BASE_URL/v1/messages"'
 ```
 
-These tapes close cleanly after three events. **Your SDK may not raise:** in [loopback SDK tests](docs/v2.2.0.md), OpenAI returned `"tok0 tok1 tok2"` with `error: null`, and Anthropic returned `stop_reason: null`. Assert a successful `finish_reason` or `stop_reason` in your application; a clean HTTP close can make curl exit 0. The tape's `min_applied: 1` expectation fails if the fault did not fire. A non-zero `exec` can have other causes and is not proof it fired. For Python or Node SDKs, replace curl with your app command and use the exported base URL (or configure the SDK explicitly). Use a model and credentials accepted by your service.
+These tapes close cleanly after three events. **Your SDK may not raise:** in [loopback SDK tests](CHANGELOG.md#loopback-sdk-smoke-tests), OpenAI returned `"tok0 tok1 tok2"` with `error: null`, and Anthropic returned `stop_reason: null`. Assert a successful `finish_reason` or `stop_reason` in your application; a clean HTTP close can make curl exit 0. The tape's `min_applied: 1` expectation fails if the fault did not fire. A non-zero `exec` can have other causes and is not proof it fired. For Python or Node SDKs, replace curl with your app command and use the exported base URL (or configure the SDK explicitly). Use a model and credentials accepted by your service.
 
 | Stream fault or parameter | Use |
 | --- | --- |
