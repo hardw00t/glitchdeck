@@ -40,7 +40,7 @@ var secretPatterns = []struct {
 // PrepareExport scans the tape without exposing secret values in errors.
 func PrepareExport(t Tape, redact bool) (Tape, error) {
 	remaining := 32 << 20
-	if err := boundExport(reflect.ValueOf(t), &remaining, 0); err != nil {
+	if err := boundExport(reflect.ValueOf(t), &remaining, 0, nil); err != nil {
 		return Tape{}, err
 	}
 	budget := 64 << 20
@@ -66,10 +66,16 @@ func PrepareExport(t Tape, redact bool) (Tape, error) {
 			return Tape{}, err
 		}
 	}
+	if t.signingSensitive.Active() {
+		remaining = 32 << 20
+		if err := boundExport(reflect.ValueOf(out), &remaining, 0, t.signingSensitive.Matches); err != nil {
+			return Tape{}, err
+		}
+	}
 	return out, nil
 }
 
-func boundExport(v reflect.Value, remaining *int, depth int) error {
+func boundExport(v reflect.Value, remaining *int, depth int, sensitive func(string) bool) error {
 	if depth > 64 {
 		return unsupportedBody("$")
 	}
@@ -82,35 +88,50 @@ func boundExport(v reflect.Value, remaining *int, depth int) error {
 	}
 	switch v.Kind() {
 	case reflect.String:
+		if sensitive != nil && sensitive(v.String()) {
+			return &ExportBlockedError{Kind: "signing_material", Field: "$"}
+		}
 		*remaining -= v.Len()
 		if *remaining < 0 {
 			return unsupportedBody("$")
 		}
 	case reflect.Interface, reflect.Pointer:
 		if !v.IsNil() {
-			return boundExport(v.Elem(), remaining, depth+1)
+			return boundExport(v.Elem(), remaining, depth+1, sensitive)
 		}
 	case reflect.Struct:
+		if sensitive != nil && v.Type() == reflect.TypeFor[CassetteResponse]() {
+			response := v.Interface().(CassetteResponse)
+			if response.BodyEncoding == "base64" {
+				body, err := response.Bytes()
+				if err == nil && sensitive(string(body)) {
+					return &ExportBlockedError{Kind: "signing_material", Field: "$.cassettes"}
+				}
+			}
+		}
 		for i := 0; i < v.NumField(); i++ {
 			if v.Type().Field(i).IsExported() {
-				if err := boundExport(v.Field(i), remaining, depth+1); err != nil {
+				if err := boundExport(v.Field(i), remaining, depth+1, sensitive); err != nil {
 					return err
 				}
 			}
 		}
 	case reflect.Slice, reflect.Array:
+		if sensitive != nil && v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 && sensitive(string(v.Bytes())) {
+			return &ExportBlockedError{Kind: "signing_material", Field: "$"}
+		}
 		for i := 0; i < v.Len(); i++ {
-			if err := boundExport(v.Index(i), remaining, depth+1); err != nil {
+			if err := boundExport(v.Index(i), remaining, depth+1, sensitive); err != nil {
 				return err
 			}
 		}
 	case reflect.Map:
 		iter := v.MapRange()
 		for iter.Next() {
-			if err := boundExport(iter.Key(), remaining, depth+1); err != nil {
+			if err := boundExport(iter.Key(), remaining, depth+1, sensitive); err != nil {
 				return err
 			}
-			if err := boundExport(iter.Value(), remaining, depth+1); err != nil {
+			if err := boundExport(iter.Value(), remaining, depth+1, sensitive); err != nil {
 				return err
 			}
 		}

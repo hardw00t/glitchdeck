@@ -65,6 +65,7 @@ type Tape struct {
 
 	// Only PrepareExport can authorize a marker for its in-memory result.
 	exportGeneratedMarkers bool
+	signingSensitive       *signing.Sensitive
 }
 type ConfigChange struct {
 	BeforeSeq uint64       `yaml:"before_seq" json:"before_seq"`
@@ -247,6 +248,11 @@ func decode(r io.Reader, cassetteLimit, rawLimit int) (Tape, error) {
 	if err := d.Decode(&t); err != nil {
 		return t, err
 	}
+	if len(doc.Content) != 0 {
+		if err := checkDecodedSigning(doc.Content[0], t); err != nil {
+			return t, err
+		}
+	}
 	if len(raw) > cassetteLimit && t.Version == 3 {
 		return t, fmt.Errorf("tape exceeds input limit")
 	}
@@ -358,6 +364,9 @@ func validCassetteHost(host string) bool {
 func validate(t Tape) error {
 	if t.Version != 1 && t.Version != 2 && t.Version != 3 {
 		return fmt.Errorf("unsupported tape version %d", t.Version)
+	}
+	if t.Version == 1 && t.HasSigning() {
+		return fmt.Errorf("signing requires version: 2 or later")
 	}
 	if t.Version < 3 && (len(t.Cassettes) != 0 || len(t.IgnoreJSONPaths) != 0) {
 		return fmt.Errorf("new keys require version: 3")
@@ -807,7 +816,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		opts.CassetteUpstream = t.CassetteUpstream()
 	}
 	p.SetOptions(opts)
-	redactDiagnostics := t.usesSigning()
+	redactDiagnostics := t.HasSigning()
 	transportError := func(err error) error {
 		if redactDiagnostics {
 			return errors.New("transport failure on signing-enabled tape")
@@ -1056,7 +1065,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				// Fresh signatures are bound to this delivery, not to any redirect.
 				req.Close = true
 				stepClient.CheckRedirect = client.CheckRedirect
-				if !c.Apply(req.Header, []byte(s.HTTP.Body)) {
+				if !c.Apply(req.Header, []byte(s.HTTP.Body), p.SigningSensitive()) {
 					tr.CloseIdleConnections()
 					return []Result{{Name: s.Name, Failures: []string{signing.MissingSecret + ": " + c.SecretEnv}}}, nil
 				}

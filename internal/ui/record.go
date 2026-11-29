@@ -12,6 +12,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
@@ -80,8 +81,7 @@ type recorder struct {
 	target                string
 	ignoreJSONPaths       []string
 	bodyMatcher           tape.BodyMatcher
-	replayDigests         map[string]struct{}
-	replayDigestOverflow  bool
+	signingSensitive      *signing.Sensitive
 }
 
 // Recording captures traffic and configuration changes from a single proxy.
@@ -144,7 +144,7 @@ func (r *recorder) attach(p *proxy.Proxy) {
 	p.ShouldCaptureBody = r.shouldCaptureBody
 	p.ShouldCaptureResponse = r.shouldCaptureResponse
 	p.OnResponse = r.response
-	p.OnReplayDigest = r.replayDigest
+	r.signingSensitive = p.SigningSensitive()
 	p.ReserveResponseBytes = r.reserveResponseBytes
 	p.ReserveRequestBytes = r.reserveRequestBytes
 	p.OnClientFrame = r.clientFrame
@@ -251,18 +251,12 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			if strings.Contains(name, "secret") || strings.Contains(name, "token") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature") {
 				continue
 			}
-			if r.hasBareReplayDigest(k) {
-				continue
-			}
 			headers[k] = strings.Join(v, ", ")
-			if r.hasBareReplayDigest(headers[k]) {
-				headers[k] = "REDACTED"
-			}
 			e.bytes += len(k) + len(headers[k])
 			r.bytes += len(k) + len(headers[k])
 		}
 		e.cassette.Response = tape.NewCassetteResponse(res.Status, headers, res.Body, res.Truncated)
-		e.cassette.Response.UnscannableEncoding = res.UnscannableEncoding || res.FilteredRepresentation && len(res.Body) != 0 || r.hasBareReplayDigest(string(res.Body))
+		e.cassette.Response.UnscannableEncoding = res.UnscannableEncoding || res.FilteredRepresentation && len(res.Body) != 0
 		size := len(e.cassette.Response.Body)
 		e.bytes += size
 		r.bytes += size
@@ -294,7 +288,6 @@ func (r *recorder) clear() {
 	r.config = fault.Config{}
 	r.changes = nil
 	r.incompleteReason = ""
-	r.replayDigests, r.replayDigestOverflow = nil, false
 	r.lastFrame = time.Time{}
 	r.bodyTruncated, r.droppedEntries, r.pendingBodies = false, 0, 0
 	if r.responseReservations == nil {
@@ -481,10 +474,6 @@ func (r *recorder) request(req proxy.Record) {
 		}
 	}
 	req.Path, req.URL = redactQuery(req.Path), redactQuery(req.URL)
-	if r.hasBareReplayDigest(req.Path) || r.hasBareReplayDigest(req.URL) {
-		req.Path, req.URL = "/REDACTED", ""
-		r.markIncomplete("a recorded request URL contained signing material")
-	}
 	requestPath := req.Path
 	host := ""
 	demoScheme := ""
@@ -516,10 +505,12 @@ func (r *recorder) request(req proxy.Record) {
 	} else {
 		e.http = &tape.HTTP{Method: req.Method, Path: req.Path, URL: req.URL, Proto: req.Proto, Body: string(req.Body),
 			UnscannableEncoding: req.UnscannableEncoding || req.FilteredRepresentation && len(req.Body) != 0}
-		e.http.UnscannableEncoding = e.http.UnscannableEncoding || r.hasBareReplayDigest(e.http.Body)
 		e.http.Signing = req.Signing
 		if req.Signing != nil {
 			e.bytes += len(req.Signing.SecretEnv) + len(req.Signing.Scheme) + len(req.Signing.Mode)
+			if req.Signing.Mode == "preserve" {
+				r.markIncomplete("a preserved Stripe signature cannot be recorded for playback")
+			}
 		}
 		e.cassette = &tape.Cassette{Request: tape.CassetteRequest{Method: req.Method, Path: requestPath, Host: host}}
 		if req.URL != "" {
@@ -536,16 +527,10 @@ func (r *recorder) request(req proxy.Record) {
 				strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature") {
 				continue
 			}
-			if r.hasBareReplayDigest(k) {
-				continue
-			}
 			if e.http.Headers == nil {
 				e.http.Headers = make(map[string]string)
 			}
 			e.http.Headers[k] = strings.Join(v, ", ")
-			if r.hasBareReplayDigest(e.http.Headers[k]) {
-				e.http.Headers[k] = "REDACTED"
-			}
 			e.bytes += len(k) + len(e.http.Headers[k])
 		}
 	}
@@ -718,6 +703,7 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 		Truncated: r.bodyTruncated || r.droppedEntries != 0, DroppedEntries: r.droppedEntries,
 		Script: make([]tape.Step, 0, len(entries)),
 	}
+	doc = doc.WithSigningProtection(r.signingSensitive)
 	doc.Target = r.target
 	if r.started.IsZero() {
 		if v2Rules(doc.Rules) {
@@ -759,10 +745,10 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 			doc.Version, doc.TLSMITM = 2, true
 		}
 		if e.http != nil {
-			if e.http.URL != "" || e.http.Proto != "" || e.sse {
+			if e.http.URL != "" || e.http.Proto != "" || e.http.Signing != nil || e.sse {
 				doc.Version = 2
 			}
-			if e.sse {
+			if e.sse && e.http.Signing == nil {
 				h := e.http
 				step.HTTP = nil
 				step.Stream = &tape.Stream{Method: h.Method, Path: h.Path, URL: h.URL, Proto: h.Proto, Headers: h.Headers, Body: h.Body, UnscannableEncoding: h.UnscannableEncoding}
@@ -861,6 +847,9 @@ func cassetteKeysOverlap(a, b tape.CassetteRequest) bool {
 
 func v2Rules(rules []fault.Rule) bool {
 	for _, r := range rules {
+		if _, exists := r.Fault.Params["signing"]; exists {
+			return true
+		}
 		switch r.Fault.Type {
 		case "sse-glitch", "grpc-glitch", "h2-glitch":
 			return true

@@ -273,7 +273,7 @@ type Proxy struct {
 	ShouldCaptureBody     func(uint64) bool
 	ShouldCaptureResponse func(uint64) bool
 	OnResponse            func(ResponseRecord)
-	OnReplayDigest        func(string)
+	signingSensitive      signing.Sensitive
 	ReserveResponseBytes  func(uint64, int) int
 	ReserveRequestBytes   func(uint64, int) int
 	OnClientFrame         func(uint64, []byte)
@@ -588,7 +588,7 @@ func (p *Proxy) publish(gen uint64, kind string, v any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if gen == p.generation && p.bus != nil {
-		p.bus.Publish(kind, v)
+		p.bus.Publish(kind, p.safeSigningEvent(v))
 	}
 }
 func (p *Proxy) outcome(gen uint64, o Outcome) {
@@ -708,6 +708,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.authorize(w, r, tunnel || r.URL.IsAbs()) {
 		return
 	}
+	p.signingSensitive.ObserveHeader(r.Header)
 	if seen := MetaFrom(r.Context()).innerSeen; seen != nil {
 		seen.Store(true)
 	}
@@ -828,6 +829,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.options.OnAdmission(seq, r.Method, r.URL.RequestURI(), host)
 	}
 	p.admission.Unlock()
+	var requestSigning signing.Config
+	if value, exists := params["signing"]; kind == "dup-webhook" && exists {
+		if c, err := signing.Parse(value, "fault.params.signing"); err == nil {
+			requestSigning = c
+			c.ObserveSecret(p.SigningSensitive())
+		}
+	}
 	if rule != nil && !ws {
 		p.countRule(gen, rule, "matched", "")
 		if skip != "" {
@@ -957,10 +965,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec := Record{Seq: seq, Method: recordMethod, Path: r.URL.RequestURI(), Header: headers, Body: captured,
 			WebSocket: ws, SSE: isSSE, At: start, Proto: recordProto, UnrecordableBody: missing, BodyTruncated: truncated,
 			BodyCaptureStarted: capturing, MITM: meta.MITM, HasTrailers: hasTrailers, AssertionProbe: r.Context().Value(probeKey{}) == true, FilteredRepresentation: representationRemoved(r.Header, headers, unsafeEncoding), UnscannableEncoding: unsafeEncoding && len(captured) != 0}
-		if kind == "dup-webhook" && freshReplay(params) && headers.Get("Stripe-Signature") != "" {
-			if c, err := signing.Parse(params["signing"], "fault.params.signing"); err == nil {
-				rec.Signing = &c
-			}
+		if requestSigning.Scheme != "" && headers.Get("Stripe-Signature") != "" {
+			c := requestSigning
+			rec.Signing = &c
 		}
 		if r.URL.IsAbs() {
 			rec.URL = r.URL.String()

@@ -2,6 +2,7 @@ package tape
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
@@ -14,6 +15,8 @@ func checkSigning(root *yaml.Node) error {
 	type visit struct {
 		node       *yaml.Node
 		path       string
+		owner      *yaml.Node
+		shadowed   bool
 		dup, merge bool
 	}
 	seen := make(map[visit]bool)
@@ -36,7 +39,9 @@ func checkSigning(root *yaml.Node) error {
 				}
 			}
 			for _, item := range n.Content {
-				if err := walk(visit{item, path, v.dup, v.merge}); err != nil {
+				next := v
+				next.node, next.path = item, path
+				if err := walk(next); err != nil {
 					return err
 				}
 			}
@@ -48,17 +53,29 @@ func checkSigning(root *yaml.Node) error {
 			for i := 0; i < len(n.Content); i += 2 {
 				key, value := n.Content[i], n.Content[i+1]
 				if isYAMLMerge(key) {
-					if err := walk(visit{value, v.path, v.dup, true}); err != nil {
+					next := v
+					next.node, next.merge = value, true
+					if next.owner == nil {
+						next.owner = n
+					}
+					if err := walk(next); err != nil {
 						return err
 					}
 					continue
 				}
 				name := signingYAMLString(key)
+				shadowed := v.shadowed || v.owner != nil && v.path != "?" && yamlField(v.owner, name) != value
+				if name == "params" && (v.path == "rules[].fault" || v.path == "config_changes[].rules[].fault") && unaliasSigningNode(value).Kind != yaml.MappingNode {
+					return fmt.Errorf("%s.params: expected a mapping", v.path)
+				}
 				if name == "signing" {
 					if v.path != "script[].http" && !(v.dup && (v.path == "rules[].fault.params" || v.path == "config_changes[].rules[].fault.params")) {
 						return fmt.Errorf("signing: only allowed at script[].http.signing or dup-webhook fault.params.signing")
 					}
 					path := v.path + ".signing"
+					if shadowed {
+						return fmt.Errorf("%s: signing cannot be shadowed by a YAML merge", path)
+					}
 					if foundSigning {
 						return fmt.Errorf("%s: duplicate field", path)
 					}
@@ -82,7 +99,7 @@ func checkSigning(root *yaml.Node) error {
 					(v.path == "rules[].fault" || v.path == "config_changes[].rules[].fault") && name == "params":
 					path = v.path + "." + name
 				}
-				if err := walk(visit{value, path, v.dup, false}); err != nil {
+				if err := walk(visit{node: value, path: path, dup: v.dup, shadowed: shadowed}); err != nil {
 					return err
 				}
 			}
@@ -159,38 +176,93 @@ func (h HTTP) validateSigning() error {
 	return nil
 }
 
-func (t Tape) usesSigning() bool {
+func (t Tape) HasSigning() bool {
 	for _, step := range t.Script {
 		if step.HTTP != nil && step.HTTP.Signing != nil {
 			return true
 		}
 	}
-	return t.hasReplaySigning(false)
+	return hasSigningRules(t.Rules) || slices.ContainsFunc(t.ConfigChanges, func(c ConfigChange) bool {
+		return hasSigningRules(c.Rules)
+	})
 }
 
-func (t Tape) HasFreshReplaySigning() bool {
-	return t.hasReplaySigning(true)
-}
-
-func (t Tape) hasReplaySigning(freshOnly bool) bool {
-	hasSigning := func(rules []fault.Rule) bool {
-		for _, rule := range rules {
-			if value, ok := rule.Fault.Params["signing"]; ok {
-				fields, _ := value.(map[string]any)
-				if !freshOnly || fields["mode"] != "preserve" {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if hasSigning(t.Rules) {
-		return true
-	}
-	for _, change := range t.ConfigChanges {
-		if hasSigning(change.Rules) {
+func hasSigningRules(rules []fault.Rule) bool {
+	for _, rule := range rules {
+		if _, ok := rule.Fault.Params["signing"]; ok {
 			return true
 		}
 	}
 	return false
+}
+
+// WithSigningProtection keeps the capture's export guard out of the tape format.
+func (t Tape) WithSigningProtection(sensitive *signing.Sensitive) Tape {
+	t.signingSensitive = sensitive
+	return t
+}
+
+// Compare effective YAML options with the values used by the typed runtime.
+func checkDecodedSigning(root *yaml.Node, t Tape) error {
+	match := func(node *yaml.Node, actual *signing.Config, path string) error {
+		if node == nil && actual == nil {
+			return nil
+		}
+		if node != nil && actual != nil {
+			var config signing.Config
+			if node.Decode(&config) == nil && config == *actual {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s: signing differs after YAML decoding", path)
+	}
+	checkRules := func(node *yaml.Node, rules []fault.Rule, path string) error {
+		nodes := yamlItems(node)
+		for i, rule := range rules {
+			var actual *signing.Config
+			if value, exists := rule.Fault.Params["signing"]; exists {
+				c, err := signing.Parse(value, path)
+				if err != nil {
+					return err
+				}
+				actual = &c
+			}
+			var source *yaml.Node
+			if i < len(nodes) {
+				source = yamlField(yamlField(yamlField(nodes[i], "fault"), "params"), "signing")
+			}
+			if err := match(source, actual, path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := checkRules(yamlField(root, "rules"), t.Rules, "rules[].fault.params.signing"); err != nil {
+		return err
+	}
+	changes := yamlItems(yamlField(root, "config_changes"))
+	for i, change := range t.ConfigChanges {
+		var rules *yaml.Node
+		if i < len(changes) {
+			rules = yamlField(changes[i], "rules")
+		}
+		if err := checkRules(rules, change.Rules, "config_changes[].rules[].fault.params.signing"); err != nil {
+			return err
+		}
+	}
+	steps := yamlItems(yamlField(root, "script"))
+	for i, step := range t.Script {
+		var actual *signing.Config
+		if step.HTTP != nil {
+			actual = step.HTTP.Signing
+		}
+		var source *yaml.Node
+		if i < len(steps) {
+			source = yamlField(yamlField(steps[i], "http"), "signing")
+		}
+		if err := match(source, actual, "script[].http.signing"); err != nil {
+			return err
+		}
+	}
+	return nil
 }

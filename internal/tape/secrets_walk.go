@@ -215,7 +215,7 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 	}
 	for i := range v.NumField() {
 		f := typ.Field(i)
-		if i == bodyIndex || typ == reflect.TypeFor[Tape]() && f.Name == "exportGeneratedMarkers" {
+		if i == bodyIndex || typ == reflect.TypeFor[Tape]() && (f.Name == "exportGeneratedMarkers" || f.Name == "signingSensitive") {
 			continue
 		}
 		if !f.IsExported() {

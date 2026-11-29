@@ -190,7 +190,7 @@ var lowerAWSKeyID = regexp.MustCompile(`akia[a-z0-9]{16}`)
 
 func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	var safeRecordMessage string
-	freshSigning := t.HasFreshReplaySigning()
+	signingEnabled := t.HasSigning()
 	if o.Mode == "record" {
 		defer func() {
 			result.Tape, result.Target = "", nil
@@ -199,6 +199,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			result.FrameErrorsOmitted = 0
 			if result.Exec != nil {
 				result.Exec = &Exec{ExitCode: result.Exec.ExitCode, TimedOut: result.Exec.TimedOut, StdoutBytes: result.Exec.StdoutBytes, StderrBytes: result.Exec.StderrBytes}
+				if signingEnabled {
+					result.Exec.StdoutTruncated = result.Exec.StdoutBytes != 0
+					result.Exec.StderrTruncated = result.Exec.StderrBytes != 0
+				}
 			}
 			if detail, ok := result.Error.(map[string]string); ok {
 				message := detail["code"]
@@ -671,9 +675,9 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if limit <= 0 {
 		limit = 4096
 	}
-	stdout := tail{limit: limit, boundUTF8: o.DetachStdio, countOnly: freshSigning}
+	stdout := tail{limit: limit, boundUTF8: o.DetachStdio, countOnly: signingEnabled}
 	stderr := stdout
-	if freshSigning {
+	if signingEnabled {
 		// A receiver or sender can print signatures or its inherited test secret.
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	} else if o.Mode == "record" && !o.DetachStdio {
@@ -818,7 +822,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	e.Exec.StdoutTail, e.Exec.StderrTail = stdout.String(), stderr.String()
 	e.Exec.StdoutBytes, e.Exec.StderrBytes = stdout.total, stderr.total
-	e.Exec.StdoutTruncated, e.Exec.StderrTruncated = stdout.total > int64(limit), stderr.total > int64(limit)
+	e.Exec.StdoutTruncated = stdout.total > int64(limit) || signingEnabled && stdout.total != 0
+	e.Exec.StderrTruncated = stderr.total > int64(limit) || signingEnabled && stderr.total != 0
 	if opts.ProxyAuth != "" {
 		e.Exec.StdoutTail = strings.ReplaceAll(e.Exec.StdoutTail, proxyURL, publicURL)
 		e.Exec.StderrTail = strings.ReplaceAll(e.Exec.StderrTail, proxyURL, publicURL)

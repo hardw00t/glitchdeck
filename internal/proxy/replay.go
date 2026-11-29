@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -325,17 +324,13 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "")
 			return
 		}
-		if !config.Apply(q.Header, body) {
+		if !config.Apply(q.Header, body, p.SigningSensitive()) {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv)
 			return
 		}
-		signed = config.Mode != "preserve"
+		signed = true
 		// An idle HTTP/1 connection can log unsolicited upstream bytes.
-		q.Close = q.Close || signed
-		if signed && p.OnReplayDigest != nil {
-			_, digest, _ := strings.Cut(q.Header.Get("Stripe-Signature"), ",v1=")
-			p.OnReplayDigest(digest)
-		}
+		q.Close = true
 	}
 	start := time.Now()
 	trackSkew := clock != nil && mode == "concurrent"

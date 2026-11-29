@@ -38,6 +38,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		return nil
 	}
 	private := limits != nil
+	redact := private || t.HasSigning()
 	out := make([]tape.Result, 0, len(t.Assertions))
 	add := func(r tape.Result) {
 		if private {
@@ -94,7 +95,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		resp, err := requestClient.Do(req)
 		if err != nil {
 			message := "assertion request failed"
-			if !private {
+			if !redact {
 				if authority := publicTargetAuthority(req.URL, true); authority != "" {
 					message += ": " + authority
 				}
@@ -110,7 +111,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
 		resp.Body.Close()
 		if err != nil {
-			if private {
+			if redact {
 				r.Failures = append(r.Failures, "could not read assertion response")
 			} else {
 				r.Failures = append(r.Failures, err.Error())
@@ -125,7 +126,7 @@ func assertions(ctx context.Context, t tape.Tape, proxyURL, directURL, password 
 		if len(a.JSONEq) > 0 {
 			if private && len(body) > 4<<20 {
 				r.Failures = append(r.Failures, "assertion response too large")
-			} else if private {
+			} else if redact {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSONRedacted(body, a.JSONEq)...)
 			} else {
 				r.Failures = append(r.Failures, tape.CheckAssertionJSON(body, a.JSONEq, nil)...)

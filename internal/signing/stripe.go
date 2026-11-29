@@ -13,11 +13,11 @@ import (
 const MissingSecret = "signing_secret_missing"
 
 // Apply signs the bytes about to be sent. A false result means no request may be sent.
-func (c Config) Apply(header http.Header, body []byte) bool {
+func (c Config) Apply(header http.Header, body []byte, sensitive *Sensitive) bool {
 	if c.Mode == "preserve" {
 		return true
 	}
-	secret := os.Getenv(c.SecretEnv)
+	secret := c.observeSecret(sensitive)
 	if secret == "" {
 		return false
 	}
@@ -28,6 +28,21 @@ func (c Config) Apply(header http.Header, body []byte) bool {
 	_, _ = mac.Write(body)
 	var digest [sha256.Size]byte
 	value = hex.AppendEncode(append(value, ",v1="...), mac.Sum(digest[:0]))
-	header.Set("Stripe-Signature", string(value))
+	signed := string(value)
+	header.Set("Stripe-Signature", signed)
+	sensitive.add(&sensitive.digests, &sensitive.digestOverflow, signed[len(signed)-2*sha256.Size:], 16384)
 	return true
+}
+
+// ObserveSecret registers the key before publishing the untouched original.
+func (c Config) ObserveSecret(sensitive *Sensitive) {
+	if c.Mode != "preserve" {
+		c.observeSecret(sensitive)
+	}
+}
+
+func (c Config) observeSecret(sensitive *Sensitive) string {
+	secret := os.Getenv(c.SecretEnv)
+	sensitive.add(&sensitive.secrets, &sensitive.secretOverflow, secret, 256)
+	return secret
 }

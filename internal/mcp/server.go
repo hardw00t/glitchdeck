@@ -888,7 +888,7 @@ func markLegacyForwardIncomplete(t *tape.Tape) {
 }
 
 func usesV2(t tape.Tape) bool {
-	if t.TLSMITM {
+	if t.TLSMITM || t.HasSigning() {
 		return true
 	}
 	for _, step := range t.Script {
