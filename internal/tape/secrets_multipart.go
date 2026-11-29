@@ -10,15 +10,15 @@ import (
 	"strings"
 )
 
-func scanExportMultipart(body, media, boundary, field string, normalized *string, redact bool, depth int, budget *int) error {
+func scanExportMultipart(body, media, boundary, field string, normalized *string, redact bool, depth int, budget *scanBudget) error {
 	blocked := func() error { return &ExportBlockedError{Kind: "unscannable_encoding", Field: field} }
-	if budget == nil || *budget < 0 || depth < 0 || depth > 8 || len(body) > 4<<20 || boundary == "" || media == "multipart/digest" {
+	if budget == nil || budget.remaining < 0 || depth < 0 || depth > 8 || len(body) > 4<<20 || boundary == "" || media == "multipart/digest" {
 		return blocked()
 	}
-	if len(body) > *budget/32 {
+	if len(body) > budget.remaining/32 {
 		return blocked()
 	}
-	*budget -= len(body) * 32
+	budget.remaining -= len(body) * 32
 	delimiter := "--" + boundary
 	first, _, _ := strings.Cut(body, "\n")
 	first = strings.TrimSuffix(first, "\r")
@@ -86,8 +86,8 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			return blocked()
 		}
 		limit := 4 << 20
-		if *budget < limit {
-			limit = *budget
+		if budget.remaining < limit {
+			limit = budget.remaining
 		}
 		if limit < 0 {
 			return blocked()
@@ -96,17 +96,17 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if err != nil || len(raw) > limit {
 			return blocked()
 		}
-		*budget -= len(raw)
+		budget.remaining -= len(raw)
 		data := raw
 		if transfer == "quoted-printable" {
-			if len(raw) > *budget {
+			if len(raw) > budget.remaining {
 				return blocked()
 			}
 			data, err = io.ReadAll(quotedprintable.NewReader(bytes.NewReader(raw)))
 			if err != nil {
 				return blocked()
 			}
-			*budget -= len(data)
+			budget.remaining -= len(data)
 		}
 		ct := p.Header.Get("Content-Type")
 		if ct == "" {

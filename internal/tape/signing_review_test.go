@@ -21,12 +21,6 @@ rules:
 			t.Errorf("accepted shadowed signing or did not name fault.params (%s)", params)
 		}
 	}
-	for _, params := range []string{"null", "false", "[]"} {
-		input := "version: 2\nrules: [{id: dup, fault: {type: dup-webhook, params: " + params + "}}]"
-		if _, err := Decode(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "fault.params") {
-			t.Errorf("expected a path-only mapping error (%s)", params)
-		}
-	}
 	for _, body := range []string{
 		"script: [{http: &signed {path: /, signing: {scheme: stripe, secret_env: ENV}}}, {<<: {http: *signed}, http: null}]",
 		"script: [{http: &signed {path: /, signing: {scheme: stripe, secret_env: ENV}}}, {http: {<<: *signed, signing: {scheme: stripe, secret_env: OTHER}}}]",

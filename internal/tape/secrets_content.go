@@ -36,7 +36,7 @@ func decodeBodyEntity(entity string) string {
 	return string(rune(n))
 }
 
-func checkDerived(raw, decoded, field string, redact bool, budget *int, decode func(string) (string, error)) error {
+func checkDerived(raw, decoded, field string, redact bool, budget *scanBudget, decode func(string) (string, error)) error {
 	_, _, originalErr := scanTextDepth(decoded, field, false, 0, budget)
 	if originalErr == nil || !redact {
 		return originalErr
@@ -50,10 +50,10 @@ func checkDerived(raw, decoded, field string, redact bool, budget *int, decode f
 		return err
 	}
 	// Rewriting the original must remove exactly the same matches in the decoded view.
-	if len(cleanRaw) > *budget {
+	if len(cleanRaw) > budget.remaining {
 		return unsupportedBody(field)
 	}
-	*budget -= len(cleanRaw)
+	budget.remaining -= len(cleanRaw)
 	derivedClean, err := decode(cleanRaw)
 	if err != nil || derivedClean != cleanDecoded {
 		return originalErr
@@ -61,17 +61,17 @@ func checkDerived(raw, decoded, field string, redact bool, budget *int, decode f
 	return nil
 }
 
-func scanBodyEntities(body, field string, redact bool, budget *int) error {
+func scanBodyEntities(body, field string, redact bool, budget *scanBudget) error {
 	if strings.Contains(body, "<!") && xmlEntityDeclaration.MatchString(body) {
 		return &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
 	}
 	if !strings.Contains(body, "&") {
 		return nil
 	}
-	if len(body) > *budget/2 {
+	if len(body) > budget.remaining/2 {
 		return unsupportedBody(field)
 	}
-	*budget -= 2 * len(body)
+	budget.remaining -= 2 * len(body)
 	decode := func(s string) (string, error) {
 		return bodyEntity.ReplaceAllStringFunc(s, decodeBodyEntity), nil
 	}
@@ -108,7 +108,7 @@ func decodeHeaderPairs(value string) (string, error) {
 	return decoded.String(), nil
 }
 
-func checkHeaderPairs(raw, decoded, field string, redact bool, budget *int) error {
+func checkHeaderPairs(raw, decoded, field string, redact bool, budget *scanBudget) error {
 	return checkDerived(raw, decoded, field, redact, budget, func(clean string) (string, error) {
 		for a, b := raw, clean; ; {
 			_, afterA, hasA := strings.Cut(a, `\`)
@@ -129,7 +129,7 @@ func unsupportedBody(field string) error {
 	return &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 }
 
-func checkSSEPrivateKey(s, field string, budget *int, depth int) error {
+func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 	if depth > 8 {
 		return unsupportedBody(field)
 	}
@@ -139,10 +139,10 @@ func checkSSEPrivateKey(s, field string, budget *int, depth int) error {
 		}
 	}
 	if strings.Contains(s, "%") {
-		if len(s) > *budget/2 {
+		if len(s) > budget.remaining/2 {
 			return unsupportedBody(field)
 		}
-		*budget -= 2 * len(s)
+		budget.remaining -= 2 * len(s)
 		var decodedBuilder strings.Builder
 		decodedBuilder.Grow(len(s))
 		for i := 0; i < len(s); i++ {
@@ -173,10 +173,10 @@ func checkSSEPrivateKey(s, field string, budget *int, depth int) error {
 			if !strings.Contains(part, `\`) {
 				continue
 			}
-			if len(part) > *budget/2 {
+			if len(part) > budget.remaining/2 {
 				return unsupportedBody(field)
 			}
-			*budget -= 2 * len(part)
+			budget.remaining -= 2 * len(part)
 			var decoded string
 			if json.Unmarshal([]byte(part), &decoded) != nil {
 				return unsupportedBody(field)
@@ -189,7 +189,7 @@ func checkSSEPrivateKey(s, field string, budget *int, depth int) error {
 	return nil
 }
 
-func scanHeader(name, value, field string, redact bool, budget *int) (string, bool, error) {
+func scanHeader(name, value, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	if _, _, err := scanTextDepth(name, field, false, 0, budget); err != nil {
 		return "", false, err
 	}
@@ -197,10 +197,10 @@ func scanHeader(name, value, field string, redact bool, budget *int) (string, bo
 		return "", false, unsupportedBody(field)
 	}
 	if strings.Contains(value, `\`) {
-		if len(value) > *budget/2 {
+		if len(value) > budget.remaining/2 {
 			return "", false, unsupportedBody(field)
 		}
-		*budget -= 2 * len(value)
+		budget.remaining -= 2 * len(value)
 		decoded, err := decodeHeaderPairs(value)
 		if err != nil {
 			return "", false, unsupportedBody(field)
@@ -240,10 +240,10 @@ func scanHeader(name, value, field string, redact bool, budget *int) (string, bo
 	}
 	changed := false
 	if strings.EqualFold(name, "Content-Disposition") || strings.EqualFold(name, "Content-Type") {
-		if len(value) > *budget/32 {
+		if len(value) > budget.remaining/32 {
 			return "", false, unsupportedBody(field)
 		}
-		*budget -= 32 * len(value)
+		budget.remaining -= 32 * len(value)
 		media, params, err := mime.ParseMediaType(value)
 		if err != nil {
 			return "", false, unsupportedBody(field)
@@ -280,7 +280,7 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 	return scanBody(body, false, "", contentType, "", field, redact)
 }
 
-func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *int) (out string, changed bool, err error) {
+func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
 	if class.kind == exportMultipart {
 		if err := scanExportMultipart(body, media, class.params["boundary"], field, &body, redact, depth, budget); err != nil {
@@ -302,10 +302,10 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		return "", false, err
 	}
 	if strings.ContainsRune(body, 0) {
-		if len(body) > *budget {
+		if len(body) > budget.remaining {
 			return "", false, unsupportedBody(field)
 		}
-		*budget -= len(body)
+		budget.remaining -= len(body)
 		stripped := strings.ReplaceAll(body, "\x00", "")
 		if err := scanBodyEntities(stripped, entityField, false, budget); err != nil {
 			return "", false, err
@@ -318,10 +318,10 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		field += ".form"
 	}
 	if media == "text/event-stream" {
-		if *budget < 1 || len(body) > (*budget-1)/5 {
+		if budget.remaining < 1 || len(body) > (budget.remaining-1)/5 {
 			return "", false, unsupportedBody(field)
 		}
-		*budget -= 5*len(body) + 1
+		budget.remaining -= 5*len(body) + 1
 		var values strings.Builder
 		values.Grow(len(body) + 1)
 		for rest := body; rest != ""; {

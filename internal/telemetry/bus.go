@@ -27,6 +27,7 @@ type Bus struct {
 	bytes        int
 	subs         map[chan Event]struct{}
 	observer     func(Event)
+	dataFilter   func(json.RawMessage) json.RawMessage
 }
 
 func New() *Bus { return &Bus{subs: make(map[chan Event]struct{})} }
@@ -37,6 +38,31 @@ func (b *Bus) SetObserver(observer func(Event)) {
 	b.observer = observer
 }
 
+// SetDataFilter seals retained events with the previous filter before replacing it.
+func (b *Bus) SetDataFilter(filter func(json.RawMessage) json.RawMessage) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.dataFilter != nil {
+		for i := range b.count {
+			index := (b.write - b.count + i + len(b.ring)) % len(b.ring)
+			e := &b.ring[index]
+			oldLen := len(e.Data)
+			e.Data = b.dataFilter(e.Data)
+			b.bytes += len(e.Data) - oldLen
+		}
+	}
+	b.dataFilter = filter
+}
+
+func (b *Bus) Filter(e Event) Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.dataFilter != nil {
+		e.Data = b.dataFilter(e.Data)
+	}
+	return e
+}
+
 func (b *Bus) Publish(kind string, data any) {
 	payload, err := json.Marshal(data)
 	if err != nil || len(payload)+len(kind) > maxEventBytes {
@@ -44,6 +70,9 @@ func (b *Bus) Publish(kind string, data any) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.dataFilter != nil {
+		payload = b.dataFilter(payload)
+	}
 	b.id++
 	e := Event{ID: b.id, Type: kind, Data: payload}
 	if b.observer != nil {
@@ -90,6 +119,11 @@ func (b *Bus) history(limit int) []Event {
 	start := (b.write - limit + len(b.ring)) % len(b.ring)
 	n := copy(events, b.ring[start:])
 	copy(events[n:], b.ring[:limit-n])
+	if b.dataFilter != nil {
+		for i := range events {
+			events[i].Data = b.dataFilter(events[i].Data)
+		}
+	}
 	return events
 }
 

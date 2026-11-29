@@ -30,7 +30,7 @@ func (c Config) Apply(header http.Header, body []byte, sensitive *Sensitive) boo
 	value = hex.AppendEncode(append(value, ",v1="...), mac.Sum(digest[:0]))
 	signed := string(value)
 	header.Set("Stripe-Signature", signed)
-	sensitive.add(&sensitive.digests, &sensitive.digestOverflow, signed[len(signed)-2*sha256.Size:], 16384)
+	sensitive.addDigest(signed[len(signed)-2*sha256.Size:])
 	return true
 }
 
@@ -43,6 +43,6 @@ func (c Config) ObserveSecret(sensitive *Sensitive) {
 
 func (c Config) observeSecret(sensitive *Sensitive) string {
 	secret := os.Getenv(c.SecretEnv)
-	sensitive.add(&sensitive.secrets, &sensitive.secretOverflow, secret, 256)
+	sensitive.addSecret(secret)
 	return secret
 }

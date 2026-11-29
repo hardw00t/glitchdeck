@@ -81,7 +81,8 @@ type recorder struct {
 	target                string
 	ignoreJSONPaths       []string
 	bodyMatcher           tape.BodyMatcher
-	signingSensitive      *signing.Sensitive
+	signingRegistry       func() *signing.Sensitive
+	signingCapture        *signing.Sensitive
 }
 
 // Recording captures traffic and configuration changes from a single proxy.
@@ -144,7 +145,7 @@ func (r *recorder) attach(p *proxy.Proxy) {
 	p.ShouldCaptureBody = r.shouldCaptureBody
 	p.ShouldCaptureResponse = r.shouldCaptureResponse
 	p.OnResponse = r.response
-	r.signingSensitive = p.SigningSensitive()
+	r.signingRegistry = p.SigningSensitive
 	p.ReserveResponseBytes = r.reserveResponseBytes
 	p.ReserveRequestBytes = r.reserveRequestBytes
 	p.OnClientFrame = r.clientFrame
@@ -297,6 +298,7 @@ func (r *recorder) clear() {
 		r.requestReservations = make(map[uint64]int)
 	}
 	r.forwardWarning = false
+	r.signingCapture = nil
 }
 
 func (r *recorder) reset() {
@@ -311,6 +313,9 @@ func (r *recorder) start(seq uint64, activeStreams int, cfg fault.Config, usedBu
 	defer r.mu.Unlock()
 	if !r.running {
 		r.clear()
+		if r.signingRegistry != nil {
+			r.signingCapture = r.signingRegistry().StartCapture()
+		}
 		r.running, r.started, r.startSeq = true, time.Now(), seq
 		if size, ok := configSize(cfg); ok && size <= maxRecordBytes-r.reservedResponseBytes {
 			r.config, r.bytes = cfg, size
@@ -703,7 +708,7 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 		Truncated: r.bodyTruncated || r.droppedEntries != 0, DroppedEntries: r.droppedEntries,
 		Script: make([]tape.Step, 0, len(entries)),
 	}
-	doc = doc.WithSigningProtection(r.signingSensitive)
+	doc = doc.WithSigningProtection(r.signingCapture)
 	doc.Target = r.target
 	if r.started.IsZero() {
 		if v2Rules(doc.Rules) {

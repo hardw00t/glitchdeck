@@ -90,7 +90,7 @@ func exportCompressionMedia(media string) string {
 	return ""
 }
 
-func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *int, storedBase64 bool) (exportBodyClass, error) {
+func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset, field string, budget *scanBudget, storedBase64 bool) (exportBodyClass, error) {
 	blocked := func() (exportBodyClass, error) {
 		return exportBodyClass{}, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
@@ -102,10 +102,10 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 		return blocked()
 	}
 	if contentType != "" {
-		if len(contentType) > *budget/32 {
+		if len(contentType) > budget.remaining/32 {
 			return blocked()
 		}
-		*budget -= len(contentType) * 32
+		budget.remaining -= len(contentType) * 32
 		var err error
 		result.media, result.params, err = mime.ParseMediaType(contentType)
 		if err != nil {
@@ -217,7 +217,7 @@ func classifyExportBody(body, contentType, encoding, transfer, inheritedCharset,
 	return blocked()
 }
 
-func textScanView(body string, params map[string]string, field string, budget *int) (string, utf16Order, error) {
+func textScanView(body string, params map[string]string, field string, budget *scanBudget) (string, utf16Order, error) {
 	blocked := func() (string, utf16Order, error) {
 		return "", nil, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
@@ -243,10 +243,10 @@ func textScanView(body string, params map[string]string, field string, budget *i
 		if len(raw)%2 != 0 {
 			return blocked()
 		}
-		if len(raw) > *budget/3 {
+		if len(raw) > budget.remaining/3 {
 			return "", nil, unsupportedBody(field)
 		}
-		*budget -= len(raw) * 3
+		budget.remaining -= len(raw) * 3
 		var text strings.Builder
 		text.Grow(len(raw))
 		for len(raw) != 0 {

@@ -4,40 +4,60 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
-func (p *Proxy) SigningSensitive() *signing.Sensitive { return &p.signingSensitive }
+func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
 
-func (p *Proxy) safeSigningEvent(value any) any {
-	sensitive := p.SigningSensitive()
-	if !sensitive.Active() {
-		return value
+func (p *Proxy) resetSigningRegistry() {
+	registry := new(signing.Sensitive)
+	if p.bus != nil {
+		p.bus.SetDataFilter(func(data json.RawMessage) json.RawMessage {
+			return safeSigningEvent(registry, data)
+		})
 	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil
+	p.signingSensitive.Store(registry)
+}
+
+func registerSigningKeys(cfg *fault.Config, registry *signing.Sensitive) {
+	for _, rule := range cfg.Rules {
+		if value, ok := rule.Fault.Params["signing"]; ok && rule.Enabled && rule.Fault.Type == "dup-webhook" {
+			if config, err := signing.Parse(value, "fault.params.signing"); err == nil {
+				config.ObserveSecret(registry)
+			}
+		}
+	}
+}
+
+func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage) json.RawMessage {
+	if !sensitive.Active() {
+		return data
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var event any
 	if decoder.Decode(&event) != nil {
-		return nil
+		return json.RawMessage("null")
 	}
+	changed := false
 	var scrub func(any) any
 	scrub = func(value any) any {
 		switch v := value.(type) {
 		case string:
 			if sensitive.Matches(v) {
+				changed = true
 				return nil
 			}
 		case json.Number:
 			if sensitive.Matches(string(v)) {
+				changed = true
 				return nil
 			}
 		case map[string]any:
 			for key, item := range v {
 				if sensitive.Matches(key) {
+					changed = true
 					delete(v, key)
 				} else {
 					v[key] = scrub(item)
@@ -50,5 +70,13 @@ func (p *Proxy) safeSigningEvent(value any) any {
 		}
 		return value
 	}
-	return scrub(event)
+	event = scrub(event)
+	if !changed {
+		return data
+	}
+	clean, err := json.Marshal(event)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return clean
 }

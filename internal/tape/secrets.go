@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 // ExportBlockedError identifies a secret without disclosing its value.
@@ -37,13 +39,22 @@ var secretPatterns = []struct {
 	{"bearer_jwt", regexp.MustCompile(`(?i:Bearer)\s+eyJ[A-Za-z0-9_.-]*`)},
 }
 
+type scanBudget struct {
+	remaining int
+	sensitive *signing.Sensitive
+}
+
 // PrepareExport scans the tape without exposing secret values in errors.
 func PrepareExport(t Tape, redact bool) (Tape, error) {
 	remaining := 32 << 20
 	if err := boundExport(reflect.ValueOf(t), &remaining, 0, nil); err != nil {
 		return Tape{}, err
 	}
-	budget := 64 << 20
+	var sensitive *signing.Sensitive
+	if t.signingSensitive.Active() {
+		sensitive = t.signingSensitive
+	}
+	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive}
 	v, changed, err := scanValue(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
 	redacted := err != nil && redact
 	if redacted {
@@ -170,11 +181,11 @@ func checkPEMClosers(s, field string) error {
 }
 
 func scanText(s, field string, redact bool) (string, bool, error) {
-	budget := 64 << 20
+	budget := scanBudget{remaining: 64 << 20}
 	return scanTextDepth(s, field, redact, 0, &budget)
 }
 
-func scanTextDepth(s, field string, redact bool, depth int, budget *int) (string, bool, error) {
+func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 	}
@@ -237,10 +248,10 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *int) (string
 			}
 			if keyChanged || valueChanged {
 				if !rebuilding {
-					if len(query) > *budget/2 {
+					if len(query) > budget.remaining/2 {
 						return "", false, unsupportedBody(field)
 					}
-					*budget -= 2 * len(query)
+					budget.remaining -= 2 * len(query)
 					rebuilt.Grow(2 * len(query))
 					rebuilt.WriteString(query[:offset])
 					rebuilding = true
@@ -273,10 +284,10 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *int) (string
 	changed := false
 	var scanErr error
 	if strings.Contains(s, `\`) || redact && strings.Contains(s, `"`) {
-		if len(s) > *budget/4 {
+		if len(s) > budget.remaining/4 {
 			return "", false, unsupportedBody(field)
 		}
-		*budget -= 4 * len(s)
+		budget.remaining -= 4 * len(s)
 		inString, escaped, hasEscape := false, false, false
 		for i := range s {
 			if !inString {
@@ -332,10 +343,10 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *int) (string
 		query = strings.IndexByte(s, '?')
 	}
 	if strings.Contains(s, "%") || (strings.Contains(s, "+") && (query >= 0 || strings.HasSuffix(field, ".form") || strings.HasSuffix(field, ".location"))) {
-		if len(s) > *budget/20 {
+		if len(s) > budget.remaining/20 {
 			return "", false, unsupportedBody(field)
 		}
-		*budget -= 20 * len(s)
+		budget.remaining -= 20 * len(s)
 		var decoded strings.Builder
 		var starts []int
 		if redact {
@@ -392,10 +403,10 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *int) (string
 				if !redact || strings.Contains(d, `\`) {
 					return "", false, &ExportBlockedError{Kind: p.kind, Field: field}
 				}
-				if len(s) > *budget/2 {
+				if len(s) > budget.remaining/2 {
 					return "", false, unsupportedBody(field)
 				}
-				*budget -= 2 * len(s)
+				budget.remaining -= 2 * len(s)
 				var b strings.Builder
 				b.Grow(2 * len(s))
 				last, offset := 0, 0
@@ -422,23 +433,26 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *int) (string
 			changed = true
 		}
 	}
+	if budget.sensitive != nil && budget.sensitive.Matches(s) {
+		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+	}
 	return s, changed, nil
 }
 
 func scanBody(body string, encoded bool, encoding, contentType, transfer, field string, redact bool) (string, bool, error) {
-	budget := 64 << 20
+	budget := scanBudget{remaining: 64 << 20}
 	return scanBodyBudget(body, encoded, encoding, contentType, transfer, field, redact, &budget)
 }
 
-func scanBodyBudget(body string, encoded bool, encoding, contentType, transfer, field string, redact bool, budget *int) (string, bool, error) {
+func scanBodyBudget(body string, encoded bool, encoding, contentType, transfer, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	return scanStoredExportBody(body, encoded, encoding, contentType, transfer, field, redact, budget)
 }
 
-func scanStoredExportBody(body string, storedBase64 bool, encoding, contentType, transfer, field string, redact bool, budget *int) (string, bool, error) {
-	if len(body) > *budget {
+func scanStoredExportBody(body string, storedBase64 bool, encoding, contentType, transfer, field string, redact bool, budget *scanBudget) (string, bool, error) {
+	if len(body) > budget.remaining {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
-	*budget -= len(body)
+	budget.remaining -= len(body)
 	clean, changed, err := scanExportBodyPayload(body, contentType, encoding, transfer, "", field, redact, 0, budget, storedBase64)
 	if err != nil {
 		return "", false, err
@@ -449,11 +463,11 @@ func scanStoredExportBody(body string, storedBase64 bool, encoding, contentType,
 	return body, false, nil
 }
 
-func scanExportBodyBytes(body, contentType, encoding, transfer, inheritedCharset, field string, redact bool, depth int, budget *int) (string, bool, error) {
+func scanExportBodyBytes(body, contentType, encoding, transfer, inheritedCharset, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
 	return scanExportBodyPayload(body, contentType, encoding, transfer, inheritedCharset, field, redact, depth, budget, false)
 }
 
-func scanExportBodyPayload(body, contentType, encoding, transfer, inheritedCharset, field string, redact bool, depth int, budget *int, storedBase64 bool) (string, bool, error) {
+func scanExportBodyPayload(body, contentType, encoding, transfer, inheritedCharset, field string, redact bool, depth int, budget *scanBudget, storedBase64 bool) (string, bool, error) {
 	if depth > 8 || len(body) > maxCassetteBody {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
@@ -477,7 +491,7 @@ func exportDecodedMedia(params map[string]string) string {
 	return ""
 }
 
-func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, field string, redact bool, depth int, budget *int) (string, bool, error) {
+func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
 	blocked := func() (string, bool, error) {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
@@ -504,7 +518,7 @@ func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, fie
 	if err != nil {
 		return blocked()
 	}
-	limit := min(maxCassetteBody, *budget)
+	limit := min(maxCassetteBody, budget.remaining)
 	raw, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
 	closeErr := reader.Close()
 	if len(raw) > limit {
@@ -513,7 +527,7 @@ func scanCompressedExportBody(body, contentType, encoding, inheritedCharset, fie
 	if err != nil || closeErr != nil || source.Len() != 0 {
 		return blocked()
 	}
-	*budget -= len(raw)
+	budget.remaining -= len(raw)
 	decoded := string(raw)
 	clean, changed, err := scanExportBodyBytes(decoded, contentType, "", "", inheritedCharset, field, redact, depth+1, budget)
 	if err != nil {

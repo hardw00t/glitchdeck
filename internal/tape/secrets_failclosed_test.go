@@ -70,14 +70,14 @@ func TestScannerFormDetectionAllocations(t *testing.T) {
 
 func TestScannerFormReconstructionUsesSharedBudget(t *testing.T) {
 	form := "safe=ok&secret=sk-ant-abc"
-	budget := 2*len(form) - 1
+	budget := scanBudget{remaining: 2*len(form) - 1}
 	if _, _, err := scanTextDepth(form, "$.form", true, 0, &budget); err == nil {
 		t.Fatal("redaction exceeded reconstruction budget")
 	}
-	budget = 2 * len(form)
+	budget.remaining = 2 * len(form)
 	out, changed, err := scanTextDepth(form, "$.form", true, 0, &budget)
-	if err != nil || !changed || out != "safe=ok&secret=REDACTED" || budget != 0 {
-		t.Fatalf("redaction = %q, changed=%v, budget=%d, err=%v", out, changed, budget, err)
+	if err != nil || !changed || out != "safe=ok&secret=REDACTED" || budget.remaining != 0 {
+		t.Fatalf("redaction = %q, changed=%v, budget=%d, err=%v", out, changed, budget.remaining, err)
 	}
 }
 
@@ -92,7 +92,7 @@ func TestScannerSSEAndHeaderAllocations(t *testing.T) {
 			_, _, _ = scanBodyText(sseBody, "text/event-stream", "$.body", false)
 		}},
 		{"header", func() {
-			budget := 64 << 20
+			budget := scanBudget{remaining: 64 << 20}
 			_, _, _ = scanHeader("X-Test", header, "$.headers", false, &budget)
 		}},
 	} {
@@ -111,7 +111,7 @@ func TestScannerSSEAndHeaderAllocations(t *testing.T) {
 
 func TestScannerSSEBufferBudget(t *testing.T) {
 	body := strings.Repeat("\n", 1000)
-	budget := 1000
+	budget := scanBudget{remaining: 1000}
 	if _, _, err := scanExportBodyBytes(body, "text/event-stream", "", "", "", "$.body", false, 0, &budget); err == nil {
 		t.Fatal("SSE buffers exceeded work budget")
 	}

@@ -229,7 +229,10 @@ func (c *control) events(w http.ResponseWriter, r *http.Request) {
 		_, err := fmt.Fprintf(w, format, a...)
 		return err == nil && rc.Flush() == nil
 	}
-	writeEvent := func(e telemetry.Event) bool { return write("id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data) }
+	writeEvent := func(e telemetry.Event) bool {
+		e = c.bus.Filter(e)
+		return write("id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
+	}
 	if !write(": connected\n\n") {
 		return
 	}

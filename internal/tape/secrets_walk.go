@@ -28,7 +28,7 @@ func replaceUnscannable(err error) bool {
 	return ok && (e.Kind == "unscannable_encoding" || e.Kind == "unscannable_xml_entity")
 }
 
-func scanExportScalar(value, field string, storedBase64, redact, generatedMarkers bool, budget *int) (string, bool, error) {
+func scanExportScalar(value, field string, storedBase64, redact, generatedMarkers bool, budget *scanBudget) (string, bool, error) {
 	if value == "" || storedBase64 && generatedMarkers && value == redactedBase64 {
 		return value, false, nil
 	}
@@ -42,7 +42,7 @@ func scanExportScalar(value, field string, storedBase64, redact, generatedMarker
 	return clean, changed, err
 }
 
-func scanValue(v reflect.Value, field string, redact, generatedMarkers bool, budget *int) (reflect.Value, bool, error) {
+func scanValue(v reflect.Value, field string, redact, generatedMarkers bool, budget *scanBudget) (reflect.Value, bool, error) {
 	if !v.IsValid() {
 		return v, false, nil
 	}
@@ -163,7 +163,7 @@ func base64Field(field string) bool {
 	return strings.HasSuffix(name, "b64") || strings.HasSuffix(name, "base64")
 }
 
-func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bool, budget *int) (reflect.Value, bool, error) {
+func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bool, budget *scanBudget) (reflect.Value, bool, error) {
 	typ := v.Type()
 	out, changed := v, false
 	set := func(i int, x reflect.Value) {
@@ -294,7 +294,7 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 	return out, changed, nil
 }
 
-func scanExportHTTPBody(body, storage string, headers map[string]string, flagged bool, field string, redact bool, budget *int) (string, bool, error) {
+func scanExportHTTPBody(body, storage string, headers map[string]string, flagged bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	var contentType, encoding, transfer string
 	seen := map[string]bool{}
 	for name, value := range headers {
@@ -322,7 +322,7 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 	return scanStoredExportBody(body, storage == "base64", encoding, contentType, transfer, field, redact, budget)
 }
 
-func scanExportMessages(v reflect.Value, field string, redact bool, budget *int) (reflect.Value, bool, error) {
+func scanExportMessages(v reflect.Value, field string, redact bool, budget *scanBudget) (reflect.Value, bool, error) {
 	out, changed := v, false
 	for i := range v.Len() {
 		path := fmt.Sprintf("%s[%d]", field, i)
@@ -350,7 +350,7 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *int)
 	return out, changed, nil
 }
 
-func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omitBodyHeaders bool, budget *int) (reflect.Value, bool, error) {
+func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omitBodyHeaders bool, budget *scanBudget) (reflect.Value, bool, error) {
 	if v.IsNil() {
 		return v, false, nil
 	}
@@ -439,7 +439,7 @@ func exportMapString(v reflect.Value) string {
 	return ""
 }
 
-func scanExportHeader(name, value, field string, redact bool, budget *int) (string, bool, error) {
+func scanExportHeader(name, value, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	class, err := classifyExportBody(value, "", "", "", "", field, budget, false)
 	if err == nil && (class.kind != exportCleanText || class.order != nil) {
 		err = &ExportBlockedError{Kind: "unscannable_encoding", Field: field}

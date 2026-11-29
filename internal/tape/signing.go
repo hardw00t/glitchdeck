@@ -65,9 +65,6 @@ func checkSigning(root *yaml.Node) error {
 				}
 				name := signingYAMLString(key)
 				shadowed := v.shadowed || v.owner != nil && v.path != "?" && yamlField(v.owner, name) != value
-				if name == "params" && (v.path == "rules[].fault" || v.path == "config_changes[].rules[].fault") && unaliasSigningNode(value).Kind != yaml.MappingNode {
-					return fmt.Errorf("%s.params: expected a mapping", v.path)
-				}
 				if name == "signing" {
 					if v.path != "script[].http" && !(v.dup && (v.path == "rules[].fault.params" || v.path == "config_changes[].rules[].fault.params")) {
 						return fmt.Errorf("signing: only allowed at script[].http.signing or dup-webhook fault.params.signing")

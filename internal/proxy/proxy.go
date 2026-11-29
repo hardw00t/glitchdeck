@@ -273,7 +273,7 @@ type Proxy struct {
 	ShouldCaptureBody     func(uint64) bool
 	ShouldCaptureResponse func(uint64) bool
 	OnResponse            func(ResponseRecord)
-	signingSensitive      signing.Sensitive
+	signingSensitive      atomic.Pointer[signing.Sensitive]
 	ReserveResponseBytes  func(uint64, int) int
 	ReserveRequestBytes   func(uint64, int) int
 	OnClientFrame         func(uint64, []byte)
@@ -315,6 +315,7 @@ func New(target *url.URL, cfg fault.Config, bus *telemetry.Bus) *Proxy {
 		p.target = &u
 	}
 	close(p.done)
+	p.resetSigningRegistry()
 	p.SetConfig(cfg)
 	return p
 }
@@ -350,6 +351,7 @@ func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
 			}
 		}
 	}
+	registerSigningKeys(&c, p.SigningSensitive())
 	p.cfg.Store(&c)
 	return p.seq.Load() + 1
 }
@@ -453,6 +455,8 @@ func (p *Proxy) ResetWith(fn func()) {
 	_ = p.Wait(context.Background())
 	p.gate.Lock()
 	p.mu.Lock()
+	p.resetSigningRegistry()
+	registerSigningKeys(p.cfg.Load(), p.SigningSensitive())
 	if !p.closed {
 		p.ctx, p.cancel = context.WithCancel(context.Background())
 	}
@@ -588,7 +592,7 @@ func (p *Proxy) publish(gen uint64, kind string, v any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if gen == p.generation && p.bus != nil {
-		p.bus.Publish(kind, p.safeSigningEvent(v))
+		p.bus.Publish(kind, v)
 	}
 }
 func (p *Proxy) outcome(gen uint64, o Outcome) {
@@ -708,7 +712,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.authorize(w, r, tunnel || r.URL.IsAbs()) {
 		return
 	}
-	p.signingSensitive.ObserveHeader(r.Header)
+	p.SigningSensitive().ObserveHeader(r.Header)
 	if seen := MetaFrom(r.Context()).innerSeen; seen != nil {
 		seen.Store(true)
 	}
