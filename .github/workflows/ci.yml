@@ -122,3 +122,25 @@ jobs:
       - run: go build -o "$RUNNER_TEMP/glitchdeck" ./cmd/glitchdeck
       - run: cargo +stable build --locked --manifest-path test/ci/rust-smoke/Cargo.toml --target-dir "$RUNNER_TEMP/rust-smoke"
       - run: go test -tags smoke -count=1 ./test/ci -args "$RUNNER_TEMP/glitchdeck" "$RUNNER_TEMP/rust-smoke/debug/glitchdeck-rust-smoke"
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install pinned linters
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/tools/cmd/deadcode@v0.53.0
+          go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
+      - run: staticcheck ./...
+      - name: Check for dead code
+        run: |
+          deadcode -test ./... > "$RUNNER_TEMP/deadcode.log" 2>&1 || {
+            cat "$RUNNER_TEMP/deadcode.log"
+            exit 1
+          }
+          cat "$RUNNER_TEMP/deadcode.log"
+          test ! -s "$RUNNER_TEMP/deadcode.log"
+      - run: scripts/check-size.sh

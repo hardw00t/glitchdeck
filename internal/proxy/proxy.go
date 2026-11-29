@@ -904,7 +904,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if closed || session.Err() != nil {
 		p.gate.Unlock()
 		p.admission.Unlock()
-		http.Error(w, "proxy closed", 503)
+		http.Error(w, "proxy closed", http.StatusServiceUnavailable)
 		return
 	}
 	seq := p.seq.Add(1)
