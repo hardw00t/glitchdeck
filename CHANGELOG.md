@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.4.8
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.7.
+
+### Fixed
+- **Exports:**
+  - decoded Base64 values are checked against the full credential pattern set, including escaped JSON strings inside them, and npm tokens are now part of that set
+  - HTML attribute values are checked after entity decoding; in-document charset declarations are followed as browsers do, and ambiguous declarations block the export
+  - XHTML visible text is scanned as rendered, without `iframe` fallback content
+  - multipart parts without a `Content-Type` are no longer treated as plain text, so calendar and other typed content is detected
+  - damaged compressed data that still yields bytes is treated as unscannable
+- **Recording:** credential parameters in `Location` and `Content-Location` URL fragments (`access_token`, `id_token` and similar) are redacted.
+- **Signing protection:**
+  - reset no longer forgets digests that were seen only in compressed Base64 form
+  - history previews also check compressed content inside Base64
+  - once signing material has been seen, upstream connections are no longer pooled for HTTP/1 and earlier pooled connections are closed, so stray bytes on an idle connection cannot reach Go's default log
+- **Exec reports:** certificate options such as `--cert` and `--proxy-cert` have their password part redacted, and option operands are parsed as curl parses them; the child still runs with its arguments unchanged.
+- **Diagnostics:** these no longer carry signing material or common credential formats:
+  - `incomplete_reason` in MCP `tape_run` and CLI `exec` results
+  - MCP `tape_run` names, screened against both the run and the live proxy
+  - report write failures, which no longer include the raw filesystem error
+  - demo stream wait text, demo gRPC messages and HTTP/2 GOAWAY errors
+
+### Compatibility
+go.mod is unchanged. Without signing, the visible changes are redacted fragment credentials in recorded redirects, redacted certificate passwords in exec reports, and exports that now block on more hidden credentials and ambiguous HTML charsets. A proxy that has seen signing material stops reusing HTTP/1 upstream connections. Live child output is unchanged.
+
 ## v2.4.7
 
 *Signing and export hardening*
