@@ -11,6 +11,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/demo"
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 	"github.com/hardw00t/glitchdeck/internal/ui"
@@ -523,7 +524,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if s.recording != nil {
 			s.recording.ConfigChanged(seq, cfg)
 		}
-		return faultSummary(cfg, seq), nil
+		return faultSummary(cfg, seq, s.p.SigningSensitive()), nil
 	case "fault_clear":
 		var a struct {
 			RuleIDs  []string `json:"rule_ids"`
@@ -556,7 +557,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if s.recording != nil {
 			s.recording.ConfigChanged(seq, cfg)
 		}
-		return faultSummary(cfg, seq), nil
+		return faultSummary(cfg, seq, s.p.SigningSensitive()), nil
 	case "wire_events":
 		var a struct {
 			SinceID     uint64 `json:"since_id"`
@@ -665,10 +666,23 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		} else {
 			t, err = tape.Decode(strings.NewReader(*a.YAML))
 		}
-		if err != nil {
-			return map[string]any{"ok": false, "error": err.Error()}, nil
+		var registry signing.Sensitive
+		if s.p != nil {
+			registry.MergeFrom(s.p.SigningSensitive())
 		}
-		return map[string]any{"ok": true, "version": t.Version, "name": t.Name, "rules": len(t.Rules)}, nil
+		tape.ObserveConfiguredSigning(t, &registry)
+		if err != nil {
+			message := err.Error()
+			if tape.SensitiveError(&registry, message) {
+				message = "invalid tape: [redacted]"
+			}
+			return map[string]any{"ok": false, "error": message}, nil
+		}
+		name := t.Name
+		if tape.SensitiveLabel(&registry, name) {
+			name = "[redacted]"
+		}
+		return map[string]any{"ok": true, "version": t.Version, "name": name, "rules": len(t.Rules)}, nil
 	case "tape_export":
 		var a struct {
 			Name          string `json:"name"`
@@ -1093,11 +1107,15 @@ func encodeExport(t *tape.Tape, limit int) (string, error) {
 	retain(bestRetained)
 	return best, nil
 }
-func faultSummary(c fault.Config, seq uint64) map[string]any {
+func faultSummary(c fault.Config, seq uint64, registry *signing.Sensitive) map[string]any {
 	ids := []string{}
 	for _, r := range c.Rules {
 		if r.Enabled {
-			ids = append(ids, r.ID)
+			id := r.ID
+			if tape.SensitiveLabel(registry, id) {
+				id = "[redacted]"
+			}
+			ids = append(ids, id)
 		}
 	}
 	return map[string]any{"seed": c.Seed, "rules_count": len(c.Rules), "active_rule_ids": ids, "effective_from_seq": seq}

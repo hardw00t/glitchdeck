@@ -25,6 +25,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/execrun"
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
@@ -149,6 +150,28 @@ func testTape(args []string) int {
 	}
 	version := 0
 	var runReport tape.RunReport
+	var registry signing.Sensitive
+	sensitive := func(value string) bool {
+		return tape.SensitiveLabel(&registry, value) || tape.SensitiveLabel(runReport.SigningSensitive(), value)
+	}
+	screenError := func(err error) error {
+		if tape.SensitiveError(&registry, err.Error()) || tape.SensitiveError(runReport.SigningSensitive(), err.Error()) {
+			return errors.New("invalid tape: [redacted]")
+		}
+		return err
+	}
+	screenEnvelope := func(e *execrun.Envelope, originalTarget string) {
+		e.ScreenSigningOutput(&registry)
+		e.ScreenSigningOutput(runReport.SigningSensitive())
+		if sensitive(e.Tape) {
+			e.Tape = "[redacted]"
+		}
+		u, _ := url.Parse(originalTarget)
+		if e.Target != nil && (sensitive(*e.Target) || u != nil && sensitive(u.Host)) {
+			redacted := "[redacted]"
+			e.Target = &redacted
+		}
+	}
 	var reportDestination *execrun.Destination
 	var reportSafe func() error
 	var legacyReport bool
@@ -162,28 +185,31 @@ func testTape(args []string) int {
 		return reportDestination.WriteReport(e)
 	}
 	fail := func(machine string, err error) int {
+		displayErr := screenError(err)
 		e := execrun.NewEnvelope("test", filename, *target)
 		e.ExitCode = 2
-		e.Error = map[string]string{"code": machine, "message": err.Error()}
+		e.Error = map[string]string{"code": machine, "message": displayErr.Error()}
 		e.FrameErrors = runReport.FrameErrors
 		e.FrameErrorsOmitted = runReport.FrameErrorsOmitted
 		e.SetAppliedFaults(runReport.AppliedFaults)
 		e.Summary.RequestsTotal = runReport.RequestsTotal
 		if runReport.CassetteError != nil && runReport.CassetteError != err {
-			e.Diff = append(e.Diff, runReport.CassetteError.Error())
+			message := screenError(runReport.CassetteError).Error()
+			e.Diff = append(e.Diff, message)
 		}
+		screenEnvelope(&e, *target)
 		if *report != "" && (legacyReport || reportDestination != nil) {
 			if err := writeReport(e); err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				fmt.Fprintln(os.Stderr, screenError(err))
 			}
 		}
 		if wantJSON {
 			if version != 1 {
 				_ = json.NewEncoder(os.Stdout).Encode(e)
 			}
-			cli.Error(os.Stderr, strings.ToLower(machine), err, 2)
+			cli.Error(os.Stderr, strings.ToLower(machine), displayErr, 2)
 		} else {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(os.Stderr, displayErr)
 			for _, diff := range e.Diff {
 				fmt.Fprintln(os.Stderr, diff)
 			}
@@ -273,6 +299,7 @@ func testTape(args []string) int {
 	}
 	t, err := tape.Decode(file)
 	_ = file.Close()
+	tape.ObserveConfiguredSigning(t, &registry)
 	if err != nil {
 		return fail("TAPE_INVALID", err)
 	}
@@ -316,6 +343,7 @@ func testTape(args []string) int {
 	envelope.SetAppliedFaults(runReport.AppliedFaults)
 	envelope.FrameErrors = runReport.FrameErrors
 	envelope.FrameErrorsOmitted = runReport.FrameErrorsOmitted
+	screenEnvelope(&envelope, reportTarget)
 	if *report != "" && (*mode == "passthrough" || reportDestination != nil) {
 		if e := writeReport(envelope); e != nil {
 			if *mode != "passthrough" {

@@ -716,6 +716,11 @@ type RunReport struct {
 	FrameErrors        []proxy.FrameErrorEntry
 	FrameErrorsOmitted uint64
 	CassetteError      error
+	signingSensitive   *signing.Sensitive
+}
+
+func (r RunReport) SigningSensitive() *signing.Sensitive {
+	return r.signingSensitive
 }
 
 func RunWithReport(ctx context.Context, t Tape, targetOverride string) ([]Result, RunReport, error) {
@@ -843,6 +848,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 	}
 	p := proxy.New(u, fault.Config{Seed: t.Seed, Rules: t.Rules}, telemetry.New())
+	if report != nil {
+		report.signingSensitive = p.SigningSensitive()
+	}
 	demoProxy = p
 	if app != nil {
 		app.Start()
@@ -1608,7 +1616,7 @@ func assertionValueMatches(matches func(string) bool, value any) bool {
 }
 
 func (d *assertionDiagnostics) matches(value string) bool {
-	return d.sensitive.Matches(value) || d.screenCredentials && signing.MatchesCredential(value)
+	return d.sensitive.Active() && d.sensitive.Matches(value) || d.screenCredentials && signing.MatchesCredential(value)
 }
 
 func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]any, keys []string) []string {
@@ -1644,18 +1652,18 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			continue
 		}
 		label := k
-		var hideActual, hideExpected bool
 		marker := "REDACTED"
 		if d.screenCredentials && !d.redact {
 			marker = "[redacted]"
 		}
-		if d.screenCredentials || d.sensitive.Active() {
-			if d.matches(label) {
-				label = marker
-			}
-			hideActual = assertionValueMatches(d.matches, got)
-			hideExpected = assertionValueMatches(d.matches, en)
+		matches := func(value string) bool {
+			return signing.MatchesCredential(value) || d.sensitive.Active() && d.sensitive.Matches(value)
 		}
+		if matches(label) {
+			label = marker
+		}
+		hideActual := assertionValueMatches(matches, got)
+		hideExpected := assertionValueMatches(matches, en)
 		if d.redact {
 			if d.onClip != nil && len(label) > diagnosticPreviewLimit {
 				d.onClip(d.offset)

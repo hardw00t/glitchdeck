@@ -2,11 +2,14 @@ package tape
 
 import (
 	"encoding/json"
+	"io"
 	"mime"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/html"
 )
 
 var bodyEntity = regexp.MustCompile(`&(?:amp|lt|gt|quot|apos|#[0-9]+|#[xX][0-9a-fA-F]+);`)
@@ -365,6 +368,56 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				out = encodeUTF16Body(out, class.order, len(original))
 			}
 		}()
+	}
+	if htmlMarkup(media, body) {
+		for _, separator := range []string{"", " "} {
+			decode := func(input string) (string, error) {
+				z := html.NewTokenizer(strings.NewReader(input))
+				var text strings.Builder
+				for {
+					switch z.Next() {
+					case html.ErrorToken:
+						if z.Err() != io.EOF {
+							return "", z.Err()
+						}
+						return text.String(), nil
+					case html.TextToken:
+						if text.Len() != 0 {
+							text.WriteString(separator)
+						}
+						text.Write(z.Text())
+					}
+				}
+			}
+			if len(body) > budget.remaining {
+				return "", false, unsupportedBody(field)
+			}
+			budget.remaining -= len(body)
+			view, err := decode(body)
+			if err != nil {
+				return "", false, unsupportedBody(field)
+			}
+			if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
+				return "", false, err
+			}
+		}
+	}
+	calendar := media == "text/calendar"
+	if media == "" {
+		first, _, _ := strings.Cut(strings.TrimPrefix(body, "\ufeff"), "\n")
+		calendar = strings.EqualFold(strings.TrimSuffix(first, "\r"), "BEGIN:VCALENDAR")
+	}
+	if calendar && (strings.Contains(body, "\n ") || strings.Contains(body, "\n\t")) {
+		if len(body) > budget.remaining {
+			return "", false, unsupportedBody(field)
+		}
+		budget.remaining -= len(body)
+		unfold := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "")
+		decode := func(s string) (string, error) { return unfold.Replace(s), nil }
+		view, _ := decode(body)
+		if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
+			return "", false, err
+		}
 	}
 	entityField := field
 	if media == "application/x-www-form-urlencoded" {

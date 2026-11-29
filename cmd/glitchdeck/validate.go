@@ -9,8 +9,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/cli"
 	"github.com/hardw00t/glitchdeck/internal/fault"
@@ -56,68 +54,68 @@ func validateCommand(args []string) int {
 			fmt.Fprintln(os.Stderr, parseErr)
 		}
 	} else {
+		type warning struct {
+			location, id string
+			status       int
+		}
+		type loadedTape struct {
+			result   validationResult
+			warnings []warning
+		}
+		loaded := make([]loadedTape, 0, len(files))
+		var registry signing.Sensitive
 		for _, path := range files {
 			t, err := readValidationTape(path)
-			var registry signing.Sensitive
-			for _, step := range t.Script {
-				if step.HTTP != nil && step.HTTP.Signing != nil && step.HTTP.Signing.Validate("signing") == nil {
-					step.HTTP.Signing.ObserveSecret(&registry)
-				}
-			}
-			registerRules := func(rules []fault.Rule) {
-				for _, rule := range rules {
-					rule.Enabled = true
-					if config, ok := rule.FreshSigning(); ok {
-						config.ObserveSecret(&registry)
-					}
-				}
-			}
-			registerRules(t.Rules)
-			for _, change := range t.ConfigChanges {
-				registerRules(change.Rules)
-			}
-			sensitive := func(value string) bool {
-				return registry.Matches(value) || signing.MatchesCredential(value)
-			}
-			name := t.Name
-			if sensitive(name) {
-				name = "[redacted]"
-			}
-			if registry.Matches(path) {
-				path = "[redacted]"
-			}
-			result := validationResult{File: path, OK: err == nil, Version: t.Version, Name: name, Rules: len(t.Rules)}
+			tape.ObserveConfiguredSigning(t, &registry)
+			item := loadedTape{result: validationResult{File: path, OK: err == nil, Version: t.Version, Name: t.Name, Rules: len(t.Rules)}}
 			if err != nil {
-				ok = false
-				result.Error = err.Error()
-				if sensitive(result.Error) || matchesQuotedValidationLabel(&registry, result.Error) {
-					result.Error = "invalid tape: [redacted]"
-				}
-			}
-			if err == nil {
-				warn := func(location string, rules []fault.Rule) {
+				item.result.Error = err.Error()
+			} else {
+				collect := func(location string, rules []fault.Rule) {
 					for index, rule := range rules {
 						status := fault.Int(rule.Fault.Params, "status", 429)
 						if rule.Fault.Type == "rate-limit" && fault.String(rule.Fault.Params, "provider", "none") == "anthropic" && status != 429 && status != 529 && status != 503 {
-							label := fmt.Sprintf("%s[%d]", location, index)
-							if rule.ID != "" && !sensitive(rule.ID) {
-								label += " (" + rule.ID + ")"
-							}
-							fmt.Fprintf(os.Stderr, "warning: rule %s: unusual Anthropic rate-limit status %d\n", label, status)
+							item.warnings = append(item.warnings, warning{fmt.Sprintf("%s[%d]", location, index), rule.ID, status})
 						}
 					}
 				}
-				warn("rules", t.Rules)
+				collect("rules", t.Rules)
 				for i, change := range t.ConfigChanges {
-					warn(fmt.Sprintf("config_changes[%d].rules", i), change.Rules)
+					collect(fmt.Sprintf("config_changes[%d].rules", i), change.Rules)
 				}
+			}
+			loaded = append(loaded, item)
+		}
+		sensitive := func(value string) bool {
+			return tape.SensitiveLabel(&registry, value)
+		}
+		for _, item := range loaded {
+			result := item.result
+			if sensitive(result.Name) {
+				result.Name = "[redacted]"
+			}
+			if sensitive(result.File) {
+				result.File = "[redacted]"
+			}
+			if !result.OK {
+				ok = false
+				if tape.SensitiveError(&registry, result.Error) {
+					result.Error = "invalid tape: [redacted]"
+				}
+			}
+			for _, w := range item.warnings {
+				label := w.location
+				if w.id != "" && !sensitive(w.id) {
+					label += " (" + w.id + ")"
+				}
+				fmt.Fprintf(os.Stderr, "warning: rule %s: unusual Anthropic rate-limit status %d\n", label, w.status)
 			}
 			if *asJSON {
 				results = append(results, result)
 			} else if result.OK {
-				fmt.Println("OK", path)
+				fmt.Println("OK", result.File)
 			} else {
-				fmt.Printf("INVALID %s: %s\n", path, result.Error)
+				fmt.Printf("INVALID %s: %s\n", result.File, result.Error)
 			}
 		}
 	}
@@ -133,29 +131,6 @@ func validateCommand(args []string) int {
 		return 2
 	}
 	return 0
-}
-
-func matchesQuotedValidationLabel(registry *signing.Sensitive, message string) bool {
-	if !registry.Active() {
-		return false
-	}
-	for {
-		i := strings.IndexByte(message, '"')
-		if i < 0 {
-			return false
-		}
-		message = message[i:]
-		quoted, err := strconv.QuotedPrefix(message)
-		if err != nil {
-			message = message[1:]
-			continue
-		}
-		label, _ := strconv.Unquote(quoted)
-		if registry.Matches(label) {
-			return true
-		}
-		message = message[len(quoted):]
-	}
 }
 
 func readValidationTape(path string) (tape.Tape, error) {

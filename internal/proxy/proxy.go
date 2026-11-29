@@ -1084,7 +1084,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				previewMu.Unlock()
 				if sensitive.Active() && (!scannable ||
 					!previewComplete && (r.ContentLength != int64(len(snippet)) || len(snippet) >= bodyPreviewLimit) ||
-					!safeBodyPreview(sensitive, snippet) || form && !safeFormPreview(sensitive, snippet)) {
+					!safeBodyPreview(sensitive, snippet, form)) {
 					snippet = ""
 				}
 			}

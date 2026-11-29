@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
@@ -213,6 +215,10 @@ func registerSigningKeys(cfg *fault.Config, registry *signing.Sensitive) {
 }
 
 func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
+	return safeFormComponents(preview, sensitive.Matches)
+}
+
+func safeFormComponents(preview string, unsafe func(string) bool) bool {
 	for field := range strings.SplitSeq(preview, "&") {
 		if strings.ContainsRune(field, ';') {
 			return false
@@ -220,7 +226,7 @@ func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
 		name, value, _ := strings.Cut(field, "=")
 		for _, part := range []string{name, value} {
 			decoded, err := url.QueryUnescape(part)
-			if err != nil || sensitive.Matches(decoded) {
+			if err != nil || unsafe(decoded) {
 				return false
 			}
 		}
@@ -228,8 +234,50 @@ func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
 	return true
 }
 
-func safeBodyPreview(sensitive *signing.Sensitive, preview string) bool {
-	return safePreview(preview, sensitive.Matches)
+var previewBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
+var previewBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
+
+func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bool {
+	if len(preview) >= bodyPreviewLimit {
+		return false
+	}
+	remaining := 8 * bodyPreviewLimit
+	var decoded [bodyPreviewLimit]byte
+	unsafe := func(text string) bool {
+		if sensitive.Matches(text) {
+			return true
+		}
+		for text != "" {
+			match := previewBase64Run.FindStringIndex(text)
+			if match == nil {
+				break
+			}
+			token := text[match[0]:match[1]]
+			text = text[match[1]:]
+			remaining -= len(token)
+			if remaining < 0 {
+				return true
+			}
+			token = previewBase64Alphabet.Replace(token)
+			// A folded run can include a prefix before the encoded value.
+			for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
+				part := token[offset:]
+				if len(part)%4 == 1 {
+					part = part[:len(part)-1]
+				}
+				remaining -= len(part)
+				if remaining < 0 {
+					return true
+				}
+				n, err := base64.RawStdEncoding.Decode(decoded[:], []byte(part))
+				if err == nil && sensitive.Matches(string(decoded[:n])) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return safePreview(preview, unsafe) && (!form || safeFormComponents(preview, unsafe))
 }
 
 func safeWSPreview(sensitive *signing.Sensitive, preview string) bool {
@@ -315,8 +363,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 				} else if text, ok := item.(string); key == "body_snippet" && ok {
 					scannable := metadata&previewMetadataScannable != 0
 					form := metadata&previewMetadataForm != 0
-					if len(text) >= bodyPreviewLimit || !scannable ||
-						!safeBodyPreview(sensitive, text) || form && !safeFormPreview(sensitive, text) {
+					if !scannable || !safeBodyPreview(sensitive, text, form) {
 						changed = true
 						delete(v, key)
 					}
@@ -331,7 +378,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 					changed = true
 					delete(v, key)
 				} else if key == "preview" && ok && metadata&previewMetadataSSE != 0 &&
-					(metadata&previewMetadataSSEClipped != 0 || !safeBodyPreview(sensitive, text)) {
+					(metadata&previewMetadataSSEClipped != 0 || !safeBodyPreview(sensitive, text, false)) {
 					changed = true
 					delete(v, key)
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {

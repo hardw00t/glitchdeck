@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
@@ -47,53 +48,190 @@ type scanBudget struct {
 	remaining      int
 	sensitive      *signing.Sensitive
 	protectSigning bool
+	inflater       io.ReadCloser
+	minDepth       int
 }
 
-var base64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
+func base64Byte(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' ||
+		c == '+' || c == '/' || c == '-' || c == '_'
+}
+
 var standardBase64 = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 
-func (b *scanBudget) checkSigningBase64(s, field string) error {
+func embeddedCompression(data string) string {
+	switch {
+	case strings.HasPrefix(data, "\x1f\x8b"):
+		return "gzip"
+	case len(data) >= 2 && data[0]&15 == 8 && data[0]>>4 <= 7 && (int(data[0])*256+int(data[1]))%31 == 0:
+		return "zlib"
+	case len(data) >= 5 && data[0]&6 == 0 && data[1]^data[3] == 0xff && data[2]^data[4] == 0xff:
+		return "deflate"
+	default:
+		return ""
+	}
+}
+
+func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 	var scratch [256]byte
 	buf := scratch[:]
-	for s != "" {
-		match := base64Run.FindStringIndex(s)
-		if match == nil {
-			break
+	scanToken := func(token string) error {
+		if len(token) < 3 && b.sensitive == nil {
+			return nil
 		}
-		token := s[match[0]:match[1]]
-		s = s[match[1]:]
-		if len(token)-1 > b.remaining {
-			return unsupportedBody(field)
-		}
+		short := len(token) < 12 && b.sensitive == nil
 		if strings.ContainsAny(token, "-_ \t\r\n\f") {
-			if len(token) > b.remaining {
-				return unsupportedBody(field)
+			if !short {
+				if len(token) > b.remaining {
+					return unsupportedBody(field)
+				}
+				b.remaining -= len(token)
 			}
-			b.remaining -= len(token)
 			token = standardBase64.Replace(token)
 		}
-		// The encoded blob may start at any character in a run. Decoding
-		// from each quantum boundary covers every byte offset in the blob.
 		for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
 			part := token[offset:]
 			if len(part)%4 == 1 {
 				part = part[:len(part)-1]
 			}
-			if len(part) > b.remaining {
-				return unsupportedBody(field)
+			if !short {
+				if len(part) > b.remaining {
+					return unsupportedBody(field)
+				}
+				b.remaining -= len(part)
 			}
-			b.remaining -= len(part)
 			size := base64.RawStdEncoding.DecodedLen(len(part))
 			if len(buf) < size {
 				buf = make([]byte, size)
 			}
 			n, err := base64.RawStdEncoding.Decode(buf[:size], []byte(part))
-			if err == nil && b.sensitive.Matches(string(buf[:n])) {
+			if err != nil {
+				continue
+			}
+			if short {
+				if embeddedCompression(string(buf[:n])) == "" {
+					continue
+				}
+				if len(part) > b.remaining {
+					return unsupportedBody(field)
+				}
+				b.remaining -= len(part)
+			}
+			decoded := string(buf[:n])
+			if b.sensitive != nil && b.sensitive.Matches(decoded) {
 				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
+			}
+			_, err = b.checkCompressed(decoded, field, depth+1, offset == 0)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for start := 0; start < len(s); {
+		if !base64Byte(s[start]) {
+			start++
+			continue
+		}
+		end := start + 1
+		last := end
+		for ; end < len(s); end++ {
+			if base64Byte(s[end]) {
+				last = end + 1
+			} else if !strings.ContainsRune(" \t\r\n\f", rune(s[end])) {
+				break
+			}
+		}
+		token := s[start:last]
+		start = end
+		if err := scanToken(token); err != nil {
+			return err
+		}
+		if strings.ContainsAny(token, " \t\r\n\f") {
+			for part := range strings.FieldsSeq(token) {
+				if err := scanToken(part); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	return nil
+}
+
+func (b *scanBudget) checkCompressed(data, field string, depth int, speculative bool) (bool, error) {
+	source := strings.NewReader(data)
+	var reader io.ReadCloser
+	var err error
+	recognized := true
+	rawReader := func() io.ReadCloser {
+		if b.inflater == nil {
+			b.inflater = flate.NewReader(source)
+		} else {
+			_ = b.inflater.(flate.Resetter).Reset(source, nil)
+		}
+		return b.inflater
+	}
+	switch embeddedCompression(data) {
+	case "gzip":
+		var g *gzip.Reader
+		g, err = gzip.NewReader(source)
+		if err == nil {
+			g.Multistream(false)
+			reader = g
+		}
+	case "zlib":
+		reader, err = zlib.NewReader(source)
+	case "deflate":
+		reader = rawReader()
+	default:
+		if !speculative || len(data) < 4 || data[0]&6 != 2 && data[0]&6 != 4 {
+			return false, nil
+		}
+		recognized = false
+		reader = rawReader()
+	}
+	if err != nil {
+		return false, unsupportedBody(field)
+	}
+	limit := min(maxCassetteBody, b.remaining)
+	raw, readErr := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
+	closeErr := reader.Close()
+	if len(raw) > limit {
+		return false, unsupportedBody(field)
+	}
+	b.remaining -= len(raw)
+	if readErr != nil || closeErr != nil || source.Len() != 0 && recognized {
+		if recognized {
+			return false, unsupportedBody(field)
+		}
+		if readErr == io.ErrUnexpectedEOF && len(raw) >= 16 && utf8.Valid(raw) {
+			printable := 0
+			for _, c := range raw {
+				if c >= 0x20 && c < 0x7f || c == '\n' || c == '\r' || c == '\t' {
+					printable++
+				}
+			}
+			if printable >= len(raw)-len(raw)/10 {
+				return false, unsupportedBody(field)
+			}
+		}
+		return false, nil
+	}
+	if !recognized && len(raw) == 0 {
+		return false, nil
+	}
+	if depth > 8 {
+		return false, unsupportedBody(field)
+	}
+	nested := string(raw)
+	if compressed, err := b.checkCompressed(nested, field, depth+1, true); compressed || err != nil {
+		return true, err
+	}
+	previousDepth := b.minDepth
+	b.minDepth = max(b.minDepth, depth)
+	_, _, err = scanExportBodyBytes(nested, "", "", "", "", field, false, depth, b)
+	b.minDepth = previousDepth
+	return true, err
 }
 
 // PrepareExport scans the tape without exposing secret values in errors.
@@ -249,6 +387,9 @@ func scanText(s, field string, redact bool) (string, bool, error) {
 }
 
 func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
+	if depth < budget.minDepth {
+		depth = budget.minDepth
+	}
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 	}
@@ -256,9 +397,9 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 		if budget.sensitive.Matches(s) {
 			return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
 		}
-		if err := budget.checkSigningBase64(s, field); err != nil {
-			return "", false, err
-		}
+	}
+	if err := budget.checkSigningBase64(s, field, depth); err != nil {
+		return "", false, err
 	}
 	if redact {
 		if err := checkPEMClosers(s, field); err != nil {

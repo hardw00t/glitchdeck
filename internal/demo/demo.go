@@ -165,18 +165,16 @@ func (s *service) state(w http.ResponseWriter, r *http.Request) {
 	}
 	active, revision := registry.State()
 	orders, charges := s.orders, s.charges
-	if active {
-		orders = append([]entry{}, orders...)
-		charges = append([]entry{}, charges...)
-		for i := range orders {
-			if registry.Matches(orders[i].OrderID) {
-				orders[i].OrderID = "REDACTED"
-			}
+	orders = append([]entry{}, orders...)
+	charges = append([]entry{}, charges...)
+	for i := range orders {
+		if signing.MatchesCredential(orders[i].OrderID) || registry != nil && registry.Matches(orders[i].OrderID) {
+			orders[i].OrderID = "REDACTED"
 		}
-		for i := range charges {
-			if registry.Matches(charges[i].OrderID) {
-				charges[i].OrderID = "REDACTED"
-			}
+	}
+	for i := range charges {
+		if signing.MatchesCredential(charges[i].OrderID) || registry != nil && registry.Matches(charges[i].OrderID) {
+			charges[i].OrderID = "REDACTED"
 		}
 	}
 	data, err := json.Marshal(map[string]any{"orders": orders, "charges": charges, "duplicate_charges": duplicates, "total_charged_cents": total, "ws_ticks_sent": s.ticks, "ws_broken": false, "llm_runs": s.llm["runs"], "llm_completed": s.llm["complete"], "llm_wedged": s.llm["wedged"], "llm_truncated": s.llm["truncated"], "llm_parse_errors": s.llm["parse_error"], "llm_silent_truncations": s.llm["silent_truncation"]})

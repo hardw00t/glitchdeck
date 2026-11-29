@@ -222,7 +222,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		}
 		return &reportSigning
 	}
-	defer func() { result.screenSigningOutput(liveReportSigning()) }()
+	defer func() { result.ScreenSigningOutput(liveReportSigning()) }()
 	if o.Mode == "record" {
 		defer func() {
 			result.Tape, result.Target = "", nil
@@ -1127,7 +1127,15 @@ func (x *Exec) screenSigningTails(sensitive *signing.Sensitive) {
 	}
 }
 
-func (e *Envelope) screenSigningOutput(sensitive *signing.Sensitive) {
+func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
+	if e.Exec != nil {
+		if signing.MatchesCredential(e.Exec.StdoutTail) {
+			e.Exec.StdoutTail, e.Exec.StdoutTruncated = "", e.Exec.StdoutBytes != 0
+		}
+		if signing.MatchesCredential(e.Exec.StderrTail) {
+			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
+		}
+	}
 	if !sensitive.Active() {
 		return
 	}
