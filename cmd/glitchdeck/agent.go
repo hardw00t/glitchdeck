@@ -138,6 +138,9 @@ func execCommand(args []string) int {
 			for _, diff := range e.Diff {
 				fmt.Println(diff)
 			}
+			for _, line := range missingSigningLines(e) {
+				fmt.Println(line)
+			}
 		}
 		return e.ExitCode
 	}
@@ -522,7 +525,7 @@ func reportCommand(args []string) int {
 }
 
 func reportDetails(e execrun.Envelope) []string {
-	var lines []string
+	lines := missingSigningLines(e)
 	for _, entry := range e.FaultsTriggered {
 		fault, _ := entry.(map[string]any)
 		r, ok := fault["replays"].(map[string]any)
@@ -546,6 +549,14 @@ func reportDetails(e execrun.Envelope) []string {
 	}
 	if e.FrameErrorsOmitted != 0 {
 		lines = append(lines, fmt.Sprintf("ws_frame errors omitted: %d", e.FrameErrorsOmitted))
+	}
+	return lines
+}
+
+func missingSigningLines(e execrun.Envelope) []string {
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(e.SigningSecretMissing)) {
+		lines = append(lines, fmt.Sprintf("signing_secret_missing: %s (%d skipped)", name, e.SigningSecretMissing[name]))
 	}
 	return lines
 }

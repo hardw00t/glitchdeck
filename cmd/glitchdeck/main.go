@@ -341,6 +341,9 @@ func testTape(args []string) int {
 				fmt.Printf("FAIL %s: %s\n", r.Name, strings.Join(r.Failures, "; "))
 			}
 		}
+		for _, line := range missingSigningLines(envelope) {
+			fmt.Println(line)
+		}
 	}
 	if failed {
 		return 1

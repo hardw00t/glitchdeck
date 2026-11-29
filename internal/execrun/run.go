@@ -105,21 +105,22 @@ type Assertion struct {
 	Failures []string `json:"failures"`
 }
 type Envelope struct {
-	SchemaVersion      int                     `json:"schema_version"`
-	Command            string                  `json:"command"`
-	OK                 bool                    `json:"ok"`
-	ExitCode           int                     `json:"exit_code"`
-	Tape               string                  `json:"tape"`
-	Target             *string                 `json:"target,omitempty"`
-	DurationMS         int64                   `json:"duration_ms"`
-	Summary            Summary                 `json:"summary"`
-	FaultsTriggered    []any                   `json:"faults_triggered"`
-	FrameErrors        []proxy.FrameErrorEntry `json:"frame_errors,omitempty"`
-	FrameErrorsOmitted uint64                  `json:"frame_errors_omitted,omitempty"`
-	Assertions         []Assertion             `json:"assertions"`
-	Diff               []string                `json:"diff"`
-	Exec               *Exec                   `json:"exec,omitempty"`
-	Error              any                     `json:"error"`
+	SchemaVersion        int                     `json:"schema_version"`
+	Command              string                  `json:"command"`
+	OK                   bool                    `json:"ok"`
+	ExitCode             int                     `json:"exit_code"`
+	Tape                 string                  `json:"tape"`
+	Target               *string                 `json:"target,omitempty"`
+	DurationMS           int64                   `json:"duration_ms"`
+	Summary              Summary                 `json:"summary"`
+	FaultsTriggered      []any                   `json:"faults_triggered"`
+	SigningSecretMissing map[string]uint64       `json:"signing_secret_missing,omitempty"`
+	FrameErrors          []proxy.FrameErrorEntry `json:"frame_errors,omitempty"`
+	FrameErrorsOmitted   uint64                  `json:"frame_errors_omitted,omitempty"`
+	Assertions           []Assertion             `json:"assertions"`
+	Diff                 []string                `json:"diff"`
+	Exec                 *Exec                   `json:"exec,omitempty"`
+	Error                any                     `json:"error"`
 }
 
 func NewEnvelope(command, path, target string) Envelope {
@@ -189,6 +190,7 @@ var lowerAWSKeyID = regexp.MustCompile(`akia[a-z0-9]{16}`)
 
 func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	var safeRecordMessage string
+	freshSigning := t.HasFreshReplaySigning()
 	if o.Mode == "record" {
 		defer func() {
 			result.Tape, result.Target = "", nil
@@ -669,9 +671,12 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if limit <= 0 {
 		limit = 4096
 	}
-	stdout := tail{limit: limit, boundUTF8: o.DetachStdio}
+	stdout := tail{limit: limit, boundUTF8: o.DetachStdio, countOnly: freshSigning}
 	stderr := stdout
-	if o.Mode == "record" && !o.DetachStdio {
+	if freshSigning {
+		// A receiver or sender can print signatures or its inherited test secret.
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	} else if o.Mode == "record" && !o.DetachStdio {
 		cmd.Stdout = &stdout
 		if !o.JSON {
 			cmd.Stdout = io.MultiWriter(os.Stdout, &stdout)
@@ -1069,12 +1074,16 @@ type tail struct {
 	b         []byte
 	limit     int
 	boundUTF8 bool
+	countOnly bool
 	total     int64
 }
 
 func (t *tail) Write(p []byte) (int, error) {
 	n := len(p)
 	t.total += int64(n)
+	if t.countOnly {
+		return n, nil
+	}
 	if t.limit <= 0 {
 		t.limit = 4096
 	}

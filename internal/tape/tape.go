@@ -206,6 +206,9 @@ func decode(r io.Reader, cassetteLimit, rawLimit int) (Tape, error) {
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		if strings.HasPrefix(err.Error(), "yaml: unknown anchor ") {
+			return t, fmt.Errorf("invalid tape YAML: undefined alias")
+		}
 		return t, err
 	}
 	if err := checkYAMLGraph(&doc); err != nil {
@@ -247,12 +250,9 @@ func decode(r io.Reader, cassetteLimit, rawLimit int) (Tape, error) {
 	if len(raw) > cassetteLimit && t.Version == 3 {
 		return t, fmt.Errorf("tape exceeds input limit")
 	}
-	var extra any
+	var extra yaml.Node
 	if err := d.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return t, fmt.Errorf("multiple tape documents")
-		}
-		return t, err
+		return t, fmt.Errorf("multiple tape documents")
 	}
 	var presence struct {
 		Assertions []struct {
@@ -534,10 +534,8 @@ func validate(t Tape) error {
 		}
 		if s.HTTP != nil {
 			n++
-			if s.HTTP.Signing != nil {
-				if err := s.HTTP.Signing.Validate("script[].http.signing"); err != nil {
-					return err
-				}
+			if err := s.HTTP.validateSigning(); err != nil {
+				return err
 			}
 			if !validPath(s.HTTP.Path) && s.HTTP.URL == "" {
 				return fmt.Errorf("invalid HTTP path")
@@ -809,6 +807,13 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		opts.CassetteUpstream = t.CassetteUpstream()
 	}
 	p.SetOptions(opts)
+	redactDiagnostics := t.usesSigning()
+	transportError := func(err error) error {
+		if redactDiagnostics {
+			return errors.New("transport failure on signing-enabled tape")
+		}
+		return err
+	}
 	var outcomeMu sync.Mutex
 	type wsEvidence struct {
 		drop    time.Time
@@ -834,7 +839,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		prev.Reset = prev.Reset || o.Reset
 		prev.H2Fault = prev.H2Fault || o.H2Fault
 		if o.Err != nil {
-			prev.Err = o.Err
+			prev.Err = transportError(o.Err)
 		}
 		switch o.WSAction {
 		case "close_1006", "truncate":
@@ -1049,6 +1054,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			seq := p.Seq() + 1
 			if c := s.HTTP.Signing; c != nil && c.Mode != "preserve" {
 				// Fresh signatures are bound to this delivery, not to any redirect.
+				req.Close = true
 				stepClient.CheckRedirect = client.CheckRedirect
 				if !c.Apply(req.Header, []byte(s.HTTP.Body)) {
 					tr.CloseIdleConnections()
@@ -1083,7 +1089,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				return nil, fmt.Errorf("step %s: proxy transport failure", s.Name)
 			}
 			if e != nil && !o.Reset && !o.H2Fault {
-				return nil, fmt.Errorf("step %s: %w", s.Name, e)
+				return nil, fmt.Errorf("step %s: %w", s.Name, transportError(e))
 			}
 		case s.WS != nil:
 			seq := p.Seq() + 1
@@ -1176,7 +1182,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	outcomeMu.Unlock()
 	results = make([]Result, 0, len(t.Assertions))
-	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget}
+	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redactDiagnostics}
 	for _, a := range t.Assertions {
 		result := Result{Name: a.Name, Failures: []string{}}
 		if a.StreamStep != "" {
@@ -1214,7 +1220,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		resp, e := client.Do(req)
 		if e != nil {
-			return nil, fmt.Errorf("assertion %s: %w", a.Name, e)
+			return nil, fmt.Errorf("assertion %s: %w", a.Name, transportError(e))
 		}
 		if !a.Direct && resp.Header.Get(proxy.TransportErrorHeader) != "" {
 			resp.Body.Close()
@@ -1231,7 +1237,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		resp.Body.Close()
 		if e != nil {
-			return nil, e
+			return nil, transportError(e)
 		}
 		if !a.Direct {
 			if o := getOutcome(seq); o.Err != nil {
@@ -1259,7 +1265,11 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				}
 			}
 			if e != nil {
-				result.Failures = append(result.Failures, "invalid JSON response: "+e.Error())
+				message := "invalid JSON response"
+				if !redactDiagnostics {
+					message += ": " + e.Error()
+				}
+				result.Failures = append(result.Failures, message)
 			} else {
 				if _, ok := data["ws_broken"]; ok && broken && isDemo && a.HTTPGet == "/api/state" {
 					data["ws_broken"] = true

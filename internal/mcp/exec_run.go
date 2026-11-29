@@ -220,6 +220,9 @@ func execResult(e execrun.Envelope) map[string]any {
 		"stderr": x.StderrTail, "stderr_bytes": x.StderrBytes, "stderr_truncated": x.StderrTruncated,
 		"leaked_pids": append([]int{}, x.LeakedPIDs...), "warnings": append([]string{}, x.Warnings...),
 	}
+	if len(e.SigningSecretMissing) != 0 {
+		result["signing_secret_missing"] = e.SigningSecretMissing
+	}
 	if e.Target != nil {
 		result["target"] = *e.Target
 	}

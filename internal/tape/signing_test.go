@@ -56,7 +56,6 @@ func TestTapeRejectsMisplacedSigning(t *testing.T) {
 	for _, body := range []string{
 		"signing: {}\n",
 		"script: [{ws: {path: /, signing: {}}}]\n",
-		"script: [{http: {path: /, headers: {signing: no}}}]\n",
 		"rules: [{id: wrong, fault: {type: rate-limit, params: {signing: {}}}}]\n",
 		"rules: [{id: wrong, fault: {type: dup-webhook, signing: {}}}]\n",
 		"rules: [{id: wrong, fault: {type: dup-webhook, params: {extra: {signing: {}}}}}]\n",
@@ -65,5 +64,49 @@ func TestTapeRejectsMisplacedSigning(t *testing.T) {
 		if _, err := Decode(strings.NewReader("version: 2\ntarget: demo\n" + body)); err == nil || !strings.Contains(err.Error(), "signing") {
 			t.Errorf("misplaced signing accepted or not identified: %v", err)
 		}
+	}
+}
+
+func TestTapeSigningNamesInApplicationData(t *testing.T) {
+	const input = `version: 3
+target: demo
+script: [{http: {path: /send, headers: {signing: ordinary}}}]
+assertions: [{http_get: /state, json_eq: {signing: enabled}}]
+cassettes: [{request: {method: GET, path: /state}, response: {status: 200, headers: {signing: ordinary}}}]
+`
+	doc, err := Decode(strings.NewReader(input))
+	if err != nil || doc.Script[0].HTTP.Headers["signing"] != "ordinary" || doc.Assertions[0].JSONEq["signing"] != "enabled" || doc.Cassettes[0].Response.Headers["signing"] != "ordinary" {
+		t.Fatal("a data key named signing must not be treated as configuration")
+	}
+}
+
+func TestTapeSigningMalformedYAMLIsSafe(t *testing.T) {
+	secret := "whsec_" + "test_" + strings.Repeat("y", 20)
+	for _, tc := range []struct{ input, want string }{
+		{"script: [{http: {path: /, !!merge signing: null}}]", "script[].http.signing"},
+		{"script: [{http: {path: /, !!merge signing: {" + secret + ": true}}}]", "script[].http.signing"},
+		{"script: [{http: {path: /, signing: *" + secret + "}}]", "undefined alias"},
+		{"script: [{http: {path: /, signing: !<tag:yaml.org,2002:merge> {" + secret + ": true}}}]", "script[].http.signing"},
+		{"rules: [{id: dup, fault: {type: dup-webhook, params: {signing: {scheme: stripe, secret_env: ENV}, !!binary c2lnbmluZw==: {scheme: stripe, secret_env: ENV, mode: preserve}}}}]", "rules[].fault.params.signing"},
+		{"---\nsigning: {" + secret + ": one, " + secret + ": two}", "multiple tape documents"},
+	} {
+		_, err := Decode(strings.NewReader("version: 2\ntarget: demo\n" + tc.input))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+			t.Errorf("expected safe error identifying %s", tc.want)
+		}
+	}
+}
+
+func TestTapeRejectsSigningConnectionToken(t *testing.T) {
+	const input = `version: 2
+target: demo
+script:
+  - http:
+      path: /
+      headers: {connection: "keep-alive, stripe-signature"}
+      signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}
+`
+	if _, err := Decode(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "script[].http.headers") {
+		t.Fatal("fresh signing must reject a Connection token that strips the signature")
 	}
 }

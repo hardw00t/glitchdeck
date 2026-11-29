@@ -25,6 +25,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/grpcwire"
 	"github.com/hardw00t/glitchdeck/internal/h2tap"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
 
@@ -59,6 +60,7 @@ type Record struct {
 	FilteredRepresentation bool
 	UnscannableEncoding    bool
 	AssertionProbe         bool
+	Signing                *signing.Config
 }
 type ResponseRecord struct {
 	Seq                    uint64
@@ -271,6 +273,7 @@ type Proxy struct {
 	ShouldCaptureBody     func(uint64) bool
 	ShouldCaptureResponse func(uint64) bool
 	OnResponse            func(ResponseRecord)
+	OnReplayDigest        func(string)
 	ReserveResponseBytes  func(uint64, int) int
 	ReserveRequestBytes   func(uint64, int) int
 	OnClientFrame         func(uint64, []byte)
@@ -954,6 +957,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec := Record{Seq: seq, Method: recordMethod, Path: r.URL.RequestURI(), Header: headers, Body: captured,
 			WebSocket: ws, SSE: isSSE, At: start, Proto: recordProto, UnrecordableBody: missing, BodyTruncated: truncated,
 			BodyCaptureStarted: capturing, MITM: meta.MITM, HasTrailers: hasTrailers, AssertionProbe: r.Context().Value(probeKey{}) == true, FilteredRepresentation: representationRemoved(r.Header, headers, unsafeEncoding), UnscannableEncoding: unsafeEncoding && len(captured) != 0}
+		if kind == "dup-webhook" && freshReplay(params) && headers.Get("Stripe-Signature") != "" {
+			if c, err := signing.Parse(params["signing"], "fault.params.signing"); err == nil {
+				rec.Signing = &c
+			}
+		}
 		if r.URL.IsAbs() {
 			rec.URL = r.URL.String()
 		} else if meta.MITM {

@@ -55,6 +55,9 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 	envelope := execrun.Envelope{FaultsTriggered: []any{}}
 	envelope.SetAppliedFaults(report.AppliedFaults)
 	addDiagnostics := func(result map[string]any) map[string]any {
+		if len(envelope.SigningSecretMissing) != 0 {
+			result["signing_secret_missing"] = envelope.SigningSecretMissing
+		}
 		if len(report.FrameErrors) != 0 {
 			result["frame_errors"] = report.FrameErrors
 		}

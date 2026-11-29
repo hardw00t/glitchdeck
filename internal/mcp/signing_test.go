@@ -33,10 +33,11 @@ func TestStripeSigningMCP(t *testing.T) {
 	}
 	for _, body := range []string{
 		"script: [{http: {path: /, signing: {scheme: stripe, secret_env: " + secret + "}}}]",
+		"script: [{http: {path: /, signing: *" + secret + "}}]",
 		"rules: [{id: dup, fault: {type: dup-webhook, params: {signing: {scheme: stripe, secret: " + secret + "}}}}]",
 	} {
 		text := call("tape_validate", map[string]any{"tape_yaml": "version: 2\ntarget: demo\n" + body})
-		if !strings.Contains(text, `"isError":true`) || !strings.Contains(text, "signing.secret") {
+		if !strings.Contains(text, `"isError":true`) || !strings.Contains(text, "signing.secret") && !strings.Contains(text, "undefined alias") {
 			t.Fatal("tape_validate did not report the invalid signing field")
 		}
 	}

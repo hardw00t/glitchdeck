@@ -152,10 +152,14 @@ func yamlField(n *yaml.Node, key string) *yaml.Node {
 			}
 		}
 		for i := len(n.Content) - 2; i >= 0; i -= 2 {
-			if n.Content[i].Tag == "!!merge" {
+			if isYAMLMerge(n.Content[i]) {
 				stack = append(stack, n.Content[i+1])
 			}
 		}
 	}
 	return nil
+}
+
+func isYAMLMerge(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Value == "<<" && (n.Tag == "" || n.Tag == "!" || n.ShortTag() == "!!merge")
 }

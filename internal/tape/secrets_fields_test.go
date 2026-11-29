@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func TestExportRuleBodyPaths(t *testing.T) {
@@ -164,6 +165,7 @@ func TestExportFieldInventory(t *testing.T) {
 		reflect.TypeOf(fault.Rule{}):       "ID",
 		reflect.TypeOf(fault.Match{}):      "Method PathPrefix Host Scheme Proto",
 		reflect.TypeOf(fault.Fault{}):      "Type Params",
+		reflect.TypeOf(signing.Config{}):   "Scheme SecretEnv Mode",
 	}
 	structural := map[reflect.Type]string{
 		reflect.TypeOf(HTTP{}):            "Method Proto",

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -317,6 +318,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	replayCtx, cancel := context.WithTimeout(ctx, time.Duration(fault.Int(params, "replay_timeout_ms", 5000))*time.Millisecond)
 	defer cancel()
 	q = q.WithContext(replayCtx)
+	signed := false
 	if value, ok := params["signing"]; ok {
 		config, err := signing.Parse(value, "fault.params.signing")
 		if err != nil {
@@ -326,6 +328,13 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		if !config.Apply(q.Header, body) {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv)
 			return
+		}
+		signed = config.Mode != "preserve"
+		// An idle HTTP/1 connection can log unsolicited upstream bytes.
+		q.Close = q.Close || signed
+		if signed && p.OnReplayDigest != nil {
+			_, digest, _ := strings.Cut(q.Header.Get("Stripe-Signature"), ",v1=")
+			p.OnReplayDigest(digest)
 		}
 	}
 	start := time.Now()
@@ -377,6 +386,9 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 		}
 	})
 	if ctx.Err() == nil && (outcome == "transport_error" || outcome == "timeout") {
+		if signed {
+			err = fmt.Errorf("signed webhook replay: %s", outcome)
+		}
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
 	}
 	if outcome == "egress_denied" {
