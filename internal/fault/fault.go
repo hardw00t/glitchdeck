@@ -9,6 +9,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 type Config struct {
@@ -100,6 +102,15 @@ func Validate(c Config) error {
 				return invalidRule(r.ID, "seq", "sequence starts at 1")
 			}
 		}
+		if value, ok := r.Fault.Params["signing"]; ok {
+			const path = "fault.params.signing"
+			if r.Fault.Type != "dup-webhook" {
+				return invalidRule(r.ID, path, path+": only allowed on dup-webhook")
+			}
+			if _, err := signing.Parse(value, path); err != nil {
+				return invalidRule(r.ID, path, err.Error())
+			}
+		}
 		var schema map[string]paramRange
 		switch r.Fault.Type {
 		case "tcp-rst":
@@ -177,6 +188,9 @@ func Validate(c Config) error {
 			return &ValidationError{"unknown_type", r.ID, "", fmt.Sprintf("unknown fault %q", r.Fault.Type)}
 		}
 		for k, v := range r.Fault.Params {
+			if k == "signing" {
+				continue // Checked above for both fault families.
+			}
 			spec, ok := schema[k]
 			if !ok || !spec.valid(v) {
 				return invalidParam(r.ID, r.Fault.Type, k, "")

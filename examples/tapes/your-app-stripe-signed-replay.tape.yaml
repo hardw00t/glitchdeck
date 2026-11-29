@@ -1,0 +1,26 @@
+version: 2
+name: your-app-stripe-signed-replay
+seed: 42
+target: http://127.0.0.1:3000
+rules:
+  - id: duplicate
+    enabled: true
+    match: {method: POST, path_prefix: /webhooks/stripe}
+    fault:
+      type: dup-webhook
+      params:
+        count: 2
+        mode: concurrent
+        signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}
+script:
+  - name: stripe-event
+    http:
+      method: POST
+      path: /webhooks/stripe
+      headers: {Content-Type: application/json}
+      body: '{"id":"evt_glitchdeck_fixture","object":"event","type":"payment_intent.succeeded","data":{"object":{"id":"pi_glitchdeck_fixture"}}}'
+      signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}
+expect:
+  faults:
+    - rule: duplicate
+      min_applied: 1

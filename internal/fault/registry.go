@@ -136,6 +136,7 @@ func init() {
 		}
 		Registry[name] = spec
 	}
+	Registry["dup-webhook"].Params["signing"] = ParamSpec{Kind: "object"}
 	for _, metadata := range []struct {
 		typ, param string
 		values     []string

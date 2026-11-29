@@ -32,6 +32,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/demo"
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/sse"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
@@ -88,6 +89,7 @@ type HTTP struct {
 	Body                string            `yaml:"body,omitempty" json:"body,omitempty"`
 	URL                 string            `yaml:"url,omitempty" json:"url,omitempty"`
 	Proto               string            `yaml:"proto,omitempty" json:"proto,omitempty"`
+	Signing             *signing.Config   `yaml:"signing,omitempty" json:"signing,omitempty"`
 	UnscannableEncoding bool              `yaml:"-" json:"-"`
 }
 type WS struct {
@@ -210,6 +212,9 @@ func decode(r io.Reader, cassetteLimit, rawLimit int) (Tape, error) {
 		return t, err
 	}
 	if len(doc.Content) != 0 {
+		if err := checkSigning(doc.Content[0]); err != nil {
+			return t, err
+		}
 		var version int
 		if node := yamlField(doc.Content[0], "version"); node != nil {
 			_ = node.Decode(&version)
@@ -529,6 +534,11 @@ func validate(t Tape) error {
 		}
 		if s.HTTP != nil {
 			n++
+			if s.HTTP.Signing != nil {
+				if err := s.HTTP.Signing.Validate("script[].http.signing"); err != nil {
+					return err
+				}
+			}
 			if !validPath(s.HTTP.Path) && s.HTTP.URL == "" {
 				return fmt.Errorf("invalid HTTP path")
 			}
@@ -1037,6 +1047,14 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				}
 			}
 			seq := p.Seq() + 1
+			if c := s.HTTP.Signing; c != nil && c.Mode != "preserve" {
+				// Fresh signatures are bound to this delivery, not to any redirect.
+				stepClient.CheckRedirect = client.CheckRedirect
+				if !c.Apply(req.Header, []byte(s.HTTP.Body)) {
+					tr.CloseIdleConnections()
+					return []Result{{Name: s.Name, Failures: []string{signing.MissingSecret + ": " + c.SecretEnv}}}, nil
+				}
+			}
 			resp, e := stepClient.Do(req)
 			tr.CloseIdleConnections()
 			transportFailure := false

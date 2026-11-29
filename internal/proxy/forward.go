@@ -58,14 +58,15 @@ func (s *RuleStats) skip(reason string) {
 }
 
 type ReplayStats struct {
-	Mode            string                  `json:"mode"`
-	Sent            uint64                  `json:"sent"`
-	Status          map[string]uint64       `json:"status"`
-	Outcomes        map[string]uint64       `json:"outcomes"`
-	MaxSkewMS       *int64                  `json:"max_skew_ms,omitempty"`
-	CommittedStatus int                     `json:"committed_status,omitempty"`
-	OriginalOutcome string                  `json:"original_outcome,omitempty"`
-	ByMode          map[string]*ReplayStats `json:"by_mode,omitempty"`
+	Mode              string                  `json:"mode"`
+	Sent              uint64                  `json:"sent"`
+	Status            map[string]uint64       `json:"status"`
+	Outcomes          map[string]uint64       `json:"outcomes"`
+	MissingSigningEnv map[string]uint64       `json:"missing_signing_env,omitempty"`
+	MaxSkewMS         *int64                  `json:"max_skew_ms,omitempty"`
+	CommittedStatus   int                     `json:"committed_status,omitempty"`
+	OriginalOutcome   string                  `json:"original_outcome,omitempty"`
+	ByMode            map[string]*ReplayStats `json:"by_mode,omitempty"`
 }
 
 type appliedKey struct{ RuleID, Type string }
@@ -144,6 +145,7 @@ func cloneReplay(in *ReplayStats) *ReplayStats {
 	out := *in
 	out.Status = cloneReasons(in.Status)
 	out.Outcomes = cloneReasons(in.Outcomes)
+	out.MissingSigningEnv = maps.Clone(in.MissingSigningEnv)
 	if in.MaxSkewMS != nil {
 		v := *in.MaxSkewMS
 		out.MaxSkewMS = &v
@@ -159,6 +161,12 @@ func cloneReplay(in *ReplayStats) *ReplayStats {
 			}
 			for outcome, count := range stats.Outcomes {
 				out.Outcomes[outcome] += count
+			}
+			for name, count := range stats.MissingSigningEnv {
+				if out.MissingSigningEnv == nil {
+					out.MissingSigningEnv = make(map[string]uint64)
+				}
+				out.MissingSigningEnv[name] += count
 			}
 		}
 	}

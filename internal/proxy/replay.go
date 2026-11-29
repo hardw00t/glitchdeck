@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 type replayDialOriginKey struct{}
@@ -114,12 +115,20 @@ func (p *Proxy) recordOriginal(gen uint64, rule *fault.Rule, mode string, status
 	v := p.stats[rule.ID]
 	stats := v.replay(mode)
 	stats.CommittedStatus, stats.OriginalOutcome = status, outcome
-	v.Applied++
+	countOriginal := !freshReplay(rule.Fault.Params)
+	if countOriginal {
+		v.Applied++
+	}
 	p.stats[rule.ID] = v
 	if p.applied == nil {
 		p.applied = make(map[appliedKey]uint64)
 	}
-	p.applied[appliedKey{RuleID: rule.ID, Type: rule.Fault.Type}]++
+	key := appliedKey{RuleID: rule.ID, Type: rule.Fault.Type}
+	if countOriginal {
+		p.applied[key]++
+	} else if _, ok := p.applied[key]; !ok {
+		p.applied[key] = 0
+	}
 	return true
 }
 func replayError(err error) string {
@@ -189,7 +198,7 @@ func (p *Proxy) concurrentReplays(r *http.Request, body []byte, seq, gen uint64,
 	if p.closed || ctx.Err() != nil || gen != p.generation {
 		p.mu.Unlock()
 		for i := 1; i <= count; i++ {
-			p.replaySkipped(gen, seq, rule, "concurrent", i, "canceled", "", 0)
+			p.replaySkipped(gen, seq, rule, "concurrent", i, "canceled", "", 0, "")
 		}
 		return nil, nil
 	}
@@ -211,11 +220,11 @@ func (p *Proxy) concurrentReplays(r *http.Request, body []byte, seq, gen uint64,
 			select {
 			case <-start:
 			case <-ctx.Done():
-				p.replaySkipped(gen, seq, rule, "concurrent", index, "canceled", "", 0)
+				p.replaySkipped(gen, seq, rule, "concurrent", index, "canceled", "", 0, "")
 				return
 			}
 			if !proceed || ctx.Err() != nil {
-				p.replaySkipped(gen, seq, rule, "concurrent", index, "canceled", "", 0)
+				p.replaySkipped(gen, seq, rule, "concurrent", index, "canceled", "", 0, "")
 				return
 			}
 			p.sendReplay(ctx, r, body, seq, gen, rule, params, index, clock, "", 0)
@@ -247,7 +256,7 @@ func (p *Proxy) sequentialReplays(r *http.Request, body []byte, seq, gen uint64,
 	if p.closed || ctx.Err() != nil || gen != p.generation {
 		p.mu.Unlock()
 		for i := 1; i <= count; i++ {
-			p.replaySkipped(gen, seq, rule, mode, i, "canceled", "", 0)
+			p.replaySkipped(gen, seq, rule, mode, i, "canceled", "", 0, "")
 		}
 		return false
 	}
@@ -261,19 +270,32 @@ func (p *Proxy) sequentialReplays(r *http.Request, body []byte, seq, gen uint64,
 	if admitted < count {
 		p.replayCapacity(gen, seq, rule, mode, admitted+1, count-admitted, "", 0)
 	}
+	var clock *replayTiming
+	if admitted > 0 && freshReplay(params) {
+		clock = &replayTiming{}
+	}
 	for i := 1; i <= admitted; i++ {
 		go func(index int) {
 			defer p.replayWorkers.Done()
 			defer p.finishReplay()
 			if !wait(ctx, time.Duration(index)*delay) {
-				p.replaySkipped(gen, seq, rule, mode, index, "canceled", "", 0)
+				p.replaySkipped(gen, seq, rule, mode, index, "canceled", "", 0, "")
 				return
 			}
-			p.sendReplay(ctx, r, body, seq, gen, rule, params, index, nil, "", 0)
+			p.sendReplay(ctx, r, body, seq, gen, rule, params, index, clock, "", 0)
 		}(i)
 	}
 	return admitted > 0
 }
+func freshReplay(params map[string]any) bool {
+	value, ok := params["signing"]
+	if !ok {
+		return false
+	}
+	fields, _ := value.(map[string]any)
+	return fault.String(fields, "mode", "") != "preserve"
+}
+
 func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, seq, gen uint64, rule *fault.Rule, params map[string]any, index int, clock *replayTiming, originalOutcome string, committedStatus int) {
 	mode := fault.String(params, "mode", "sequential")
 	if local := r.Context().Value(http.LocalAddrContextKey); local != nil {
@@ -295,8 +317,20 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 	replayCtx, cancel := context.WithTimeout(ctx, time.Duration(fault.Int(params, "replay_timeout_ms", 5000))*time.Millisecond)
 	defer cancel()
 	q = q.WithContext(replayCtx)
+	if value, ok := params["signing"]; ok {
+		config, err := signing.Parse(value, "fault.params.signing")
+		if err != nil {
+			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "")
+			return
+		}
+		if !config.Apply(q.Header, body) {
+			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv)
+			return
+		}
+	}
 	start := time.Now()
-	if clock != nil {
+	trackSkew := clock != nil && mode == "concurrent"
+	if trackSkew {
 		clock.start()
 	}
 	var resp *http.Response
@@ -310,7 +344,7 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			p.noteRoundTripDial(replayCtx, gen, q.URL.Host, origin.reverse, replicaDial, err)
 		}
 	}
-	if clock != nil {
+	if trackSkew {
 		clock.record()
 	}
 	status := 0
@@ -364,9 +398,20 @@ func (p *Proxy) skipDeniedReplay(gen, seq uint64, rule *fault.Rule, host string,
 	p.publishDeniedRequest(gen, seq, 0, host, &replay, 0, 0)
 }
 
-func (p *Proxy) replaySkipped(gen, seq uint64, rule *fault.Rule, mode string, index int, outcome, originalOutcome string, committedStatus int) {
-	p.updateReplay(gen, rule.ID, mode, func(s *ReplayStats) { s.Outcomes[outcome]++ })
+func (p *Proxy) replaySkipped(gen, seq uint64, rule *fault.Rule, mode string, index int, outcome, originalOutcome string, committedStatus int, missingEnv string) {
+	p.updateReplay(gen, rule.ID, mode, func(s *ReplayStats) {
+		s.Outcomes[outcome]++
+		if missingEnv != "" {
+			if s.MissingSigningEnv == nil {
+				s.MissingSigningEnv = make(map[string]uint64)
+			}
+			s.MissingSigningEnv[missingEnv]++
+		}
+	})
 	event := map[string]any{"seq": seq, "fault": "dup-webhook", "rule_id": rule.ID, "applied": false, "replay_index": index, "replay_mode": mode, "outcome": outcome}
+	if missingEnv != "" {
+		event["secret_env"] = missingEnv
+	}
 	if mode == "timeout_retry" {
 		event["original_outcome"] = originalOutcome
 		event["committed_status"] = committedStatus
@@ -381,7 +426,7 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 	if p.closed || ctx.Err() != nil || gen != p.generation {
 		p.mu.Unlock()
 		for i := 1; i <= count; i++ {
-			p.replaySkipped(gen, seq, rule, "timeout_retry", i, "canceled", "", 0)
+			p.replaySkipped(gen, seq, rule, "timeout_retry", i, "canceled", "", 0, "")
 		}
 		return nil
 	}
@@ -407,6 +452,10 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 			close(start)
 		})
 	}
+	var clock *replayTiming
+	if freshReplay(params) {
+		clock = &replayTiming{}
+	}
 	var previous <-chan struct{}
 	for i := 1; i <= count; i++ {
 		done := make(chan struct{})
@@ -417,26 +466,26 @@ func (p *Proxy) timeoutReplays(r *http.Request, body []byte, seq, gen uint64, ru
 			select {
 			case <-start:
 			case <-ctx.Done():
-				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", "", 0)
+				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", "", 0, "")
 				return
 			}
 			if !proceed || ctx.Err() != nil {
-				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus)
+				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "")
 				return
 			}
 			if prev != nil {
 				select {
 				case <-prev:
 				case <-ctx.Done():
-					p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus)
+					p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "")
 					return
 				}
 			}
 			if !wait(ctx, time.Duration(fault.Int(params, "delay_ms", 150))*time.Millisecond) {
-				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus)
+				p.replaySkipped(gen, seq, rule, "timeout_retry", index, "canceled", originalOutcome, committedStatus, "")
 				return
 			}
-			p.sendReplay(ctx, r, body, seq, gen, rule, params, index, nil, originalOutcome, committedStatus)
+			p.sendReplay(ctx, r, body, seq, gen, rule, params, index, clock, originalOutcome, committedStatus)
 		}(i, previous)
 		previous = done
 	}

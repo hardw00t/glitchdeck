@@ -610,7 +610,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			for k, allowed := range map[string][]string{
 				"class":            {"data", "control"},
 				"replay_mode":      {"sequential", "concurrent", "timeout_retry"},
-				"outcome":          {"ok", "conflict", "client_error", "server_error", "timeout", "transport_error", "canceled", "capacity_exceeded", "egress_denied"},
+				"outcome":          {"ok", "conflict", "client_error", "server_error", "timeout", "transport_error", "canceled", "capacity_exceeded", "egress_denied", "signing_secret_missing"},
 				"original_outcome": {"timeout", "transport_error"},
 			} {
 				if v, ok := d[k].(string); ok {
@@ -621,6 +621,9 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 						}
 					}
 				}
+			}
+			if item["outcome"] == "signing_secret_missing" {
+				item["secret_env"] = d["secret_env"]
 			}
 			if event.Type == "tls_handshake_failed" {
 				item["host"], item["sni"] = d["host"], d["sni"]

@@ -1387,7 +1387,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer releaseTimeout(true, originalOutcome, committedStatus)
-		applied = true
+		applied = !freshReplay(params)
 		if fault.String(params, "client_result", "gateway_timeout") == "reset" {
 			end = "rst"
 			if r.ProtoMajor == 2 {
@@ -1576,7 +1576,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch kind {
 	case "dup-webhook":
-		if buffered && mode == "sequential" && p.sequentialReplays(r, body, seq, gen, rule, params) {
+		if buffered && mode == "sequential" && p.sequentialReplays(r, body, seq, gen, rule, params) && !freshReplay(params) {
 			markApplied()
 		}
 	case "tcp-rst":
