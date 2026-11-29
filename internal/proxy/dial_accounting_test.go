@@ -48,6 +48,20 @@ func TestCassetteMissDropsRegisteredSigningValue(t *testing.T) {
 	}
 }
 
+func TestCassetteMissScreensMethodAtCreationAndReadback(t *testing.T) {
+	p := New(nil, fault.Config{}, nil)
+	defer p.Close()
+	method := strings.Repeat("A", 64)
+	p.failCassette("cassette_ambiguous", method, "/ordinary")
+	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + method}})
+	recent := p.failCassette("cassette_miss", method, "/ordinary")
+	old, ok := p.CassetteFailure().(*CassetteError)
+	if recent.Kind != "cassette_miss" || recent.Method != "" || recent.Path != "/ordinary" ||
+		!ok || old.Kind != "cassette_ambiguous" || old.Method != "" || old.Path != "/ordinary" {
+		t.Fatal("cassette diagnostics exposed the method or changed unrelated fields")
+	}
+}
+
 func TestDeniedHostSnapshotBoundsAndReset(t *testing.T) {
 	p := New(nil, fault.Config{}, nil)
 	defer p.Close()

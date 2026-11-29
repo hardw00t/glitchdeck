@@ -912,6 +912,9 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	e.FrameErrors, e.FrameErrorsOmitted = frameErrors.Snapshot()
 	e.Exec.TLSHandshakeFailureCount, e.Exec.TLSHandshakeFailures = tlsFailures.snapshot()
 	e.Exec.TLSHandshakeFailuresOmitted = e.Exec.TLSHandshakeFailureCount - uint64(len(e.Exec.TLSHandshakeFailures))
+	if sensitive := p.SigningSensitive(); sensitive.Active() {
+		childStats.EgressDeniedHosts = slices.DeleteFunc(childStats.EgressDeniedHosts, sensitive.Matches)
+	}
 	e.Exec.Traffic = childStats
 	deniedList := strings.Join(childStats.EgressDeniedHosts, ", ")
 	if deniedList != "" {

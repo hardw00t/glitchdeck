@@ -455,6 +455,7 @@ func TestSigningRequestPreviewScreensBeforeTruncation(t *testing.T) {
 		ID: "buffered", Enabled: true, Match: fault.Match{PathPrefix: "/buffered"},
 		Fault: fault.Fault{Type: "dup-webhook", Params: map[string]any{"count": 2}},
 	}}}, bus)
+	p.SetOptions(Options{SigningEnabled: true})
 	defer p.Close()
 	digest := strings.Repeat("c", 64)
 	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
@@ -502,6 +503,26 @@ func TestSigningRequestPreviewScreensBeforeTruncation(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("missing request event")
+		}
+	}
+}
+
+func TestSigningPreviewCharsetAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		contentType string
+		want        bool
+	}{
+		{"text/plain", true},
+		{`text/plain; charset="UTF-8"`, true},
+		{"text/plain; charset=US-ASCII", true},
+		{"text/plain; charset=utf-16le", false},
+		{"application/json; charset=iso-8859-1", false},
+		{`text/plain; charset=""`, false},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Content-Type", tc.contentType)
+		if got := scannablePreview(req); got != tc.want {
+			t.Errorf("%s: preview allowed=%t, want %t", tc.contentType, got, tc.want)
 		}
 	}
 }

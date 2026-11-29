@@ -71,6 +71,7 @@ func TestSigningSSEPreviewScreensBeforeClipping(t *testing.T) {
 	}))
 	defer up.Close()
 	p, bus := newEncodedSSEProxy(t, up.URL, encodedSSEConfig(map[string]any{"action": "stall", "stall_ms": 0}))
+	p.SetOptions(Options{SigningEnabled: true})
 	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
 	resp, err := http.Get("http://" + listenProxy(t, p) + "/")
 	if err != nil {
@@ -258,7 +259,7 @@ func gzipSSEPayload(t *testing.T, raw string) []byte {
 	return buf.Bytes()
 }
 
-func TestSSEEncodedPassthroughAndWarning(t *testing.T) {
+func TestUnsignedSSEEncodingDiagnosticsMatchLegacy(t *testing.T) {
 	gz := gzipSSEPayload(t, "data: [DONE]\n\n")
 	br := []byte{0x8b, 0x02, 0x80, 0x00, 0x4f, 0x00, 0xff}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -298,24 +299,130 @@ func TestSSEEncodedPassthroughAndWarning(t *testing.T) {
 		if enc == "gzip" {
 			want = gz
 		}
-		wantEncoding := enc
-		if enc != "gzip" {
-			wantEncoding = "encoding_unsupported"
-		}
-		if end := encodedSSEEnd(t, p, bus); end["encoding"] != wantEncoding || end["inspected"] != false {
+		if end := encodedSSEEnd(t, p, bus); end["encoding"] != enc || end["inspected"] != false {
 			t.Fatal("unexpected SSE encoding diagnostic")
+		}
+		if encoding := inspectedSSEEncoding(t, bus); encoding != enc {
+			t.Fatal("unsigned inspector did not preserve upstream encoding")
 		}
 		if err != nil || !bytes.Equal(body, want) || resp.Header.Get("Content-Encoding") != enc || resp.ContentLength != int64(len(want)) {
 			t.Fatalf("%s response %v %x %v", enc, resp.Header, body, err)
 		}
 	}
 	stats := p.Stats()["stream"]
-	if stats.Matched != 3 || stats.Applied != 0 || stats.Skipped != 3 || stats.SkipReasons["encoding_unsupported"] != 3 || len(stats.SkipReasons) != 1 {
-		t.Fatal("unsupported encoding stats are not categorical")
+	if stats.Matched != 3 || stats.Applied != 0 || stats.Skipped != 3 ||
+		stats.SkipReasons["encoding_unsupported:br"] != 2 || stats.SkipReasons["encoding_unsupported:b-other"] != 1 {
+		t.Fatal("unsigned skip reasons did not preserve the upstream encodings")
+	}
+	for i := range 32 {
+		p.skipUnsupportedSSE(0, &cfg.Rules[0], fmt.Sprintf("b-%d", i))
+	}
+	stats = p.Stats()["stream"]
+	if len(stats.SkipReasons) > 17 || stats.SkipReasons["encoding_unsupported:other"] == 0 || stats.Skipped != 35 {
+		t.Fatal("unsigned encoding cardinality is not bounded")
 	}
 	log, err := os.ReadFile(logFile.Name())
-	if err != nil || string(log) != "rule stream: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n" {
+	if err != nil || string(log) != "rule stream: SSE fault skipped, upstream Content-Encoding br is not decodable (stdlib supports gzip/deflate)\n" {
 		t.Fatal("unexpected unsupported encoding warning")
+	}
+}
+
+func inspectedSSEEncoding(t *testing.T, bus *telemetry.Bus) string {
+	t.Helper()
+	for _, ev := range bus.History(32) {
+		if ev.Type == "http_req" {
+			var row struct {
+				Headers map[string]string `json:"response_headers"`
+			}
+			if json.Unmarshal(ev.Data, &row) == nil {
+				return row.Headers["Content-Encoding"]
+			}
+		}
+	}
+	t.Fatal("missing HTTP inspector event")
+	return ""
+}
+
+func TestSigningSSETerminalUsesFixedEncodingWithoutMatchingFault(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "fixture")
+		_, _ = io.WriteString(w, "opaque body")
+	}))
+	defer up.Close()
+	cfg := encodedSSEConfig(map[string]any{"action": "stall"})
+	cfg.Rules[0].Match.PathPrefix = "/matched"
+	p, bus := newEncodedSSEProxy(t, up.URL, cfg)
+	p.SetOptions(Options{SigningEnabled: true, SuppressStderr: true})
+	endpoint := "http://" + listenProxy(t, p)
+	for _, path := range []string{"/matched", "/unmatched"} {
+		bus.Clear()
+		resp, err := http.Get(endpoint + path)
+		if err != nil {
+			t.Fatal("SSE request failed")
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(body) != "opaque body" || resp.Header.Get("Content-Encoding") != "fixture" {
+			t.Fatal("encoding diagnostics changed the response")
+		}
+		if end := encodedSSEEnd(t, p, bus); end["encoding"] != "encoding_unsupported" || end["inspected"] != false {
+			t.Errorf("%s: SSE terminal encoding was not categorized", path)
+		}
+		if encoding := inspectedSSEEncoding(t, bus); encoding != "encoding_unsupported" {
+			t.Errorf("%s: inspector encoding was not categorized", path)
+		}
+	}
+	if stats := p.Stats()["stream"]; stats.Skipped != 1 || stats.SkipReasons["encoding_unsupported"] != 1 {
+		t.Fatal("signed fault did not use the fixed skip category")
+	}
+}
+
+func TestUnsignedInboundSignatureKeepsHarmlessPreviews(t *testing.T) {
+	digest := strings.Repeat("d", 64)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: safe event\n\ndata: "+digest+"\n\n")
+	}))
+	defer up.Close()
+	p, bus := newEncodedSSEProxy(t, up.URL, fault.Config{})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+listenProxy(t, p), strings.NewReader("safe upload"))
+	if err != nil {
+		t.Fatal("could not construct preview request")
+	}
+	req.Header.Set("Stripe-Signature", "v1="+digest)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal("preview request failed")
+	}
+	_, err = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatal("preview request did not finish")
+	}
+	if err := p.Wait(t.Context()); err != nil {
+		t.Fatal("proxy did not finish preview request")
+	}
+	var upload string
+	var previews []string
+	for _, event := range bus.History(32) {
+		var row struct {
+			Kind    string `json:"kind"`
+			Preview string `json:"preview"`
+			Body    string `json:"body_snippet"`
+		}
+		if json.Unmarshal(event.Data, &row) != nil || bytes.Contains(event.Data, []byte(digest)) {
+			t.Fatal("invalid preview event or registered value exposed")
+		}
+		if event.Type == "http_req" {
+			upload = row.Body
+		} else if event.Type == "sse_event" && row.Kind == "event" {
+			previews = append(previews, row.Preview)
+		}
+	}
+	if upload != "safe upload" || len(previews) != 2 || previews[0] != "safe event" || previews[1] != "" {
+		t.Fatal("passive signatures must keep harmless previews and hide matches")
 	}
 }
 

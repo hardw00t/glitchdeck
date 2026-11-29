@@ -89,18 +89,29 @@ func (e *CassetteError) Error() string {
 func (p *Proxy) CassetteFailure() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err, ok := p.cassetteFailure.(*CassetteError); ok && err.Path != "" {
-		if sensitive := p.SigningSensitive(); sensitive.Active() && sensitive.Matches(err.Path) {
-			return &CassetteError{Kind: err.Kind, Method: err.Method}
+	if err, ok := p.cassetteFailure.(*CassetteError); ok {
+		method, path := p.screenCassetteRequest(err.Method, err.Path)
+		if method != err.Method || path != err.Path {
+			return &CassetteError{Kind: err.Kind, Method: method, Path: path}
 		}
 	}
 	return p.cassetteFailure
 }
 
-func (p *Proxy) failCassette(kind, method, path string) *CassetteError {
-	if sensitive := p.SigningSensitive(); sensitive.Active() && sensitive.Matches(path) {
-		path = ""
+func (p *Proxy) screenCassetteRequest(method, path string) (string, string) {
+	if sensitive := p.SigningSensitive(); sensitive.Active() {
+		if sensitive.Matches(method) {
+			method = ""
+		}
+		if sensitive.Matches(path) {
+			path = ""
+		}
 	}
+	return method, path
+}
+
+func (p *Proxy) failCassette(kind, method, path string) *CassetteError {
+	method, path = p.screenCassetteRequest(method, path)
 	err := &CassetteError{Kind: kind, Method: method, Path: path}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -282,7 +293,7 @@ type Proxy struct {
 	ShouldCaptureResponse func(uint64) bool
 	OnResponse            func(ResponseRecord)
 	signingSensitive      atomic.Pointer[signing.Sensitive]
-	signingConfigured     bool // guarded by mu; stays enabled for the proxy lifetime
+	signingConfigured     atomic.Bool // stays enabled for the proxy lifetime
 	ReserveResponseBytes  func(uint64, int) int
 	ReserveRequestBytes   func(uint64, int) int
 	OnClientFrame         func(uint64, []byte)
@@ -365,8 +376,7 @@ func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
 		return rule.Fault.Type == "dup-webhook" && ok
 	}) {
 		p.mu.Lock()
-		if !p.signingConfigured {
-			p.signingConfigured = true
+		if !p.signingConfigured.Swap(true) {
 			closeIdleTransports(p.transports)
 			p.transports = [8]*http.Transport{}
 		}
@@ -584,14 +594,24 @@ func (p *Proxy) Drain(ctx context.Context) error {
 
 type reverseTargetKey struct{}
 
-func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule) string {
-	reason := "encoding_unsupported"
+const unsupportedSSEEncoding = "encoding_unsupported"
+
+func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding string) string {
+	signed := p.signingEnabled()
+	reason := unsupportedSSEEncoding
+	if !signed {
+		reason += ":" + encoding
+	}
 	p.mu.Lock()
 	if gen != p.generation {
 		p.mu.Unlock()
 		return reason
 	}
 	stats := p.stats[rule.ID]
+	// Preserve the legacy cap on per-encoding reasons for unsigned sessions.
+	if !signed && len(stats.SkipReasons) >= 16 && stats.SkipReasons[reason] == 0 {
+		reason = unsupportedSSEEncoding + ":other"
+	}
 	stats.skip(reason)
 	p.stats[rule.ID] = stats
 	first := !p.sseEncodingWarned[rule.ID]
@@ -604,7 +624,11 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule) string {
 	report := first && !p.options.SuppressStderr
 	p.mu.Unlock()
 	if report {
-		fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", rule.ID)
+		if signed {
+			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", rule.ID)
+		} else {
+			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding %s is not decodable (stdlib supports gzip/deflate)\n", rule.ID, encoding)
+		}
 	}
 	return reason
 }
@@ -940,9 +964,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sensitive := p.SigningSensitive()
-			active := sensitive.Active()
+			configured := p.signingEnabled()
+			screenHeaders := configured && sensitive.Active()
 			var snippet string
-			if active {
+			if configured {
 				if previewComplete && scannablePreview(r) {
 					snippet = p.signingPreview(string(body), true)
 				}
@@ -966,9 +991,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.publish(gen, "http_req", map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,
-				"fault": kind, "replay_index": 0, "request_headers": inspectorHeaders(r.Header, sensitive, active),
+				"fault": kind, "replay_index": 0, "request_headers": inspectorHeaders(r.Header, sensitive, screenHeaders),
 				"applied": applied, "rule_id": ruleID,
-				"response_headers": inspectorHeaders(upstreamHeaders, sensitive, active), "body_snippet": snippet,
+				"response_headers": inspectorHeaders(upstreamHeaders, sensitive, screenHeaders), "body_snippet": snippet,
 				"proto": r.Proto, "protocol": protocol, "scheme": scheme, "host": host, "stream_id": streamID, "sse": isSSE,
 				"sse_events": sseEvents, "grpc_status": grpcStatus, "fault_action": action, "fault_skipped": skip, "end": end, "run_id": runID, "tunnel": tunnel,
 			})
@@ -1669,12 +1694,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				resp.Header.Set("X-Glitchdeck-Decoded", decoded)
 			default:
-				skip = p.skipUnsupportedSSE(gen, rule)
-				encoding = skip
-				upstreamHeaders = upstreamHeaders.Clone()
-				upstreamHeaders.Set("Content-Encoding", skip)
+				skip = p.skipUnsupportedSSE(gen, rule, encoding)
 				rule = nil
 			}
+		}
+	}
+	if isSSE && p.signingEnabled() {
+		switch encoding {
+		case "", "identity", "gzip", "x-gzip", "deflate":
+		default:
+			encoding = unsupportedSSEEncoding
+			upstreamHeaders = upstreamHeaders.Clone()
+			upstreamHeaders.Set("Content-Encoding", unsupportedSSEEncoding)
 		}
 	}
 	if isSSE && r.ProtoMajor == 1 && sseNeedsHijack(rule) {

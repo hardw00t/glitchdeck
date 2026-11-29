@@ -13,9 +13,19 @@ import (
 
 func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
 
+func (p *Proxy) signingEnabled() bool {
+	return p.options.SigningEnabled || p.signingConfigured.Load()
+}
+
 func (p *Proxy) signingPreview(body string, complete bool) string {
+	if !p.signingEnabled() {
+		return body
+	}
+	if !complete {
+		return ""
+	}
 	if sensitive := p.SigningSensitive(); sensitive.Active() {
-		if !complete || sensitive.Matches(body) {
+		if sensitive.Matches(body) {
 			return ""
 		}
 		if strings.ContainsRune(body, '\\') {
@@ -44,7 +54,10 @@ func scannablePreview(r *http.Request) bool {
 		return false
 	}
 	if contentType := r.Header.Get("Content-Type"); contentType != "" {
-		media, _, err := mime.ParseMediaType(contentType)
+		media, params, err := mime.ParseMediaType(contentType)
+		if charset, ok := params["charset"]; ok && !strings.EqualFold(charset, "utf-8") && !strings.EqualFold(charset, "us-ascii") {
+			return false
+		}
 		return err == nil && (media == "text/plain" || media == "application/x-www-form-urlencoded" ||
 			media == "application/json" || strings.HasSuffix(media, "+json"))
 	}

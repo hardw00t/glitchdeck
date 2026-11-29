@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
@@ -280,5 +282,56 @@ func TestSigningTransportsDoNotReuseIdleConnections(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecScreensDeniedHostSnapshotAfterAssertions(t *testing.T) {
+	const child = "GD241_DENIAL_CHILD"
+	const keyEnv = "GD241_DENIAL_KEY"
+	if os.Getenv(child) == "1" {
+		proxyURL, err := url.Parse(os.Getenv("GLITCHDECK_PROXY_URL"))
+		if err != nil {
+			t.Fatal("invalid fixture proxy URL")
+		}
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		defer client.CloseIdleConnections()
+		for _, host := range []string{os.Getenv(keyEnv) + ".test", "ordinary.test"} {
+			resp, err := client.Get("http://" + host + "/")
+			if err != nil {
+				t.Fatal("fixture request failed")
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("expected a denial, got %d", resp.StatusCode)
+			}
+		}
+		return
+	}
+	key := strings.Repeat("sample", 4)
+	t.Setenv(child, "1")
+	t.Setenv(keyEnv, key)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	doc := tape.Tape{
+		Target: receiver.URL,
+		ConfigChanges: []tape.ConfigChange{{BeforeSeq: 1, Rules: []fault.Rule{{
+			ID: "delivery", Enabled: true, Match: fault.Match{PathPrefix: "/webhooks"},
+			Fault: fault.Fault{Type: "dup-webhook", Params: map[string]any{
+				"signing": map[string]any{"scheme": "stripe", "secret_env": keyEnv},
+			}},
+		}}}},
+		Assertions: []tape.Assertion{{HTTPGet: "/ready", ExpectStatus: http.StatusNoContent}},
+	}
+	result := Run(t.Context(), doc, Options{DetachStdio: true, AllowZeroTraffic: true,
+		Command: []string{os.Args[0], "-test.run=^TestExecScreensDeniedHostSnapshotAfterAssertions$"}})
+	data, err := json.Marshal(result)
+	if !result.OK || err != nil || result.Exec.Traffic.EgressDenied != 2 ||
+		result.Exec.Traffic.RequestsTotal != 2 || result.Summary.RequestsTotal != 3 ||
+		strings.Join(result.Exec.Traffic.EgressDeniedHosts, ",") != "ordinary.test" ||
+		!strings.Contains(strings.Join(result.Exec.Warnings, "\n"), "egress denied 2 (hosts: ordinary.test)") ||
+		strings.Contains(string(data), key) {
+		t.Fatalf("denial snapshot was not safely reported (exit=%d)", result.ExitCode)
 	}
 }

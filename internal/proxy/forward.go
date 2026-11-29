@@ -408,7 +408,7 @@ func (p *Proxy) transportFor(ctx context.Context, h2c bool) *http.Transport {
 func (p *Proxy) newTransport(h2c, restrict bool) *http.Transport {
 	t := &http.Transport{
 		DisableCompression: true,
-		DisableKeepAlives:  p.options.SigningEnabled || p.signingConfigured,
+		DisableKeepAlives:  p.signingEnabled(),
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := p.dialWithPolicy(ctx, network, address, restrict)
 			if err != nil {
