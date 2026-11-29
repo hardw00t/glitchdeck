@@ -572,6 +572,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			if event.ID <= a.SinceID || (a.Type != "" && a.Type != "all" && event.Type != a.Type) {
 				continue
 			}
+			event = s.bus.Filter(event)
 			var d map[string]any
 			_ = json.Unmarshal(event.Data, &d)
 			faultName, _ := d["fault"].(string)

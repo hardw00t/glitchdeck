@@ -46,16 +46,21 @@ type scanBudget struct {
 
 // PrepareExport scans the tape without exposing secret values in errors.
 func PrepareExport(t Tape, redact bool) (Tape, error) {
+	return prepareExport(t, redact, scanValue)
+}
+
+func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, bool, *scanBudget) (reflect.Value, bool, error)) (Tape, error) {
+	active, revision := t.signingSensitive.State()
 	remaining := 32 << 20
 	if err := boundExport(reflect.ValueOf(t), &remaining, 0, nil); err != nil {
 		return Tape{}, err
 	}
 	var sensitive *signing.Sensitive
-	if t.signingSensitive.Active() {
+	if active {
 		sensitive = t.signingSensitive
 	}
 	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive}
-	v, changed, err := scanValue(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
+	v, changed, err := scan(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
 	redacted := err != nil && redact
 	if redacted {
 		v, changed, err = scanValue(reflect.ValueOf(t), "$", true, t.exportGeneratedMarkers, &budget)
@@ -77,11 +82,14 @@ func PrepareExport(t Tape, redact bool) (Tape, error) {
 			return Tape{}, err
 		}
 	}
-	if t.signingSensitive.Active() {
+	if active {
 		remaining = 32 << 20
 		if err := boundExport(reflect.ValueOf(out), &remaining, 0, t.signingSensitive.Matches); err != nil {
 			return Tape{}, err
 		}
+	}
+	if _, current := t.signingSensitive.State(); current != revision {
+		return Tape{}, &ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
 	}
 	return out, nil
 }

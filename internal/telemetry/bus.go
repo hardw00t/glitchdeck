@@ -14,9 +14,10 @@ const (
 
 // Event's ID continues across resets so a reconnect never mistakes fresh events for duplicates.
 type Event struct {
-	ID   uint64          `json:"id"`
-	Type string          `json:"type"`
-	Data json.RawMessage `json:"data"`
+	ID          uint64          `json:"id"`
+	Type        string          `json:"type"`
+	Data        json.RawMessage `json:"data"`
+	filterEpoch uint64
 }
 
 type Bus struct {
@@ -28,6 +29,7 @@ type Bus struct {
 	subs         map[chan Event]struct{}
 	observer     func(Event)
 	dataFilter   func(json.RawMessage) json.RawMessage
+	filterEpoch  uint64
 }
 
 func New() *Bus { return &Bus{subs: make(map[chan Event]struct{})} }
@@ -42,14 +44,16 @@ func (b *Bus) SetObserver(observer func(Event)) {
 func (b *Bus) SetDataFilter(filter func(json.RawMessage) json.RawMessage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.dataFilter != nil {
-		for i := range b.count {
-			index := (b.write - b.count + i + len(b.ring)) % len(b.ring)
-			e := &b.ring[index]
+	b.filterEpoch++
+	for i := range b.count {
+		index := (b.write - b.count + i + len(b.ring)) % len(b.ring)
+		e := &b.ring[index]
+		if b.dataFilter != nil {
 			oldLen := len(e.Data)
 			e.Data = b.dataFilter(e.Data)
 			b.bytes += len(e.Data) - oldLen
 		}
+		e.filterEpoch = b.filterEpoch
 	}
 	b.dataFilter = filter
 }
@@ -57,6 +61,9 @@ func (b *Bus) SetDataFilter(filter func(json.RawMessage) json.RawMessage) {
 func (b *Bus) Filter(e Event) Event {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if e.filterEpoch != b.filterEpoch {
+		e.Data = json.RawMessage("null")
+	}
 	if b.dataFilter != nil {
 		e.Data = b.dataFilter(e.Data)
 	}
@@ -74,7 +81,7 @@ func (b *Bus) Publish(kind string, data any) {
 		payload = b.dataFilter(payload)
 	}
 	b.id++
-	e := Event{ID: b.id, Type: kind, Data: payload}
+	e := Event{ID: b.id, Type: kind, Data: payload, filterEpoch: b.filterEpoch}
 	if b.observer != nil {
 		b.observer(e)
 	}

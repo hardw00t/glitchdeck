@@ -25,6 +25,8 @@ func TestSigningNewRecordingIsolatesDigestOverflow(t *testing.T) {
 		t.Fatal("overflow must fail closed in the affected recording")
 	}
 	recording.Start(p)
+	h.Set("Stripe-Signature", fmt.Sprintf("t=1,v1=%064x", 16385))
+	p.SigningSensitive().ObserveHeader(h)
 	sendSigningReviewRequest(p, "/new", "")
 	recording.Stop()
 	fresh, err := recording.Export("new")

@@ -82,6 +82,7 @@ type recorder struct {
 	ignoreJSONPaths       []string
 	bodyMatcher           tape.BodyMatcher
 	signingRegistry       func() *signing.Sensitive
+	signingCaptureOwner   *signing.Sensitive
 	signingCapture        *signing.Sensitive
 }
 
@@ -298,7 +299,15 @@ func (r *recorder) clear() {
 		r.requestReservations = make(map[uint64]int)
 	}
 	r.forwardWarning = false
+	r.detachSigningCapture()
 	r.signingCapture = nil
+}
+
+func (r *recorder) detachSigningCapture() {
+	if r.signingCaptureOwner != nil {
+		r.signingCaptureOwner.StopCapture(r.signingCapture)
+		r.signingCaptureOwner = nil
+	}
 }
 
 func (r *recorder) reset() {
@@ -314,7 +323,8 @@ func (r *recorder) start(seq uint64, activeStreams int, cfg fault.Config, usedBu
 	if !r.running {
 		r.clear()
 		if r.signingRegistry != nil {
-			r.signingCapture = r.signingRegistry().StartCapture()
+			r.signingCaptureOwner = r.signingRegistry()
+			r.signingCapture = r.signingCaptureOwner.StartCapture()
 		}
 		r.running, r.started, r.startSeq = true, time.Now(), seq
 		if size, ok := configSize(cfg); ok && size <= maxRecordBytes-r.reservedResponseBytes {
@@ -340,6 +350,7 @@ func (r *recorder) stop() recordingStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.running {
+		r.detachSigningCapture()
 		r.running, r.stopped = false, time.Now()
 		if r.pendingBodies != 0 {
 			r.markIncomplete(pendingBodyReason)
@@ -711,6 +722,9 @@ func (r *recorder) tapeLocked(fallback fault.Config) tape.Tape {
 	doc = doc.WithSigningProtection(r.signingCapture)
 	doc.Target = r.target
 	if r.started.IsZero() {
+		if r.signingRegistry != nil {
+			doc = doc.WithSigningProtection(r.signingRegistry())
+		}
 		if v2Rules(doc.Rules) {
 			doc.Version = 2
 		}

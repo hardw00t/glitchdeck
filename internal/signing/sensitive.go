@@ -11,27 +11,46 @@ import (
 
 // Sensitive holds exact credentials and digests only in memory for one proxy session.
 type Sensitive struct {
-	mu                             sync.RWMutex
-	secrets, digests               map[string]struct{}
-	secretOverflow, digestOverflow bool
-	capture                        *Sensitive
+	mu                                 sync.RWMutex
+	secrets, digests                   map[string]struct{}
+	inheritedSecrets, inheritedDigests map[string]struct{}
+	revision                           uint64
+	secretOverflow, digestOverflow     bool
+	capture                            *Sensitive
 }
 
 func (s *Sensitive) Active() bool {
+	active, _ := s.State()
+	return active
+}
+
+// State samples membership and its revision together for export validation.
+func (s *Sensitive) State() (active bool, revision uint64) {
 	if s == nil {
-		return false
+		return false, 0
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.secrets) != 0 || len(s.digests) != 0 || s.secretOverflow || s.digestOverflow
+	return len(s.secrets)+len(s.digests)+len(s.inheritedSecrets)+len(s.inheritedDigests) != 0 || s.secretOverflow || s.digestOverflow, s.revision
 }
 
 // StartCapture rotates the export guard without changing the telemetry history's guard.
 func (s *Sensitive) StartCapture() *Sensitive {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.capture = &Sensitive{secrets: maps.Clone(s.secrets), secretOverflow: s.secretOverflow}
+	s.capture = &Sensitive{
+		inheritedSecrets: maps.Clone(s.secrets),
+		inheritedDigests: maps.Clone(s.digests),
+	}
 	return s.capture
+}
+
+func (s *Sensitive) StopCapture(capture *Sensitive) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.capture == capture {
+		s.capture = nil
+	}
 }
 
 func (s *Sensitive) addSecret(value string) {
@@ -52,20 +71,29 @@ func (s *Sensitive) add(value string, digest bool) {
 		s.capture.add(value, digest)
 	}
 	values, overflow, limit := &s.secrets, &s.secretOverflow, 256
+	inherited := s.inheritedSecrets
 	if digest {
 		values, overflow, limit = &s.digests, &s.digestOverflow, 16384
+		inherited = s.inheritedDigests
 	}
 	if _, exists := (*values)[value]; exists {
 		return
 	}
+	if _, exists := inherited[value]; exists {
+		return
+	}
 	if len(*values) >= limit || len(value) > 4096 {
-		*overflow = true
+		if !*overflow {
+			*overflow = true
+			s.revision++
+		}
 		return
 	}
 	if *values == nil {
 		*values = make(map[string]struct{})
 	}
 	(*values)[strings.Clone(value)] = struct{}{}
+	s.revision++
 }
 
 func (s *Sensitive) ObserveHeader(header http.Header) {
@@ -108,7 +136,12 @@ func (s *Sensitive) matches(value string) bool {
 			return true
 		}
 	}
-	if len(s.digests) == 0 {
+	for secret := range s.inheritedSecrets {
+		if strings.Contains(value, secret) {
+			return true
+		}
+	}
+	if len(s.digests)+len(s.inheritedDigests) == 0 && !s.digestOverflow {
 		return false
 	}
 	for i, run := 0, 0; i < len(value); i++ {
@@ -122,7 +155,11 @@ func (s *Sensitive) matches(value string) bool {
 			if s.digestOverflow {
 				return true
 			}
-			if _, exists := s.digests[strings.ToLower(value[i+1-64:i+1])]; exists {
+			digest := strings.ToLower(value[i+1-64 : i+1])
+			if _, exists := s.digests[digest]; exists {
+				return true
+			}
+			if _, exists := s.inheritedDigests[digest]; exists {
 				return true
 			}
 		}

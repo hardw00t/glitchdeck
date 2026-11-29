@@ -230,8 +230,10 @@ func (c *control) events(w http.ResponseWriter, r *http.Request) {
 		return err == nil && rc.Flush() == nil
 	}
 	writeEvent := func(e telemetry.Event) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		e = c.bus.Filter(e)
-		return write("id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
+		_, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
+		return err == nil && rc.Flush() == nil
 	}
 	if !write(": connected\n\n") {
 		return
