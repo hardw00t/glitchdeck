@@ -273,6 +273,9 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		}
 		return finish(2, "USAGE_ERROR", err)
 	}
+	if err := t.CheckSigningDebug(); err != nil {
+		return finish(2, err.Error(), err)
+	}
 	if o.Mode == "record" {
 		for _, a := range t.Assertions {
 			if a.HTTPGet == "" || a.Direct || a.MaxLatencyMS != 0 {
@@ -371,14 +374,22 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	p.OnOutcome = frameErrors.Observe
 	p.SetSeq(t.StartSeq)
 	defer p.Close()
-	registerScriptSigning := func() {
+	registerSigning := func() {
+		registry := p.SigningSensitive()
 		for _, step := range t.Script {
 			if step.HTTP != nil && step.HTTP.Signing != nil {
-				step.HTTP.Signing.ObserveSecret(p.SigningSensitive())
+				step.HTTP.Signing.ObserveSecret(registry)
+			}
+		}
+		for _, change := range t.ConfigChanges {
+			for _, rule := range change.Rules {
+				if c, ok := rule.FreshSigning(); ok {
+					c.ObserveSecret(registry)
+				}
 			}
 		}
 	}
-	registerScriptSigning()
+	registerSigning()
 	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow}
 	opts.SigningEnabled = signingEnabled
 	opts.SuppressStderr = o.DetachStdio || o.Mode == "record"
@@ -435,7 +446,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	opts.BeforeRequest = applyChanges
 	opts.OnAdmission = evidence.admit
 	opts.OnReset = func() {
-		registerScriptSigning()
+		registerSigning()
 		evidence.reset()
 		tlsFailures.reset()
 		hosts.reset()

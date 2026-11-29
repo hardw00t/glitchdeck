@@ -694,6 +694,9 @@ func runWithMode(ctx context.Context, t Tape, targetOverride, caDir string, tlsO
 }
 
 func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunReport, replay bool) (results []Result, runErr error) {
+	if err := t.CheckSigningDebug(); err != nil {
+		return nil, err
+	}
 	if replay && t.Version == 3 && len(t.Cassettes) == 0 {
 		return nil, &proxy.CassetteError{Kind: "cassette_miss"}
 	}

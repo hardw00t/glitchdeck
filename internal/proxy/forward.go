@@ -132,7 +132,12 @@ func (p *Proxy) Stats() map[string]RuleStats {
 		v.SkipReasons = cloneReasons(v.SkipReasons)
 		if screenReasons {
 			for reason, count := range v.SkipReasons {
-				if encoding, ok := strings.CutPrefix(reason, unsupportedSSEEncoding+":"); ok && sensitive.Matches(encoding) {
+				encoding, ok := strings.CutPrefix(reason, unsupportedSSEEncoding+":")
+				if !ok {
+					continue
+				}
+				evidence := p.sseEncodingOriginals[sseEncodingKey{k, reason}]
+				if sensitive.Matches(encoding) || evidence.overflow || slices.ContainsFunc(evidence.values[:], sensitive.Matches) {
 					delete(v.SkipReasons, reason)
 					v.SkipReasons[unsupportedSSEEncoding] += count
 				}

@@ -18,6 +18,7 @@ type Event struct {
 	Type        string          `json:"type"`
 	Data        json.RawMessage `json:"data"`
 	filterEpoch uint64
+	metadata    uint8
 }
 
 type Bus struct {
@@ -28,7 +29,7 @@ type Bus struct {
 	bytes        int
 	subs         map[chan Event]struct{}
 	observer     func(Event)
-	dataFilter   func(json.RawMessage) json.RawMessage
+	dataFilter   func(json.RawMessage, uint8) json.RawMessage
 	filterEpoch  uint64
 }
 
@@ -42,6 +43,14 @@ func (b *Bus) SetObserver(observer func(Event)) {
 
 // SetDataFilter seals retained events with the previous filter before replacing it.
 func (b *Bus) SetDataFilter(filter func(json.RawMessage) json.RawMessage) {
+	if filter == nil {
+		b.SetEventDataFilter(nil)
+		return
+	}
+	b.SetEventDataFilter(func(data json.RawMessage, _ uint8) json.RawMessage { return filter(data) })
+}
+
+func (b *Bus) SetEventDataFilter(filter func(json.RawMessage, uint8) json.RawMessage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.filterEpoch++
@@ -50,7 +59,7 @@ func (b *Bus) SetDataFilter(filter func(json.RawMessage) json.RawMessage) {
 		e := &b.ring[index]
 		if b.dataFilter != nil {
 			oldLen := len(e.Data)
-			e.Data = b.dataFilter(e.Data)
+			e.Data = b.dataFilter(e.Data, e.metadata)
 			b.bytes += len(e.Data) - oldLen
 		}
 		e.filterEpoch = b.filterEpoch
@@ -65,12 +74,16 @@ func (b *Bus) Filter(e Event) Event {
 		e.Data = json.RawMessage("null")
 	}
 	if b.dataFilter != nil {
-		e.Data = b.dataFilter(e.Data)
+		e.Data = b.dataFilter(e.Data, e.metadata)
 	}
 	return e
 }
 
 func (b *Bus) Publish(kind string, data any) {
+	b.PublishWithMetadata(kind, data, 0)
+}
+
+func (b *Bus) PublishWithMetadata(kind string, data any, metadata uint8) {
 	payload, err := json.Marshal(data)
 	if err != nil || len(payload)+len(kind) > maxEventBytes {
 		return
@@ -78,10 +91,10 @@ func (b *Bus) Publish(kind string, data any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.dataFilter != nil {
-		payload = b.dataFilter(payload)
+		payload = b.dataFilter(payload, metadata)
 	}
 	b.id++
-	e := Event{ID: b.id, Type: kind, Data: payload, filterEpoch: b.filterEpoch}
+	e := Event{ID: b.id, Type: kind, Data: payload, filterEpoch: b.filterEpoch, metadata: metadata}
 	if b.observer != nil {
 		b.observer(e)
 	}
@@ -128,7 +141,7 @@ func (b *Bus) history(limit int) []Event {
 	copy(events[n:], b.ring[:limit-n])
 	if b.dataFilter != nil {
 		for i := range events {
-			events[i].Data = b.dataFilter(events[i].Data)
+			events[i].Data = b.dataFilter(events[i].Data, events[i].metadata)
 		}
 	}
 	return events

@@ -37,6 +37,28 @@ type Fault struct {
 	Params map[string]any `json:"params,omitempty" yaml:"params,omitempty"`
 }
 
+// FreshSigning returns the signing configuration of an enabled fresh replay rule.
+func (r Rule) FreshSigning() (signing.Config, bool) {
+	value, ok := r.Fault.Params["signing"]
+	if !r.Enabled || r.Fault.Type != "dup-webhook" || !ok {
+		return signing.Config{}, false
+	}
+	c, err := signing.Parse(value, "fault.params.signing")
+	return c, err == nil && c.Mode != "preserve"
+}
+
+// CheckSigningDebug prevents activation of fresh signing with HTTP/2 debug logs.
+func CheckSigningDebug(rules []Rule) error {
+	if signing.HTTP2DebugEnabled() {
+		for _, rule := range rules {
+			if _, ok := rule.FreshSigning(); ok {
+				return signing.ErrHTTP2Debug
+			}
+		}
+	}
+	return nil
+}
+
 func Int(p map[string]any, k string, def int) int {
 	switch v := p[k].(type) {
 	case int:

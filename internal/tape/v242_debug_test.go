@@ -23,11 +23,11 @@ func TestFreshScriptRefusesHTTP2Debug(t *testing.T) {
 	doc := Tape{Version: 2, Target: upstream.URL, Script: []Step{{HTTP: &HTTP{
 		Method: http.MethodPost, Path: "/", Signing: &signing.Config{Scheme: "stripe", SecretEnv: env},
 	}}}}
-	results, err := Run(t.Context(), doc, "")
+	_, err := Run(t.Context(), doc, "")
 	if calls.Load() != 0 {
 		t.Error("fresh script was not refused before delivery")
 	}
-	if err != nil || len(results) != 1 || len(results[0].Failures) != 1 || results[0].Failures[0] != "signing_http2_debug_enabled" {
+	if err == nil || err.Error() != "signing_http2_debug_enabled" {
 		t.Fatal("missing fixed signing refusal result")
 	}
 }

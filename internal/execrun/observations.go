@@ -27,7 +27,15 @@ type tlsFailureEvidence struct {
 
 type trafficHosts struct {
 	mu  sync.Mutex
-	tls []string
+	tls []tlsWarningHost
+}
+
+const tlsWarningHostLimit = 5
+
+type tlsWarningHost struct {
+	display     string
+	authorities [4]string
+	overflow    bool
 }
 
 func (c *trafficHosts) reset() {
@@ -53,31 +61,49 @@ func (c *trafficHosts) observe(e telemetry.Event) {
 		return
 	}
 	host := proxy.DiagnosticHostname(data.Host)
-	const limit = 5
 	if host == "" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	i := sort.SearchStrings(c.tls, host)
-	if i == limit || i < len(c.tls) && c.tls[i] == host {
+	i := sort.Search(len(c.tls), func(i int) bool { return c.tls[i].display >= host })
+	if i == tlsWarningHostLimit {
 		return
 	}
-	if len(c.tls) < limit {
-		c.tls = append(c.tls, "")
+	if i == len(c.tls) || c.tls[i].display != host {
+		if len(c.tls) < tlsWarningHostLimit {
+			c.tls = append(c.tls, tlsWarningHost{})
+		}
+		copy(c.tls[i+1:], c.tls[i:])
+		c.tls[i] = tlsWarningHost{display: host}
 	}
-	copy(c.tls[i+1:], c.tls[i:])
-	c.tls[i] = host
+	h := &c.tls[i]
+	for j, authority := range h.authorities {
+		if authority == data.Host {
+			return
+		}
+		if authority == "" {
+			h.authorities[j] = data.Host
+			return
+		}
+	}
+	h.overflow = true
 }
 
 func (c *trafficHosts) tlsList(sensitive *signing.Sensitive) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	hosts := c.tls
-	if sensitive.Active() {
-		hosts = slices.DeleteFunc(slices.Clone(hosts), sensitive.Matches)
+	var hosts [tlsWarningHostLimit]string
+	list := hosts[:0]
+	active := sensitive.Active()
+	for _, host := range c.tls {
+		if active && (host.overflow || sensitive.Matches(host.display) ||
+			slices.ContainsFunc(host.authorities[:], sensitive.Matches)) {
+			continue
+		}
+		list = append(list, host.display)
 	}
-	return strings.Join(hosts, ", ")
+	return strings.Join(list, ", ")
 }
 
 func (c *tlsFailureEvidence) observe(e telemetry.Event) {

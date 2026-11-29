@@ -273,6 +273,9 @@ func (c *control) changed(cfg fault.Config) map[string]any {
 var errLiveSigning = errors.New("live signing requires child output protection; start exec with a signing-enabled tape")
 
 func (c *control) set(cfg fault.Config) (map[string]any, error) {
+	if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
+		return nil, err
+	}
 	if c.BlockLiveSigning && (tape.Tape{Rules: cfg.Rules}).HasSigning() {
 		return nil, errLiveSigning
 	}

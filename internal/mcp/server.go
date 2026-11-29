@@ -421,6 +421,9 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 			ignoreJSONPaths = t.IgnoreJSONPaths
 		}
+		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
+			return fail("INVALID_TAPE", err.Error()), nil
+		}
 		target := a.Target
 		s.isDemo = target == "demo"
 		if s.isDemo {
@@ -510,6 +513,9 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		}
 		if e := fault.Validate(cfg); e != nil {
 			return fail("INVALID_RULE", e.Error()), nil
+		}
+		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
+			return fail("INVALID_RULE", err.Error()), nil
 		}
 		seq := s.p.SetConfigAt(cfg)
 		if s.recording != nil {

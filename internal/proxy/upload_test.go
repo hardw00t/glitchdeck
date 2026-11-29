@@ -521,7 +521,7 @@ func TestSigningPreviewCharsetAllowlist(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
 		req.Header.Set("Content-Type", tc.contentType)
-		if got := scannablePreview(req); got != tc.want {
+		if got, _, _ := scannablePreview(req); got != tc.want {
 			t.Errorf("%s: preview allowed=%t, want %t", tc.contentType, got, tc.want)
 		}
 	}

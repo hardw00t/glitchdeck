@@ -295,6 +295,12 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 }
 
 func scanExportHTTPBody(body, storage string, headers map[string]string, flagged bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
+	if storage == "base64" && budget.sensitive != nil {
+		decoded, _ := (CassetteResponse{Body: body, BodyEncoding: storage}).Bytes()
+		if budget.sensitive.Matches(string(decoded)) {
+			return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+		}
+	}
 	var contentType, encoding, transfer string
 	seen := map[string]bool{}
 	for name, value := range headers {

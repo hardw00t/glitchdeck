@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 const MissingSecret = "signing_secret_missing"
 
 const HTTP2DebugRefusal = "signing_http2_debug_enabled"
+
+var ErrHTTP2Debug = errors.New(HTTP2DebugRefusal)
 
 // Go's HTTP/2 debug flags are latched during package initialization.
 var http2DebugAtStartup = http2Debug(os.Getenv("GODEBUG"))

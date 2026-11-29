@@ -190,6 +190,9 @@ func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 }
 
 func scanHeader(name, value, field string, redact bool, budget *scanBudget) (string, bool, error) {
+	if budget.sensitive != nil && budget.sensitive.Matches(value) {
+		return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+	}
 	if _, _, err := scanTextDepth(name, field, false, 0, budget); err != nil {
 		return "", false, err
 	}
@@ -327,6 +330,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		budget.remaining -= 5*len(body) + 1
 		var values strings.Builder
 		values.Grow(len(body) + 1)
+		var data []byte
+		first := true
 		for rest := body; rest != ""; {
 			i := strings.IndexAny(rest, "\r\n")
 			line := rest
@@ -339,13 +344,34 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			} else {
 				rest = ""
 			}
-			_, value, ok := strings.Cut(line, ":")
+			name, value, ok := strings.Cut(line, ":")
+			if budget.sensitive != nil {
+				if first {
+					name = strings.TrimPrefix(name, "\uFEFF")
+				}
+				if name == "data" {
+					if data == nil {
+						data = make([]byte, 0, len(body))
+					}
+					data = append(data, strings.TrimPrefix(value, " ")...)
+					data = append(data, '\n')
+				} else if name == "" && !ok && len(data) != 0 {
+					if budget.sensitive.Matches(string(data)) {
+						return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
+					}
+					data = data[:0]
+				}
+				first = false
+			}
 			if ok {
 				values.WriteString(strings.TrimPrefix(value, " "))
 			} else {
 				values.WriteString(line)
 			}
 			values.WriteByte('\n')
+		}
+		if len(data) != 0 && budget.sensitive.Matches(string(data)) {
+			return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
 		}
 		joined := values.String()
 		for _, pattern := range secretPatterns {
@@ -362,7 +388,11 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		}
 		var output strings.Builder
 		output.Grow(2 * len(body))
-		data := make([]byte, 0, len(body))
+		if data == nil {
+			data = make([]byte, 0, len(body))
+		} else {
+			data = data[:0]
+		}
 		changed, first := false, true
 		for rest := body; rest != ""; {
 			i := strings.IndexAny(rest, "\r\n")

@@ -285,6 +285,7 @@ type Proxy struct {
 	replayCapacitySkips   map[appliedKey]uint64
 	replayWarned          map[string]bool
 	sseEncodingWarned     map[string]bool
+	sseEncodingOriginals  map[sseEncodingKey]sseEncodingEvidence
 	burstUsed             map[string]int
 	sseAdmission          map[string]chan []string
 	OnBlindTunnel         func(uint64)
@@ -522,6 +523,7 @@ func (p *Proxy) ResetWith(fn func()) {
 	clear(p.applied)
 	clear(p.replayCapacitySkips)
 	clear(p.sseEncodingWarned)
+	clear(p.sseEncodingOriginals)
 	clear(p.replayWarned)
 	clear(p.burstUsed)
 	p.mu.Unlock()
@@ -603,6 +605,34 @@ type reverseTargetKey struct{}
 
 const unsupportedSSEEncoding = "encoding_unsupported"
 
+type sseEncodingKey struct{ rule, reason string }
+
+type sseEncodingEvidence struct {
+	values   [4]string
+	overflow bool
+}
+
+func (p *Proxy) retainSSEEncoding(rule, reason, raw string) {
+	key := sseEncodingKey{rule, reason}
+	evidence := p.sseEncodingOriginals[key]
+	if evidence.overflow {
+		return
+	}
+	if len(raw) > 256 {
+		evidence.overflow = true
+	} else if i := slices.Index(evidence.values[:], raw); i >= 0 {
+		return
+	} else if i := slices.Index(evidence.values[:], ""); i >= 0 {
+		evidence.values[i] = strings.Clone(raw)
+	} else {
+		evidence.overflow = true
+	}
+	if p.sseEncodingOriginals == nil {
+		p.sseEncodingOriginals = make(map[sseEncodingKey]sseEncodingEvidence)
+	}
+	p.sseEncodingOriginals[key] = evidence
+}
+
 func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) string {
 	sensitive := p.SigningSensitive()
 	fixed := p.signingEnabled() || sensitive.Active() &&
@@ -622,6 +652,9 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEn
 		reason = unsupportedSSEEncoding + ":other"
 	}
 	stats.skip(reason)
+	if !fixed && rawEncoding != encoding && reason == unsupportedSSEEncoding+":"+encoding {
+		p.retainSSEEncoding(rule.ID, reason, rawEncoding)
+	}
 	p.stats[rule.ID] = stats
 	first := !p.sseEncodingWarned[rule.ID]
 	if first {
@@ -975,19 +1008,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			sensitive := p.SigningSensitive()
 			configured := p.signingEnabled()
 			screenHeaders := configured && sensitive.Active()
+			scannable, form, unambiguous := scannablePreview(r)
 			var snippet string
 			if configured {
-				if previewComplete && scannablePreview(r) {
-					snippet = p.signingPreview(string(body), true)
+				if previewComplete && scannable {
+					text := string(body)
+					if !form || safeFormPreview(sensitive, text) {
+						snippet = p.signingPreview(text, true)
+					}
 				}
 				snippet = snippet[:min(len(snippet), bodyPreviewLimit)]
-			} else if previewEncodingUnambiguous(r.Header) {
+			} else if unambiguous {
 				previewMu.Lock()
 				snippet = string(preview)
 				previewMu.Unlock()
-				if sensitive.Active() && (!scannablePreview(r) ||
+				if sensitive.Active() && (!scannable ||
 					!previewComplete && (r.ContentLength != int64(len(snippet)) || len(snippet) >= bodyPreviewLimit) ||
-					!safeBodyPreview(sensitive, snippet)) {
+					!safeBodyPreview(sensitive, snippet) || form && !safeFormPreview(sensitive, snippet)) {
 					snippet = ""
 				}
 			}
@@ -1002,7 +1039,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if proto == "h2" && !isGRPC {
 				protocol = "h2"
 			}
-			p.publish(gen, "http_req", map[string]any{
+			p.publishPreview(gen, map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,
 				"fault": kind, "replay_index": 0, "request_headers": inspectorHeaders(r.Header, sensitive, screenHeaders),
@@ -1010,7 +1047,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"response_headers": inspectorHeaders(upstreamHeaders, sensitive, screenHeaders), "body_snippet": snippet,
 				"proto": r.Proto, "protocol": protocol, "scheme": scheme, "host": host, "stream_id": streamID, "sse": isSSE,
 				"sse_events": sseEvents, "grpc_status": grpcStatus, "fault_action": action, "fault_skipped": skip, "end": end, "run_id": runID, "tunnel": tunnel,
-			})
+			}, scannable, form)
 		}()
 	}
 	if runID != "" {

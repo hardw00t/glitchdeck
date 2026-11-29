@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
@@ -49,6 +50,26 @@ func (p *Proxy) signingPreview(body string, complete bool) string {
 
 const bodyPreviewLimit = 256
 
+const (
+	previewMetadataScannable uint8 = 1 << iota
+	previewMetadataForm
+)
+
+func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool) {
+	var metadata uint8
+	if scannable {
+		metadata |= previewMetadataScannable
+	}
+	if form {
+		metadata |= previewMetadataForm
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if gen == p.generation && p.bus != nil {
+		p.bus.PublishWithMetadata("http_req", event, metadata)
+	}
+}
+
 func previewEncodingUnambiguous(h http.Header) bool {
 	if len(h.Values("Content-Encoding")) > 1 || strings.Contains(h.Get("Content-Encoding"), ",") || len(h.Values("Content-Type")) > 1 {
 		return false
@@ -66,31 +87,31 @@ func previewEncodingUnambiguous(h http.Header) bool {
 	return true
 }
 
-func scannablePreview(r *http.Request) bool {
-	return previewEncodingUnambiguous(r.Header) && !unscannableEncoding(r.Header, r.TransferEncoding) &&
-		scannablePreviewRepresentation(r.Header.Get("Content-Encoding"), r.Header.Get("Content-Type"))
-}
-
-func scannablePreviewRepresentation(encoding, contentType string) bool {
-	if encoding = strings.TrimSpace(encoding); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return false
+func scannablePreview(r *http.Request) (scannable, form, unambiguous bool) {
+	if !previewEncodingUnambiguous(r.Header) {
+		return false, false, false
 	}
-	if contentType != "" {
+	encoding := strings.TrimSpace(r.Header.Get("Content-Encoding"))
+	if encoding != "" && !strings.EqualFold(encoding, "identity") || unscannableEncoding(r.Header, r.TransferEncoding) {
+		return false, false, true
+	}
+	if contentType := r.Header.Get("Content-Type"); contentType != "" {
 		media, params, err := mime.ParseMediaType(contentType)
 		if charset, ok := params["charset"]; ok && !strings.EqualFold(charset, "utf-8") && !strings.EqualFold(charset, "us-ascii") {
-			return false
+			return false, false, true
 		}
-		return err == nil && (media == "text/plain" || media == "application/x-www-form-urlencoded" ||
-			media == "application/json" || strings.HasSuffix(media, "+json"))
+		form := media == "application/x-www-form-urlencoded"
+		return err == nil && (media == "text/plain" || form ||
+			media == "application/json" || strings.HasSuffix(media, "+json")), form, true
 	}
-	return true
+	return true, false, true
 }
 
 func (p *Proxy) resetSigningRegistry() {
 	registry := new(signing.Sensitive)
 	if p.bus != nil {
-		p.bus.SetDataFilter(func(data json.RawMessage) json.RawMessage {
-			return safeSigningEvent(registry, data)
+		p.bus.SetEventDataFilter(func(data json.RawMessage, metadata uint8) json.RawMessage {
+			return safeSigningEvent(registry, data, metadata)
 		})
 	}
 	p.signingSensitive.Store(registry)
@@ -104,6 +125,22 @@ func registerSigningKeys(cfg *fault.Config, registry *signing.Sensitive) {
 			}
 		}
 	}
+}
+
+func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
+	for field := range strings.SplitSeq(preview, "&") {
+		if strings.ContainsRune(field, ';') {
+			return false
+		}
+		name, value, _ := strings.Cut(field, "=")
+		for _, part := range []string{name, value} {
+			decoded, err := url.QueryUnescape(part)
+			if err != nil || sensitive.Matches(decoded) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func safeBodyPreview(sensitive *signing.Sensitive, preview string) bool {
@@ -129,7 +166,7 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string) bool {
 	}
 }
 
-func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage) json.RawMessage {
+func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint8) json.RawMessage {
 	if !sensitive.Active() {
 		return data
 	}
@@ -154,16 +191,15 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage) json.R
 				return nil
 			}
 		case map[string]any:
-			headers, _ := v["request_headers"].(map[string]any)
-			encoding, _ := headers["Content-Encoding"].(string)
-			media, _ := headers["Content-Type"].(string)
 			for key, item := range v {
 				if sensitive.Matches(key) {
 					changed = true
 					delete(v, key)
 				} else if text, ok := item.(string); key == "body_snippet" && ok {
-					if len(text) >= bodyPreviewLimit || !scannablePreviewRepresentation(encoding, media) ||
-						!safeBodyPreview(sensitive, text) {
+					scannable := metadata&previewMetadataScannable != 0
+					form := metadata&previewMetadataForm != 0
+					if len(text) >= bodyPreviewLimit || !scannable ||
+						!safeBodyPreview(sensitive, text) || form && !safeFormPreview(sensitive, text) {
 						changed = true
 						delete(v, key)
 					}

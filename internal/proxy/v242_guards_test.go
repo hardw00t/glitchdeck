@@ -47,7 +47,7 @@ func TestPreviewRejectsAmbiguousTransferEncoding(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/", nil)
 			r.Header.Set("Content-Type", "text/plain")
 			tc.work(r.Header)
-			if scannablePreview(r) != tc.want {
+			if got, _, _ := scannablePreview(r); got != tc.want {
 				t.Fatal("wrong preview admission decision")
 			}
 		})
@@ -60,13 +60,13 @@ func TestHistoryRescreensDecodedBodyPreview(t *testing.T) {
 	defer p.Close()
 	digest := strings.Repeat("d", 64)
 	preview := `{"value":"\u0064` + digest[1:] + `","value":"ordinary"}`
-	bus.Publish("http_req", map[string]any{"seq": 1, "body_snippet": preview})
-	bus.Publish("http_req", map[string]any{"seq": 2, "body_snippet": "opaque", "request_headers": map[string]string{"Content-Encoding": "gzip"}})
-	bus.Publish("http_req", map[string]any{"seq": 3, "body_snippet": strings.Repeat("x", 256)})
+	p.publishPreview(0, map[string]any{"seq": 1, "body_snippet": preview}, true, false)
+	p.publishPreview(0, map[string]any{"seq": 2, "body_snippet": "opaque"}, false, false)
+	p.publishPreview(0, map[string]any{"seq": 3, "body_snippet": strings.Repeat("x", 256)}, true, false)
 	p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
-	bus.Publish("http_req", map[string]any{"seq": 4, "body_snippet": preview})
-	bus.Publish("http_req", map[string]any{"seq": 5, "body_snippet": `{"value":"\u006`})
-	bus.Publish("http_req", map[string]any{"seq": 6, "body_snippet": `{"value":"ordinary"}`})
+	p.publishPreview(0, map[string]any{"seq": 4, "body_snippet": preview}, true, false)
+	p.publishPreview(0, map[string]any{"seq": 5, "body_snippet": `{"value":"\u006`}, true, false)
+	p.publishPreview(0, map[string]any{"seq": 6, "body_snippet": `{"value":"ordinary"}`}, true, false)
 	events := bus.History(0)
 	if len(events) != 6 {
 		t.Fatal("request evidence was lost")
