@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.4.10
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.9.
+
+### Fixed
+- **Console API:** `GET /api/state` returns only the target's scheme and host, and its rules are screened for registered keys and common credential formats, matching `/api/faults`.
+- **History and live events:**
+  - SSE and WebSocket previews, and SSE `id` and `event` labels, are screened for common credential formats even when no signing key is registered, including percent-encoded forms
+  - text previews with JSON-escaped strings are kept only when every escape can be decoded and screened
+  - Base64 previews that decode to UTF-16 are dropped
+  - retained gRPC service and method names are screened again on read, as a full path, against keys registered after the call
+  - `client_secret` and `subscription-key` query parameters are redacted; a `#` inside a request query value is treated as part of the value
+- **Exports:** Base64 values that decode to UTF-16 documents (with a byte-order mark) are converted and checked like ordinary bodies, including markup checks; folded Base64 is checked as one document. Reset keeps protection for registered keys found inside JSON strings in encoded rule values.
+- **Recording:** `Ocp-Apim-Subscription-Key` headers are not recorded.
+- **MCP `tape_run`:** results return only the target's scheme and host; tape file names and assertion names are screened; tape decode and file errors use fixed messages.
+- **Exec reports:** curl `-w` / `--write-out` operands are parsed so that later header values are still redacted; the child still runs with its arguments unchanged.
+- **`report`:** imported reports are screened for common credential formats, and their exec command is redacted like a new exec report, before any output format is rendered.
+
+### Compatibility
+go.mod is unchanged. Without signing, the visible changes are a scheme-and-host-only target in `/api/state` and `tape_run`, screened state rules and stream previews, additional redacted query parameters, the dropped `Ocp-Apim-Subscription-Key` header in recordings, and screened imported reports. Live child output is unchanged.
+
 ## v2.4.9
 
 *Signing and export hardening*
