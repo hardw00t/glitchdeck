@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -21,6 +22,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/execrun"
 	"github.com/hardw00t/glitchdeck/internal/mcp"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
 )
@@ -469,7 +471,7 @@ func reportCommand(args []string) int {
 	data, err := os.ReadFile(pos[0])
 	var e execrun.Envelope
 	if err == nil {
-		err = json.Unmarshal(data, &e)
+		err = decodeImportedReport(data, &e)
 	}
 	if err != nil {
 		if *asJSON {
@@ -536,6 +538,62 @@ func reportCommand(args []string) int {
 		fmt.Printf("Exit code: %d\n", e.ExitCode)
 	}
 	return 0
+}
+
+func decodeImportedReport(data []byte, e *execrun.Envelope) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var imported any
+	if err := decoder.Decode(&imported); err != nil {
+		return err
+	}
+	// Let Unmarshal reject trailing data, and preserve the original input for clean reports.
+	if len(bytes.TrimSpace(data[decoder.InputOffset():])) == 0 {
+		if screened, changed := screenImportedReport(imported); changed {
+			var err error
+			data, err = json.Marshal(screened)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return json.Unmarshal(data, e)
+}
+
+func screenImportedReport(value any) (any, bool) {
+	const redacted = "[redacted]"
+	changed := false
+	switch value := value.(type) {
+	case string:
+		if signing.MatchesCredential(value) {
+			return redacted, true
+		}
+	case []any:
+		for i, item := range value {
+			if screened, dirty := screenImportedReport(item); dirty {
+				value[i], changed = screened, true
+			}
+		}
+	case map[string]any:
+		var hidden any
+		var hiddenCount int
+		for key, item := range value {
+			screened, dirty := screenImportedReport(item)
+			if signing.MatchesCredential(key) {
+				delete(value, key)
+				hidden, hiddenCount, changed = screened, hiddenCount+1, true
+			} else if dirty {
+				value[key], changed = screened, true
+			}
+		}
+		if _, exists := value[redacted]; !exists && hiddenCount > 0 {
+			if hiddenCount > 1 {
+				hidden = nil
+			}
+			value[redacted] = hidden
+		}
+	}
+	return value, changed
 }
 
 func reportDetails(e execrun.Envelope) []string {

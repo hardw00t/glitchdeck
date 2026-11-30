@@ -74,5 +74,5 @@ func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code
 		"source": source, "req_messages": reqCount, "resp_messages": respCount, "deadline_ms": deadline.Milliseconds(),
 		"latency_ms": time.Since(start).Milliseconds(), "fault": kind, "action": action, "h2_error": h2Error,
 		"applied": applied, "rule_id": ruleID,
-	}, metadata)
+	}, metadata|previewMetadataGRPC)
 }

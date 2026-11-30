@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -29,13 +30,18 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 	var name string
 	if a.TapePath != nil {
 		name = *a.TapePath
-		t, err = s.readTape(name)
+		var data []byte
+		data, err = s.readTapeBytes(name)
+		if err != nil {
+			return nil, fail("INVALID_TAPE", tapeFileDiagnostic(err)), nil
+		}
+		t, err = tape.Decode(bytes.NewReader(data))
 	} else {
 		t, err = tape.Decode(strings.NewReader(*a.TapeYAML))
 		name = t.Name
 	}
 	if err != nil {
-		message := err.Error()
+		message := tape.DecoderDiagnostic(err).Error()
 		if strings.HasPrefix(message, "incomplete tape:") {
 			message = "invalid tape: [redacted]"
 		}
@@ -59,6 +65,10 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 			if _, ok := result["tape"]; ok {
 				result["tape"] = "[redacted]"
 			}
+		}
+		if target, ok := result["target"].(string); ok && target != "" && target != "demo" &&
+			(tape.SensitiveLabel(liveRegistry, target) || p != nil && tape.SensitiveLabel(p.SigningSensitive(), target)) {
+			result["target"] = "[redacted]"
 		}
 		return result
 	}, nil, nil
@@ -115,12 +125,20 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 	if override != "" {
 		target = override
 	}
+	publicTarget := execrun.NewEnvelope("test", "", target).Target
+	var screenedTarget any
+	if publicTarget != nil {
+		screenedTarget = *publicTarget
+		if *publicTarget != "" && *publicTarget != "demo" && tape.SensitiveLabel(report.SigningSensitive(), *publicTarget) {
+			screenedTarget = "[redacted]"
+		}
+	}
 	if inline && tape.SensitiveLabel(report.SigningSensitive(), name) {
 		name = "[redacted]"
 	}
 	return addDiagnostics(map[string]any{
 		"schema_version": 2, "command": "test", "ok": code == 0, "exit_code": code,
-		"tape": name, "target": target, "duration_ms": time.Since(start).Milliseconds(),
+		"tape": name, "target": screenedTarget, "duration_ms": time.Since(start).Milliseconds(),
 		"summary":          map[string]any{"assertions_total": len(results), "assertions_failed": failed, "assertions_passed": len(results) - failed, "requests_total": report.RequestsTotal, "faults_triggered": envelope.Summary.FaultsTriggered},
 		"faults_triggered": envelope.FaultsTriggered, "assertions": assertions, "error": nil,
 	})

@@ -78,11 +78,15 @@ func New(p *proxy.Proxy, bus *telemetry.Bus, opts Options) http.Handler {
 		if fingerprint != "" {
 			ca = fingerprint
 		}
-		respond(w, map[string]any{
-			"target": c.Target, "listen": c.Listen, "ui": c.UI, "demo_mode": c.DemoURL != "",
+		target := ""
+		if u, err := url.Parse(c.Target); err == nil && u.Scheme != "" && u.Host != "" {
+			target = u.Scheme + "://" + u.Host
+		}
+		respond(w, c.p.PublicFaultState(map[string]any{
+			"target": target, "listen": c.Listen, "ui": c.UI, "demo_mode": c.DemoURL != "",
 			"seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg), "tls_mitm": tls,
 			"capabilities": map[string]any{"sse": true, "h2": true, "grpc": true, "tls_mitm": tls, "ca_fingerprint": ca},
-		})
+		}))
 	})
 	mux.HandleFunc("GET /api/history", c.history)
 	mux.HandleFunc("GET /api/events", c.events)

@@ -417,12 +417,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if a.TapePath != "" {
 			data, e := s.readTapeBytes(a.TapePath)
 			if e != nil {
-				switch e.Error() {
-				case "tape path is empty or escapes workdir", "tape must be a regular file", "tape must be a regular file of at most 1 MiB", "tape exceeds 1 MiB":
-					return fail("INVALID_TAPE", e.Error()), nil
-				default:
-					return fail("INVALID_TAPE", "invalid tape: [redacted]"), nil
-				}
+				return fail("INVALID_TAPE", tapeFileDiagnostic(e)), nil
 			}
 			t, e := tape.Decode(bytes.NewReader(data))
 			if e != nil {
@@ -1169,6 +1164,15 @@ func (s *Server) readTape(path string) (tape.Tape, error) {
 		return tape.Tape{}, err
 	}
 	return tape.Decode(bytes.NewReader(data))
+}
+
+func tapeFileDiagnostic(err error) string {
+	switch err.Error() {
+	case "tape path is empty or escapes workdir", "tape must be a regular file", "tape must be a regular file of at most 1 MiB", "tape exceeds 1 MiB":
+		return err.Error()
+	default:
+		return "invalid tape: [redacted]"
+	}
 }
 
 func (s *Server) readTapeBytes(path string) ([]byte, error) {

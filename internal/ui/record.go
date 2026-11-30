@@ -253,11 +253,7 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 		headers := make(map[string]string)
 		for k, v := range res.Header {
 			name := strings.ToLower(k)
-			switch name {
-			case "authorization", "proxy-authorization", "cookie", "set-cookie", "referer", "connection", "upgrade", "transfer-encoding", "content-length", "expect", "te", "trailer", "x-glitchdeck-run", "x-glitchdeck-seq", "x-registry-auth", "x-registry-config":
-				continue
-			}
-			if strings.Contains(name, "secret") || strings.Contains(name, "token") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature") {
+			if omitRecordedHeader(name) {
 				continue
 			}
 			if name == "location" || name == "content-location" {
@@ -551,12 +547,7 @@ func (r *recorder) request(req proxy.Record) {
 		e.bytes += len(req.Body) + len(req.URL) + len(req.Proto)
 		for k, v := range req.Header {
 			name := strings.ToLower(k)
-			switch name {
-			case "authorization", "proxy-authorization", "cookie", "set-cookie", "referer", "connection", "upgrade", "transfer-encoding", "content-length", "expect", "te", "trailer", "x-glitchdeck-run", "x-glitchdeck-seq", "x-registry-auth", "x-registry-config":
-				continue
-			}
-			if strings.Contains(name, "secret") || strings.Contains(name, "token") ||
-				strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature") {
+			if omitRecordedHeader(name) {
 				continue
 			}
 			if name == "location" || name == "content-location" {
@@ -576,6 +567,14 @@ func (r *recorder) request(req proxy.Record) {
 	r.bytes += e.bytes
 	r.events++
 	r.trim()
+}
+
+func omitRecordedHeader(name string) bool {
+	switch name {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie", "referer", "connection", "upgrade", "transfer-encoding", "content-length", "expect", "te", "trailer", "x-glitchdeck-run", "x-glitchdeck-seq", "x-registry-auth", "x-registry-config", "ocp-apim-subscription-key":
+		return true
+	}
+	return strings.Contains(name, "secret") || strings.Contains(name, "token") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature")
 }
 
 func sanitizeRedirects(values []string) []string {
@@ -601,18 +600,16 @@ func sanitizeRedirects(values []string) []string {
 				continue
 			}
 		}
-		target, fragment, hasFragment := strings.Cut(value, "#")
 		if parsed.User != nil {
 			parsed.User = nil
 			parsed.Fragment, parsed.RawFragment = "", ""
-			target = parsed.String()
+			_, fragment, hasFragment := strings.Cut(value, "#")
+			value = parsed.String()
+			if hasFragment {
+				value += "#" + fragment
+			}
 		}
-		value = RedactQuery(target)
-		if hasFragment {
-			fragment = strings.TrimPrefix(RedactQuery("?"+fragment), "?")
-			value += "#" + RedactQuery(fragment)
-		}
-		clean = append(clean, value)
+		clean = append(clean, RedactQuery(value))
 	}
 	return clean
 }

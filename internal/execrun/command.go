@@ -129,6 +129,10 @@ func reportCommand(command []string) []string {
 				option = "-" + flags
 			}
 		}
+		if curl && (option == "-w" || option == "--write-out") {
+			// Screen a header-looking format operand under both interpretations.
+			uncertainCurl = true
+		}
 		proxyShort := curl && strings.HasPrefix(option, "-x")
 		proxyAttached := strings.HasPrefix(option, "--proxy=") || proxyShort && option != "-x"
 		redact := proxyAttached && strings.Contains(option, "@")
@@ -149,7 +153,8 @@ func reportCommand(command []string) []string {
 		// Screen both interpretations of later flags.
 		if pending == "" || uncertainCurl {
 			switch {
-			case curl && (proxySeparate || option == "--user-agent" || option == "--referer" || option == "--output"):
+			case curl && (proxySeparate || option == "--user-agent" || option == "--referer" || option == "--output" ||
+				option == "-w" || option == "--write-out"):
 				next = "plain"
 			case option == "-H" || option == "--header" || option == "--proxy-header":
 				next = "header"
@@ -171,7 +176,7 @@ func reportCommand(command []string) []string {
 				if separate {
 					next = "value"
 				} else if curl && len(option) == 2 && option[0] == '-' &&
-					strings.ContainsRune("ACcDdeFhmKoPQrtTwXYyz", rune(option[1])) {
+					strings.ContainsRune("ACcDdeFhmKoPQrtTXYyz", rune(option[1])) {
 					next = "plain"
 				} else if curl && strings.HasPrefix(option, "--") && len(option) > 2 && !strings.ContainsRune(option, '=') {
 					uncertainCurl = true

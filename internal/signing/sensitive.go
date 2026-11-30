@@ -97,6 +97,14 @@ var retainedBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za
 var retainedBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 var retainedQuotedString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
 
+// EmbeddedJSON identifies a decoded document that needs a recursive string scan.
+func EmbeddedJSON(text string) (string, bool) {
+	text = strings.TrimPrefix(text, "\ufeff")
+	trimmed := strings.TrimSpace(text)
+	return text, (strings.ContainsRune(text, '\\') ||
+		trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0]))) && json.Valid([]byte(text))
+}
+
 // RetainMatchingFrom carries observations that occur in retained configuration.
 func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 	if other == nil || s == other {
@@ -167,6 +175,14 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 				if n, err := base64.RawStdEncoding.Decode(buf, []byte(part)); err == nil {
 					text := string(buf[:n])
 					retain(text)
+					// Export also inspects BOM-marked UTF-16; keep all observations
+					// when retention cannot inspect that representation.
+					if strings.HasPrefix(text, "\xff\xfe") || strings.HasPrefix(text, "\xfe\xff") {
+						return false
+					}
+					if document, ok := EmbeddedJSON(text); ok && !scan(document, depth+1) {
+						return false
+					}
 					if !inflate.Scan(text, &remaining, depth+1, offset == 0 && len(part) == len(token) && !literalDigest && boundedinflate.SpeculativeBase64(part), scan) {
 						return false
 					}

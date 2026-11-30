@@ -155,6 +155,7 @@ const (
 	previewMetadataSSEEventClipped           = previewMetadataSSE << 1
 	previewMetadataSSEIDClipped              = previewMetadataSSEEventClipped << 1
 	previewMetadataPlainText                 = previewMetadataSSEIDClipped << 1
+	previewMetadataGRPC                      = previewMetadataPlainText << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
@@ -373,12 +374,28 @@ func safePreview(preview string, unsafe func(string) bool, plainText bool) bool 
 	}
 	preview = strings.TrimPrefix(preview, "\ufeff")
 	if plainText && !jsonLooking(preview) {
-		return true
+		return safeEmbeddedPreviewStrings(preview, unsafe)
 	}
 	if !json.Valid([]byte(preview)) {
 		return false
 	}
 	return safePreviewJSON(preview, unsafe)
+}
+
+// The caller has already bounded the preview length.
+func safeEmbeddedPreviewStrings(preview string, unsafe func(string) bool) bool {
+	for {
+		start := strings.IndexByte(preview, '"')
+		if start < 0 {
+			return true
+		}
+		decoder := json.NewDecoder(strings.NewReader(preview[start:]))
+		var text string
+		if decoder.Decode(&text) != nil || unsafe(text) || strings.ContainsRune(text, '\\') {
+			return false
+		}
+		preview = preview[start+int(decoder.InputOffset()):]
+	}
 }
 
 func safePreviewJSON(preview string, unsafe func(string) bool) bool {
@@ -397,7 +414,8 @@ func safePreviewJSON(preview string, unsafe func(string) bool) bool {
 
 func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint32) json.RawMessage {
 	protected := sensitive.Active() || metadata&previewMetadataProtected != 0
-	if !protected && !bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) {
+	if !protected && metadata&(previewMetadataSSE|previewMetadataWS) == 0 &&
+		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) {
 		return data
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -459,9 +477,11 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						changed = true
 						v[key] = path
 					}
-				} else if !protected {
-					continue
-				} else if metadata&previewMetadataSSE != 0 &&
+				} else if protected && metadata&previewMetadataGRPC != 0 && ok && text != "" &&
+					(key == "service" || key == "method") && sensitive.UnsafeRequestURI(text) {
+					changed = true
+					v[key] = ""
+				} else if protected && metadata&previewMetadataSSE != 0 &&
 					(key == "event" && metadata&previewMetadataSSEEventClipped != 0 ||
 						key == "id" && metadata&previewMetadataSSEIDClipped != 0) {
 					changed = true
@@ -475,6 +495,8 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						changed = true
 						delete(v, key)
 					}
+				} else if !protected {
+					continue
 				} else {
 					v[key] = scrub(item)
 					if key == "request_headers" || key == "response_headers" {
