@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net/textproto"
+	"net/url"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
@@ -51,6 +52,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 	var parts []part
 	var charset string
 	charsetSeen := false
+	headersChanged := false
 	r := multipart.NewReader(strings.NewReader(body), boundary)
 	for {
 		p, err := r.NextRawPart()
@@ -67,12 +69,33 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 					return blocked()
 				}
 			}
-			for _, v := range values {
-				if _, _, err := scanExportHeader(k, v, field+".part.headers", false, budget); err != nil {
+			for i, v := range values {
+				nameField := field + ".part.headers"
+				clean, _, err := scanExportHeader(k, v, nameField, false, budget)
+				if e, ok := err.(*ExportBlockedError); ok && e.Kind == "credential_form" && redact && signing.SensitiveHeader(k) {
+					clean, err = "REDACTED", nil
+				}
+				if err != nil {
 					if e, ok := err.(*ExportBlockedError); ok && (e.Kind == "unsupported_encoding" || e.Kind == "unscannable_encoding") {
 						return blocked()
 					}
 					return err
+				}
+				if strings.EqualFold(k, "Location") || strings.EqualFold(k, "Content-Location") {
+					location, err := url.Parse(v)
+					if err != nil || location.User != nil || location.Opaque != "" || strings.ContainsRune(v, '\\') || strings.HasPrefix(v, "///") {
+						return unsupportedBody(nameField)
+					}
+					clean = signing.RedactURL(v)
+					if clean != v && !redact {
+						return &ExportBlockedError{Kind: "credential_form", Field: nameField}
+					}
+				}
+				if clean != v {
+					if media == "multipart/signed" {
+						return blocked()
+					}
+					values[i], headersChanged = clean, true
 				}
 			}
 		}
@@ -141,7 +164,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		}
 		parts = append(parts, part{decoded, rawBody, ct, p.Header, isCharset})
 	}
-	changed := false
+	changed := headersChanged
 	for i := range parts {
 		p := &parts[i]
 		inherited := charset

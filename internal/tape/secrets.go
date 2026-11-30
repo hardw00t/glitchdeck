@@ -564,6 +564,10 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 			if !strings.Contains(part, `\`) {
 				return part
 			}
+			if err := checkJSONCredentialNames(value, field, redact, false, budget); err != nil {
+				scanErr = err
+				return part
+			}
 			clean, c, err := scanTextDepth(value, field, redact, depth+1, budget)
 			if err != nil {
 				scanErr = err

@@ -110,14 +110,28 @@ func (s *Server) Serve() error {
 		}
 	}()
 	enc := json.NewEncoder(s.out)
-	write := func(response any) error {
+	write := func(response any, hasWireEvents bool) error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
+		if hasWireEvents {
+			before := s.tapeRegistry()
+			data, err := json.Marshal(response)
+			if err != nil {
+				return err
+			}
+			if s.tapeRegistry() != before {
+				// Re-encoding withholds stale wire events, including those marshaled
+				// before a later member of this response observed new material.
+				return enc.Encode(response)
+			}
+			_, err = s.out.Write(append(data, '\n'))
+			return err
+		}
 		return enc.Encode(response)
 	}
 	writeErrors := make(chan error, 1)
 	writeAsync := func(response any) {
-		if err := write(response); err != nil {
+		if err := write(response, false); err != nil {
 			select {
 			case writeErrors <- err:
 			default:
@@ -152,6 +166,7 @@ func (s *Server) Serve() error {
 			}
 			return l.err
 		}
+		hasWireEvents := false
 		handle := func(data []byte, batch bool) map[string]any {
 			var r request
 			var result any
@@ -252,13 +267,23 @@ func (s *Server) Serve() error {
 								}
 							}
 						default:
+							var initial tapeRegistrySnapshot
+							if p.Name == "wire_events" {
+								initial = s.tapeRegistry()
+							}
 							value, params = s.call(p.Name, p.Arguments)
+							if p.Name == "wire_events" && params == nil && value["error"] == nil {
+								result = wirePublication{value: value, initial: initial, current: s.tapeRegistry}
+								hasWireEvents = true
+							}
 						}
 						if params != nil {
 							params.Tool = p.Name
 							break
 						}
-						result = publicationToolResult(p.Name, value)
+						if result == nil {
+							result = publicationToolResult(p.Name, value)
+						}
 					default:
 						code = -32601
 						message = "Method not found"
@@ -305,7 +330,7 @@ func (s *Server) Serve() error {
 			return nil
 		}
 		if response != nil {
-			if err := write(response); err != nil {
+			if err := write(response, hasWireEvents); err != nil {
 				return err
 			}
 		}
@@ -330,6 +355,19 @@ func toolResult(name string, value map[string]any) map[string]any {
 		isErr = true
 	}
 	return map[string]any{"content": []any{map[string]string{"type": "text", "text": string(b)}}, "structuredContent": value, "isError": isErr}
+}
+
+type wirePublication struct {
+	value   map[string]any
+	initial tapeRegistrySnapshot
+	current func() tapeRegistrySnapshot
+}
+
+func (p wirePublication) MarshalJSON() ([]byte, error) {
+	if p.current() != p.initial {
+		return json.Marshal(toolResult("wire_events", fail("EVENTS_WITHHELD", "wire events changed before publication")))
+	}
+	return json.Marshal(toolResult("wire_events", p.value))
 }
 
 func toolResponse(id json.RawMessage, name string, value map[string]any) map[string]any {
@@ -1180,7 +1218,7 @@ func faultSummary(c fault.Config, seq uint64, registry *signing.Sensitive) map[s
 	for _, r := range c.Rules {
 		if r.Enabled {
 			id := r.ID
-			if tape.SensitiveLabel(registry, id) {
+			if proxy.UnsafeFaultLabel(registry, id) {
 				id = "[redacted]"
 			}
 			ids = append(ids, id)

@@ -113,6 +113,21 @@ func reportCommand(command []string) []string {
 			}
 		}
 	}
+	if shellName == "powershell" || shellName == "pwsh" || shellName == "cmd" {
+		for i := programIndex + 1; i+1 < len(command); i++ {
+			arg := strings.ToLower(command[i])
+			if shellName != "cmd" && (arg == "-file" || arg == "-f") {
+				break
+			}
+			if (shellName == "cmd" && (arg == "/c" || arg == "/k")) ||
+				(shellName != "cmd" && (arg == "-command" || arg == "-c" || arg == "-encodedcommand" || arg == "-e" || arg == "-ec")) {
+				for j := i + 1; j < len(out); j++ {
+					out[j] = "[redacted]"
+				}
+				break
+			}
+		}
+	}
 	credentialOption := func(option string) (separate, attached bool) {
 		for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password", "--tlspassword", "--proxy-tlspassword"} {
 			if flag == "-b" && (program == "wget" || program == "wget.exe") {
@@ -144,6 +159,20 @@ func reportCommand(command []string) []string {
 				option = "-" + flags
 			}
 		}
+		if curl && strings.HasPrefix(option, "--expand-") && (next == "" || uncertainCurl) {
+			option = "--" + strings.TrimPrefix(option, "--expand-")
+			headerName, header, attached := strings.Cut(option, "=")
+			if headerName == "--header" || headerName == "--proxy-header" {
+				operand := i
+				if !attached && i+1 < len(command) {
+					operand, header = i+1, command[i+1]
+				}
+				name, _, _ := strings.Cut(header, ":")
+				if strings.Contains(name, "{{") {
+					out[operand] = "[redacted]"
+				}
+			}
+		}
 		if curl {
 			variableAssignment := func(value string) bool {
 				eq := strings.IndexByte(value, '=')
@@ -151,7 +180,7 @@ func reportCommand(command []string) []string {
 				return eq >= 0 && (at < 0 || eq < at)
 			}
 			optionName, value, attached := strings.Cut(option, "=")
-			variable := optionName == "--variable" || optionName == "--expand-variable"
+			variable := optionName == "--variable"
 			if variable && !attached && i+1 < len(out) && variableAssignment(command[i+1]) {
 				out[i+1] = "[redacted]"
 			} else if variable && attached && variableAssignment(value) {
@@ -162,7 +191,7 @@ func reportCommand(command []string) []string {
 			if body {
 				attached = attached || len(name) > 2
 			} else if long, ok := strings.CutPrefix(name, "--"); ok {
-				switch strings.TrimPrefix(long, "expand-") {
+				switch long {
 				case "data", "data-ascii", "data-raw", "data-binary", "data-urlencode", "json", "form", "form-string", "url-query":
 					body = true
 				}

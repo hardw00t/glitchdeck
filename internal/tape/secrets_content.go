@@ -747,10 +747,15 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				return "", false, err
 			}
 			changed = changed || replaced
+			name, value, _ := strings.Cut(clean, ":")
+			if name == "id" || name == "event" {
+				if err := checkJSONCredentialNames(strings.TrimPrefix(value, " "), field, false, replaced, budget); err != nil {
+					return "", false, err
+				}
+			}
 			output.WriteString(bom)
 			output.WriteString(clean)
 			output.WriteString(ending)
-			name, value, _ := strings.Cut(clean, ":")
 			if name == "data" {
 				eventChanged = eventChanged || replaced
 				data = append(data, strings.TrimPrefix(value, " ")...)
@@ -781,6 +786,20 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	}
 	if separator == "" {
 		err = checkRecord(body)
+		if err == nil && media == "text/plain" {
+			for rest := body; rest != ""; {
+				end := strings.IndexAny(rest, "\r\n")
+				if end < 0 {
+					end = len(rest)
+				}
+				if end != len(body) {
+					if err = checkRecord(rest[:end]); err != nil {
+						break
+					}
+				}
+				rest = rest[min(end+1, len(rest)):]
+			}
+		}
 	} else {
 		for record := range strings.SplitSeq(strings.TrimPrefix(body, "\ufeff"), separator) {
 			record = strings.TrimLeft(record, " \t\r\n")

@@ -10,14 +10,15 @@ import (
 func HasJSONCredential(body string, allow func(string) bool) bool {
 	d := json.NewDecoder(strings.NewReader(body))
 	d.UseNumber()
-	var walk func(bool) bool
-	walk = func(credential bool) bool {
+	var walk func(credential, header bool) bool
+	walk = func(credential, header bool) bool {
 		value, err := d.Token()
 		if err != nil {
 			return true
 		}
 		delim, composite := value.(json.Delim)
-		if credential && value != nil && !(composite && !d.More()) {
+		_, textValue := value.(string)
+		if (credential || header && (textValue || composite)) && value != nil && !(composite && !d.More()) {
 			if text, ok := value.(string); ok && (text == "" || allow != nil && allow(text)) {
 				return false
 			}
@@ -27,20 +28,25 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 			return false
 		}
 		for d.More() {
-			sensitive := false
+			sensitive, header := false, false
 			if delim == '{' {
 				name, err := d.Token()
 				if err != nil {
 					return true
 				}
-				sensitive = SensitiveQueryName(name.(string))
+				member := name.(string)
+				header = SensitiveHeader(member)
+				// Header-name heuristics must not hide ordinary JSON counters
+				// such as max_tokens. Actual header names can still be numeric.
+				sensitive = SensitiveQueryName(member) || explicitSensitiveHeader(strings.ToLower(strings.TrimSpace(member))) ||
+					header && strings.ContainsRune(member, '-')
 			}
-			if walk(sensitive) {
+			if walk(sensitive, header) {
 				return true
 			}
 		}
 		_, err = d.Token()
 		return err != nil
 	}
-	return walk(false)
+	return walk(false, false)
 }

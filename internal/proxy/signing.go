@@ -406,6 +406,11 @@ func safeStreamPreview(sensitive *signing.Sensitive, preview string) bool {
 	return safeStreamPreviewWithJSON(sensitive, preview, false)
 }
 
+func safeWebSocketPreview(sensitive *signing.Sensitive, preview string) bool {
+	return safeStreamPreviewWithJSON(sensitive, preview, true) &&
+		!streamHasJSONCredential(signing.SocketIOJSONPayload(preview))
+}
+
 func safeStreamPreviewWithJSON(sensitive *signing.Sensitive, preview string, jsonMembers bool) bool {
 	if len(preview) > bodyPreviewLimit || jsonMembers && !utf8.ValidString(preview) {
 		return false
@@ -588,7 +593,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						delete(v, key)
 					}
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
-					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeStreamPreviewWithJSON(sensitive, text, true)) {
+					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeWebSocketPreview(sensitive, text)) {
 						changed = true
 						delete(v, key)
 					}

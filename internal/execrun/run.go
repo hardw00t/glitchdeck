@@ -1150,6 +1150,9 @@ func (x *Exec) screenSigningTails(sensitive *signing.Sensitive) {
 }
 
 func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
+	if signing.MatchesCredential(e.Tape) {
+		e.Tape = "[redacted]"
+	}
 	if e.Exec != nil {
 		if e.Exec.StdoutTruncated && !e.Exec.stdoutBoundaryVerified || signing.MatchesCredential(e.Exec.StdoutTail) {
 			e.Exec.StdoutTail, e.Exec.StdoutTruncated = "", e.Exec.StdoutBytes != 0
@@ -1262,6 +1265,76 @@ type tail struct {
 	total       int64
 	clipped     bool
 	evictedAuth tailAuth
+	evictedPEM  tailPEM
+}
+
+var (
+	privateKeyMarker   = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY)-----`)
+	longPrivateKeyHead = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-{0,4}$`)
+)
+
+type tailPEM struct {
+	pending [512]byte
+	n       int
+	label   string
+	unsafe  bool
+}
+
+func (p *tailPEM) advance(data []byte) {
+	for len(data) != 0 {
+		if p.n == len(p.pending) {
+			p.compact()
+		}
+		n := copy(p.pending[p.n:], data)
+		p.n += n
+		data = data[n:]
+	}
+}
+
+func (p *tailPEM) compact() {
+	if cut := p.n - len(p.pending)/2; cut > 0 {
+		cut = p.scan(cut)
+		p.n = copy(p.pending[:], p.pending[cut:p.n])
+	}
+}
+
+func (p *tailPEM) scan(cut int) int {
+	data := p.pending[:p.n]
+	i := 0
+	for i < cut {
+		m := privateKeyMarker.FindSubmatchIndex(data[i:])
+		if m == nil || i+m[0] >= cut {
+			break
+		}
+		label := data[i+m[4] : i+m[5]]
+		if data[i+m[2]] == 'B' {
+			p.unsafe = p.unsafe || p.label != ""
+			p.label = string(label)
+		} else if p.label == string(label) {
+			p.label = ""
+		}
+		i += m[1]
+	}
+	// shortcut: fail closed on overlong labels, extend lookahead only if a supported format needs it.
+	if cut < p.n {
+		if m := longPrivateKeyHead.FindIndex(data[i:]); m != nil && i+m[0] < cut {
+			p.unsafe = true
+		}
+	}
+	return max(i, cut)
+}
+
+func (p tailPEM) overlaps(prefix, retained []byte) bool {
+	p.advance(prefix)
+	p.compact()
+	p.scan(p.n)
+	if p.label != "" || p.unsafe {
+		return true
+	}
+	cut := p.n
+	p.n += copy(p.pending[p.n:], retained)
+	p.scan(cut)
+	return p.label != "" || p.unsafe
 }
 
 // Track the Basic header prefix across evicted chunks, including unbounded whitespace.
@@ -1335,12 +1408,15 @@ func (t *tail) Write(p []byte) (int, error) {
 	window := cap(t.b)
 	if len(p) >= window {
 		t.evictedAuth.advance(t.b)
+		t.evictedPEM.advance(t.b)
+		t.evictedPEM.advance(p[:len(p)-window])
 		t.evictedAuth.advance(p[:len(p)-window])
 		t.b = append(t.b[:0], p[len(p)-window:]...)
 		return n, nil
 	}
 	if drop := len(t.b) + len(p) - window; drop > 0 {
 		t.evictedAuth.advance(t.b[:drop])
+		t.evictedPEM.advance(t.b[:drop])
 		t.b = t.b[:copy(t.b, t.b[drop:])]
 	}
 	t.b = append(t.b, p...)
@@ -1353,6 +1429,10 @@ func (t *tail) boundaryVerified() bool {
 }
 
 func (t *tail) String() string {
+	start := max(0, len(t.b)-t.limit)
+	if start > 0 && t.evictedPEM.overlaps(t.b[:start], t.b[start:]) {
+		return ""
+	}
 	b := t.b
 	if auth := t.evictedAuth; auth.stage != 0 || auth.word != "" {
 		first, rest, _ := bytes.Cut(b, []byte{'\n'})

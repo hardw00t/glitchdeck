@@ -333,7 +333,8 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 	out, changed := v, false
 	for i := range v.Len() {
 		path := fmt.Sprintf("%s[%d]", field, i)
-		clean, c, err := scanExportScalar(v.Index(i).String(), path, false, redact, false, budget)
+		message := v.Index(i).String()
+		clean, c, err := scanExportScalar(message, path, false, redact, false, budget)
 		if blocked, ok := err.(*ExportBlockedError); ok && redact {
 			for _, pattern := range signing.CredentialPatterns {
 				if blocked.Kind == pattern.Kind && blocked.Kind != "private_key" && blocked.Kind != "basic_auth" {
@@ -344,6 +345,11 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 		}
 		if err != nil {
 			return v, false, err
+		}
+		if payload := signing.SocketIOJSONPayload(message); payload != "" {
+			if err := checkJSONCredentialNames(payload, path, false, false, budget); err != nil {
+				return v, false, err
+			}
 		}
 		if c {
 			if !changed {
@@ -374,9 +380,14 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 		}
 	}
 	iter := v.MapRange()
+	assertionPath := strings.HasPrefix(field, "$.assertions[") && strings.HasSuffix(field, "].json_eq")
+	assertionValue := assertionPath || strings.HasPrefix(field, "$.assertions[") && strings.Contains(field, "].json_eq[")
 	for iter.Next() {
 		key, value := iter.Key(), iter.Value()
 		name := exportMapString(key)
+		if assertionValue && credentialAssertionValue(name, value, assertionPath) {
+			return v, false, &ExportBlockedError{Kind: "credential_form", Field: field}
+		}
 		if omitBodyHeaders {
 			switch strings.ToLower(name) {
 			case "content-type", "content-encoding", "grpc-encoding", "transfer-encoding", "content-transfer-encoding", "content-range":
@@ -404,6 +415,9 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 			}
 		} else {
 			path := field
+			if assertionPath {
+				path += "[value]"
+			}
 			if strings.EqualFold(name, "Location") {
 				path += ".location"
 			} else if stored {
@@ -436,6 +450,32 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 	return out, changed, nil
 }
 
+func credentialAssertionValue(name string, value reflect.Value, path bool) bool {
+	if path {
+		for component := range strings.SplitSeq(name, ".") {
+			if credentialAssertionValue(component, value, false) {
+				return true
+			}
+		}
+		return false
+	}
+	if !signing.SensitiveQueryName(name) && !signing.SensitiveHeader(name) {
+		return false
+	}
+	for value.Kind() == reflect.Interface || value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return false
+		}
+		value = value.Elem()
+	}
+	switch value.Kind() {
+	case reflect.String, reflect.Map, reflect.Slice, reflect.Array:
+		return value.Len() != 0
+	default:
+		return true
+	}
+}
+
 func exportMapString(v reflect.Value) string {
 	for (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && !v.IsNil() {
 		v = v.Elem()
@@ -460,5 +500,12 @@ func scanExportHeader(name, value, field string, redact bool, budget *scanBudget
 	if err != nil {
 		return "", false, err
 	}
-	return scanHeader(name, value, field, redact, budget)
+	clean, changed, err := scanHeader(name, value, field, redact, budget)
+	if err != nil || value == "" || value == "REDACTED" || !signing.SensitiveHeader(name) {
+		return clean, changed, err
+	}
+	if !redact {
+		return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
+	return "REDACTED", true, nil
 }

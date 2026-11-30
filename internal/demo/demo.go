@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/localweb"
+	"github.com/hardw00t/glitchdeck/internal/proxy"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/wsframe"
 )
@@ -168,12 +169,12 @@ func (s *service) state(w http.ResponseWriter, r *http.Request) {
 	orders = append([]entry{}, orders...)
 	charges = append([]entry{}, charges...)
 	for i := range orders {
-		if signing.MatchesCredential(orders[i].OrderID) || registry != nil && registry.Matches(orders[i].OrderID) {
+		if proxy.UnsafeFaultLabel(registry, orders[i].OrderID) {
 			orders[i].OrderID = "REDACTED"
 		}
 	}
 	for i := range charges {
-		if signing.MatchesCredential(charges[i].OrderID) || registry != nil && registry.Matches(charges[i].OrderID) {
+		if proxy.UnsafeFaultLabel(registry, charges[i].OrderID) {
 			charges[i].OrderID = "REDACTED"
 		}
 	}
