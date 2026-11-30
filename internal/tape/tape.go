@@ -31,6 +31,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/demo"
 	"github.com/hardw00t/glitchdeck/internal/fault"
@@ -1680,8 +1681,21 @@ func assertionValueMatches(matches func(string) bool, value any) bool {
 }
 
 func (d *assertionDiagnostics) matches(value string) bool {
-	return d.sensitive.Active() && d.sensitive.Matches(value) || d.live.Active() && d.live.Matches(value) ||
-		d.screenCredentials && signing.MatchesCredential(value)
+	if d.screenCredentials {
+		return d.matchesDecoded(value)
+	}
+	return d.sensitive.Active() && d.sensitive.Matches(value) || d.live.Active() && d.live.Matches(value)
+}
+
+func (d *assertionDiagnostics) matchesDecoded(value string) bool {
+	// Keep enough lookahead to screen encodings that cross the diagnostic preview boundary.
+	prefix := value[:min(len(value), assertionDiagnosticBudget)]
+	for len(prefix) < len(value) && !utf8.RuneStart(value[len(prefix)]) {
+		prefix = prefix[:len(prefix)-1]
+	}
+	return signing.MatchesCredential(value) || d.sensitive.Active() && d.sensitive.Matches(value) ||
+		d.live.Active() && d.live.Matches(value) || proxy.UnsafeMismatchValue(d.sensitive, prefix) ||
+		d.live.Active() && proxy.UnsafeMismatchValue(d.live, prefix)
 }
 
 func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]any, keys []string) []string {
@@ -1721,15 +1735,11 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 		if d.screenCredentials && !d.redact {
 			marker = "[redacted]"
 		}
-		matches := func(value string) bool {
-			return signing.MatchesCredential(value) || d.sensitive.Active() && d.sensitive.Matches(value) ||
-				d.live.Active() && d.live.Matches(value)
-		}
-		if matches(label) {
+		if d.matchesDecoded(label) {
 			label = marker
 		}
-		hideActual := assertionValueMatches(matches, got)
-		hideExpected := assertionValueMatches(matches, en)
+		hideActual := assertionValueMatches(d.matchesDecoded, got)
+		hideExpected := assertionValueMatches(d.matchesDecoded, en)
 		if d.redact {
 			if d.onClip != nil && len(label) > diagnosticPreviewLimit {
 				d.onClip(d.offset)

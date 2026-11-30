@@ -668,7 +668,7 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	}
 	for _, p := range signing.CredentialPatterns {
 		if p.MatchString(s) {
-			if !redact {
+			if !redact || p.Kind == "basic_auth" {
 				return "", false, &ExportBlockedError{Kind: p.Kind, Field: field}
 			}
 			s = p.Regexp.ReplaceAllString(s, "REDACTED")

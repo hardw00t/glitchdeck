@@ -336,7 +336,7 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 		clean, c, err := scanExportScalar(v.Index(i).String(), path, false, redact, false, budget)
 		if blocked, ok := err.(*ExportBlockedError); ok && redact {
 			for _, pattern := range signing.CredentialPatterns {
-				if blocked.Kind == pattern.Kind && blocked.Kind != "private_key" {
+				if blocked.Kind == pattern.Kind && blocked.Kind != "private_key" && blocked.Kind != "basic_auth" {
 					clean, c, err = "REDACTED", true, nil
 					break
 				}

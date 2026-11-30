@@ -76,7 +76,7 @@ func textMedia(media string) bool {
 	}
 	switch media {
 	case "application/xml", "application/xml-dtd", "application/xml-external-parsed-entity",
-		"application/json", "application/json-seq", "application/x-ndjson",
+		"application/json", "application/json-seq", "application/x-ndjson", "application/jsonl", "application/x-jsonlines",
 		"application/x-www-form-urlencoded", "application/javascript", "application/yaml", "application/x-yaml",
 		"application/sql", "application/x-sql", "application/graphql":
 		return true

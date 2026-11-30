@@ -22,3 +22,20 @@ func TestGD2414CaptureOmitsFastlyAndJFrogKeys(t *testing.T) {
 		t.Error("capture changed the original headers")
 	}
 }
+
+func TestGD2414CaptureKeepsOrdinaryAndOmitsTransportHeaders(t *testing.T) {
+	secret := "fixture-" + "registry-value"
+	headers := http.Header{
+		"X-Registry-Config": {secret},
+		"Referer":           {"https://example.test/path"},
+		"Connection":        {"keep-alive"},
+		"X-Ordinary":        {"keep"},
+	}
+	var r recorder
+	r.start(0, 0, fault.Config{})
+	r.request(proxy.Record{Seq: 1, Method: "GET", Path: "/", Header: headers})
+	captured := r.entries[0].http.Headers
+	if len(captured) != 1 || captured["X-Ordinary"] != "keep" {
+		t.Errorf("unexpected captured headers: %v", captured)
+	}
+}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ func TestGD2414TapeRunUsesBothRegistries(t *testing.T) {
 			t.Setenv("GD2414_LIVE_KEY", secret)
 			t.Setenv("GD2414_ADDED_KEY", "fixture-"+"added-key")
 			(signing.Config{SecretEnv: "GD2414_LIVE_KEY"}).ObserveSecret(s.p.SigningSensitive())
+			embedded := base64.StdEncoding.EncodeToString([]byte(`{"password":"` + secret + `"}`))
 			digest := strings.Repeat("87", 32)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/change" {
@@ -35,12 +37,15 @@ func TestGD2414TapeRunUsesBothRegistries(t *testing.T) {
 					return
 				}
 				w.Header().Set("Stripe-Signature", "v1="+digest)
-				_ = json.NewEncoder(w).Encode(map[string]string{"live": secret, "runner": digest, "ordinary": "ordinary-actual"})
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"live": base64.RawStdEncoding.EncodeToString([]byte(secret)), "runner": base64.StdEncoding.EncodeToString([]byte(digest)), "ordinary": "ordinary-actual",
+					"embedded": embedded,
+				})
 			}))
 			defer upstream.Close()
 			raw, _ := json.Marshal(map[string]string{"tape_yaml": "version: 2\ntarget: " + upstream.URL + `
 assertions:
-- {name: mismatch, http_get: /, json_eq: {live: want, runner: want, ordinary: want}}
+- {name: mismatch, http_get: /, json_eq: {live: want, runner: want, ordinary: want, embedded: want}}
 - {name: change, http_get: /change, expect_status: 204}
 `})
 			run, _, problem := s.prepareTapeRun(raw)
@@ -57,7 +62,8 @@ assertions:
 			}
 			failures := assertions[0].(map[string]any)["failures"].([]string)
 			got := strings.Join(failures, "\n")
-			if len(failures) != 3 || strings.Contains(got, secret) || strings.Contains(got, digest) || strings.Contains(got, "ordinary-actual") != (name == "stable") {
+			if len(failures) != 4 || strings.Contains(got, embedded) || strings.Contains(got, base64.RawStdEncoding.EncodeToString([]byte(secret))) ||
+				strings.Contains(got, base64.StdEncoding.EncodeToString([]byte(digest))) || strings.Contains(got, "ordinary-actual") != (name == "stable") {
 				t.Fatal("failure previews used stale registry coverage or hid stable ordinary values")
 			}
 		})

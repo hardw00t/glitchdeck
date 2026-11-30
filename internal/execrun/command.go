@@ -28,7 +28,7 @@ func reportCommand(command []string) []string {
 	headerSensitive := func(value string) bool {
 		name, _, ok := strings.Cut(value, ":")
 		name = strings.TrimSpace(name)
-		return ok && (strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Set-Cookie") ||
+		return ok && (signing.SensitiveHeader(name) ||
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
 	programIndex := 0
@@ -145,6 +145,18 @@ func reportCommand(command []string) []string {
 			}
 		}
 		if curl {
+			variableAssignment := func(value string) bool {
+				eq := strings.IndexByte(value, '=')
+				at := strings.IndexByte(value, '@')
+				return eq >= 0 && (at < 0 || eq < at)
+			}
+			optionName, value, attached := strings.Cut(option, "=")
+			variable := optionName == "--variable" || optionName == "--expand-variable"
+			if variable && !attached && i+1 < len(out) && variableAssignment(command[i+1]) {
+				out[i+1] = "[redacted]"
+			} else if variable && attached && variableAssignment(value) {
+				out[i] = "[redacted]"
+			}
 			name, _, attached := strings.Cut(option, "=")
 			body := strings.HasPrefix(name, "-d") || strings.HasPrefix(name, "-F")
 			if body {

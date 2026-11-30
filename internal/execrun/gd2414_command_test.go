@@ -39,3 +39,31 @@ func TestGD2414WindowsShellAndEnvPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestGD2414CurlVariableAndVendorHeaderRedaction(t *testing.T) {
+	secret := "fixture-" + "private-value"
+	for _, args := range [][]string{
+		{"curl", "--variable", "name=" + secret},
+		{"curl", "--variable=name=" + secret},
+		{"curl", "--variable", "%name=" + secret},
+		{"curl", "--expand-variable", "name=" + secret},
+		{"curl", "--expand-variable=name=" + secret},
+		{"curl", "-H", "X-JFrog-Art-Api: " + secret},
+		{"curl", "-HX-JFrog-Art-Api: " + secret},
+		{"curl", "--proxy-header=X-Registry-Config: " + secret},
+	} {
+		original := append([]string(nil), args...)
+		if got := reportCommand(args); strings.Contains(strings.Join(got, " "), secret) || !reflect.DeepEqual(args, original) {
+			t.Errorf("reportCommand(%q) = %q, original now %q", original, got, args)
+		}
+	}
+	for _, args := range [][]string{
+		{"curl", "--variable", "name@file"},
+		{"curl", "--variable=%name"},
+		{"curl", "-H", "Accept: text/plain"},
+	} {
+		if got := reportCommand(args); !reflect.DeepEqual(got, args) {
+			t.Errorf("reportCommand(%q) = %q", args, got)
+		}
+	}
+}

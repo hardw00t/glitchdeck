@@ -289,14 +289,19 @@ func streamHasJSONCredential(text string) bool {
 func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 	// Labels are short words; only recognised compression headers are inflated, so
 	// ordinary IDs that happen to decode as Base64 are not mistaken for opaque data.
-	return value != "" && screenPreview(sensitive, max(bodyPreviewLimit, len(value)), false, false)(value)
+	return value != "" && screenPreview(sensitive, max(bodyPreviewLimit, len(value)), false, false, true)(value)
+}
+
+// UnsafeMismatchValue screens decoded text and JSON members without probing compressed data.
+func UnsafeMismatchValue(sensitive *signing.Sensitive, value string) bool {
+	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false)(value)
 }
 
 func previewScreen(sensitive *signing.Sensitive, limit int, jsonMembers bool) func(string) bool {
-	return screenPreview(sensitive, limit, jsonMembers, true)
+	return screenPreview(sensitive, limit, jsonMembers, true, true)
 }
 
-func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, speculative bool) func(string) bool {
+func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, speculative, compression bool) func(string) bool {
 	remaining := 8 * limit
 	// Folded runs and standalone words each get one bounded lexical pass.
 	standalone := 5 * limit
@@ -310,7 +315,19 @@ func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, specula
 		}, false)
 	}
 	screen = func(text string, depth int) bool {
-		if sensitive != nil && sensitive.Matches(text) || signing.MatchesCredential(text) {
+		if sensitive != nil && sensitive.Matches(text) {
+			return true
+		}
+		if !utf8.ValidString(text) {
+			return false
+		}
+		if jsonMembers {
+			remaining -= len(text)
+			if remaining < 0 || streamHasJSONCredential(text) {
+				return true
+			}
+		}
+		if signing.MatchesCredential(text) {
 			return true
 		}
 		unsafeToken := func(token string, work *int) bool {
@@ -338,11 +355,11 @@ func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, specula
 				if strings.HasPrefix(data, "\xff\xfe") || strings.HasPrefix(data, "\xfe\xff") {
 					return true
 				}
-				if sensitive != nil && sensitive.Matches(data) || signing.MatchesCredential(data) {
+				if sensitive != nil && sensitive.Matches(data) || utf8.ValidString(data) && signing.MatchesCredential(data) {
 					return true
 				}
 				jsonText := strings.TrimPrefix(data, "\ufeff")
-				if jsonLooking(jsonText) && json.Valid([]byte(jsonText)) {
+				if utf8.ValidString(jsonText) && jsonLooking(jsonText) && json.Valid([]byte(jsonText)) {
 					remaining -= len(data)
 					if jsonMembers && utf8.ValidString(jsonText) {
 						remaining -= len(jsonText)
@@ -356,7 +373,7 @@ func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, specula
 						return true
 					}
 				}
-				if !inflate.Scan(data, &remaining, depth+1, speculative && offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
+				if compression && !inflate.Scan(data, &remaining, depth+1, speculative && offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
 					return true
 				}
 			}
@@ -386,10 +403,14 @@ func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, specula
 }
 
 func safeStreamPreview(sensitive *signing.Sensitive, preview string) bool {
-	if len(preview) > bodyPreviewLimit {
+	return safeStreamPreviewWithJSON(sensitive, preview, false)
+}
+
+func safeStreamPreviewWithJSON(sensitive *signing.Sensitive, preview string, jsonMembers bool) bool {
+	if len(preview) > bodyPreviewLimit || jsonMembers && !utf8.ValidString(preview) {
 		return false
 	}
-	unsafe := previewScreen(sensitive, bodyPreviewLimit, false)
+	unsafe := previewScreen(sensitive, bodyPreviewLimit, jsonMembers)
 	return safePreview(preview, func(text string) bool {
 		if strings.ContainsRune(text, '%') {
 			if decoded, err := url.PathUnescape(text); err != nil || decoded != text && unsafe(decoded) {
@@ -554,7 +575,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 					}
 				} else if metadata&previewMetadataGRPC != 0 && ok && text == "" && (key == "service" || key == "method") {
 					continue
-				} else if metadata&previewMetadataSSE != 0 && (key == "event" || key == "id" || key == "preview") {
+				} else if metadata&previewMetadataSSE != 0 && (key == "event" || key == "id" || key == "preview" || key == "terminal") {
 					clipped := previewMetadataSSEClipped
 					switch key {
 					case "event":
@@ -562,12 +583,12 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 					case "id":
 						clipped = previewMetadataSSEIDClipped
 					}
-					if metadata&clipped != 0 || ok && (!safeStreamPreview(sensitive, text) || key == "preview" && streamHasJSONCredential(text)) {
+					if metadata&clipped != 0 || ok && !safeStreamPreviewWithJSON(sensitive, text, true) {
 						changed = true
 						delete(v, key)
 					}
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
-					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeStreamPreview(sensitive, text) || streamHasJSONCredential(text)) {
+					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeStreamPreviewWithJSON(sensitive, text, true)) {
 						changed = true
 						delete(v, key)
 					}

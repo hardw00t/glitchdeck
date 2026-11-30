@@ -771,7 +771,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	}
 	separator := ""
 	switch media {
-	case "application/x-ndjson":
+	case "application/x-ndjson", "text/x-ndjson", "application/jsonl", "application/x-jsonlines":
 		separator = "\n"
 	case "application/json-seq":
 		separator = "\x1e"

@@ -42,6 +42,8 @@ type Server struct {
 	out              io.Writer
 	opts             Options
 	p                *proxy.Proxy
+	proxyMu          sync.RWMutex
+	proxyGeneration  uint64
 	bus              *telemetry.Bus
 	listener         net.Listener
 	app              *http.Server
@@ -237,7 +239,7 @@ func (s *Server) Serve() error {
 								} else if p.Name == "exec_run" {
 									run, value, params = s.prepareExec(p.Arguments)
 								} else {
-									run, value, params = s.prepareTapeRun(p.Arguments)
+									run, value, params = s.prepareTapeRun(p.Arguments, true)
 								}
 							}
 							if run != nil {
@@ -256,7 +258,7 @@ func (s *Server) Serve() error {
 							params.Tool = p.Name
 							break
 						}
-						result = toolResult(p.Name, value)
+						result = publicationToolResult(p.Name, value)
 					default:
 						code = -32601
 						message = "Method not found"
@@ -331,7 +333,7 @@ func toolResult(name string, value map[string]any) map[string]any {
 }
 
 func toolResponse(id json.RawMessage, name string, value map[string]any) map[string]any {
-	return map[string]any{"jsonrpc": "2.0", "id": id, "result": toolResult(name, value)}
+	return map[string]any{"jsonrpc": "2.0", "id": id, "result": publicationToolResult(name, value)}
 }
 func validID(id json.RawMessage) bool {
 	if len(id) == 0 {
@@ -355,17 +357,25 @@ func validID(id json.RawMessage) bool {
 func fail(code, msg string) map[string]any {
 	return map[string]any{"error": map[string]string{"code": code, "message": msg}}
 }
+
+func (s *Server) setProxy(p *proxy.Proxy) {
+	s.proxyMu.Lock()
+	s.p = p
+	s.proxyGeneration++
+	s.proxyMu.Unlock()
+}
+
 func (s *Server) stop() {
 	if s.listener != nil {
 		_ = s.listener.Close()
 		s.listener = nil
 	}
-	if s.p != nil {
-		s.p.Close()
+	if p := s.p; p != nil {
+		s.setProxy(nil)
+		p.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = s.p.Wait(ctx)
+		_ = p.Wait(ctx)
 		cancel()
-		s.p = nil
 	}
 	if s.recording != nil {
 		s.recording.Stop()
@@ -452,7 +462,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		}
 		s.listener = l
 		s.bus = telemetry.New()
-		s.p = proxy.New(u, cfg, s.bus)
+		s.setProxy(proxy.New(u, cfg, s.bus))
 		s.p.SetOptions(proxy.Options{Demo: s.isDemo})
 		if s.isDemo {
 			s.app = &http.Server{Handler: demo.NewWithSigning(s.p.SigningSensitive), Protocols: demo.Protocols()}

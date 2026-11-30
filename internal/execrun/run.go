@@ -1255,12 +1255,69 @@ func startAssertionProxy(p *proxy.Proxy, proxyPassword string) (addr, password s
 }
 
 type tail struct {
-	b         []byte
-	limit     int
-	boundUTF8 bool
-	countOnly bool
-	total     int64
-	clipped   bool
+	b           []byte
+	limit       int
+	boundUTF8   bool
+	countOnly   bool
+	total       int64
+	clipped     bool
+	evictedAuth tailAuth
+}
+
+// Track the Basic header prefix across evicted chunks, including unbounded whitespace.
+type tailAuth struct {
+	word  string
+	stage uint8
+	token bool
+}
+
+func (a *tailAuth) advance(p []byte) {
+	if i := bytes.LastIndexByte(p, '\n'); i >= 0 {
+		*a = tailAuth{}
+		p = p[i+1:]
+	}
+	for _, c := range p {
+		lower := c | 0x20
+		switch {
+		case a.stage == 3:
+			return
+		case a.stage == 2:
+			if c == ' ' || c == '\t' {
+				a.stage = 3
+				return
+			}
+			a.stage = 0
+		case a.word != "":
+			if lower == a.word[0] {
+				a.word = a.word[1:]
+				if a.word == "" {
+					a.stage++
+				}
+				goto next
+			}
+			a.word, a.stage = "", 0
+		case a.stage == 1:
+			if c == ' ' || c == '\t' {
+				goto next
+			}
+			if lower == 'b' {
+				a.word = "asic"
+				goto next
+			}
+			a.stage = 0
+		}
+		if !a.token {
+			switch lower {
+			case 'a':
+				a.word = "uthorization:"
+			case 'p':
+				a.word = "roxy-authorization:"
+			}
+		}
+	next:
+		a.token = lower >= 'a' && lower <= 'z' || c >= '0' && c <= '9' ||
+			strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c))
+	}
 }
 
 func (t *tail) Write(p []byte) (int, error) {
@@ -1277,10 +1334,13 @@ func (t *tail) Write(p []byte) (int, error) {
 	}
 	window := cap(t.b)
 	if len(p) >= window {
+		t.evictedAuth.advance(t.b)
+		t.evictedAuth.advance(p[:len(p)-window])
 		t.b = append(t.b[:0], p[len(p)-window:]...)
 		return n, nil
 	}
 	if drop := len(t.b) + len(p) - window; drop > 0 {
+		t.evictedAuth.advance(t.b[:drop])
 		t.b = t.b[:copy(t.b, t.b[drop:])]
 	}
 	t.b = append(t.b, p...)
@@ -1294,6 +1354,13 @@ func (t *tail) boundaryVerified() bool {
 
 func (t *tail) String() string {
 	b := t.b
+	if auth := t.evictedAuth; auth.stage != 0 || auth.word != "" {
+		first, rest, _ := bytes.Cut(b, []byte{'\n'})
+		auth.advance(first)
+		if auth.stage == 3 {
+			b = rest
+		}
+	}
 	if len(b) > t.limit {
 		b = b[len(b)-t.limit:]
 	}

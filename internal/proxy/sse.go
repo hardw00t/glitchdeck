@@ -135,7 +135,7 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 			}
 			p.countRule(gen, rule, "skipped", reason)
 		}
-		p.publish(gen, "sse_event", map[string]any{
+		event := map[string]any{
 			"seq": seq, "stream_id": stream, "run_id": run, "kind": "end", "event_index": 0,
 			"ts_ms": time.Now().UnixMilli(), "t_rel_ms": time.Since(start).Milliseconds(),
 			"end": res.end, "events": res.events, "duration_ms": time.Since(start).Milliseconds(),
@@ -145,7 +145,8 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 			"inspected": !opaque,
 			"applied":   res.applied, "fault_id": faultID,
 			"fault": kind, "action": "none", "stall_ms": 0, "preview": "",
-		})
+		}
+		p.publishWithMetadata(gen, "sse_event", event, previewMetadataSSE)
 	}()
 	write := func(data []byte) bool {
 		_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -252,8 +253,15 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 			"applied": current != "none", "fault_id": faultID,
 			"fault": kind, "action": current, "stall_ms": delay, "preview": clip(p.signingPreview(f.Data, false), 120), "provider": provider,
 		}
-		if originalData != f.Data && streamHasJSONCredential(originalData) || streamHasJSONCredential(f.Data) {
+		sensitive := p.SigningSensitive()
+		if !safeStreamPreviewWithJSON(sensitive, originalData, true) || originalData != f.Data && !safeStreamPreviewWithJSON(sensitive, f.Data, true) {
 			delete(event, "preview")
+		}
+		if !safeStreamPreviewWithJSON(sensitive, eventName, true) {
+			delete(event, "event")
+		}
+		if f.ID != nil && !safeStreamPreviewWithJSON(sensitive, *f.ID, true) {
+			delete(event, "id")
 		}
 		p.publishWithMetadata(gen, "sse_event", event, metadata)
 	}

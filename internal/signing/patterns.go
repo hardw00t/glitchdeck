@@ -43,8 +43,5 @@ var CredentialPatterns = []credentialPattern{
 	{"bearer_jwt", regexp.MustCompile(`(?i:Bearer)\s+eyJ[A-Za-z0-9_.-]*`), []string{"eyJ"}},
 	{"npm", regexp.MustCompile(`npm_[A-Za-z0-9]{36}`), []string{"npm_"}},
 	{"aws", regexp.MustCompile(`ASIA[A-Z0-9]{16}`), []string{"ASIA"}},
+	{"basic_auth", regexp.MustCompile(`(?im)(?:^|[^!#$%&'*+.^_\x60|~A-Za-z0-9\r\n-])(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?|[A-Za-z0-9+/]{4})(?:$|[^A-Za-z0-9+/=_-])`), []string{":"}},
 }
-
-var basicAuthPattern = credentialPattern{"basic_auth", regexp.MustCompile(
-	`(?im)(?:^|[^!#$%&'*+.^_\x60|~A-Za-z0-9\r\n-])(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?|[A-Za-z0-9+/]{4})(?:$|[^A-Za-z0-9+/=_-])`,
-), []string{":"}}
