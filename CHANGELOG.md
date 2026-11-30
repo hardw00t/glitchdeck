@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.4.9
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.8.
+
+### Fixed
+- **History and live events:**
+  - request URIs have credential query parameters (`token`, `access_token`, `id_token`, `refresh_token`, `api_key` and similar) redacted, with or without signing
+  - body previews are kept only when they can be fully screened; previews containing common credential formats are dropped
+  - registered keys are also caught in Base64 and Base64URL forms of URI components, and in JSON strings inside Base64 previews, including JSON with a byte-order mark
+  - gRPC service and method names are omitted when the request URI is not safe to show
+  - events that grow past the size limit after screening are dropped
+- **Exports:** JSON documents inside Base64 values are scanned recursively, including documents with a byte-order mark.
+- **Recording:**
+  - user names and passwords in `Location` and `Content-Location` URLs are removed, on requests and responses
+  - redirect values with ambiguous leading slashes or backslashes are not recorded
+  - `id_token` and `refresh_token` are redacted in query strings as well as fragments
+  - `X-Registry-Auth` and `X-Registry-Config` headers are not recorded
+- **Fresh replay:** a stale `Stripe-Signature` trailer from the original request is removed when the replay is re-signed.
+- **Exec reports:** credentials inside `sh -c` / `bash -c` command strings (including `env` wrappers and option clusters such as `-co`), and user names and passwords in scheme-less `--proxy` / `-x` operands, are redacted; the child still runs with its arguments unchanged.
+- **Diagnostics:** MCP `proxy_start` and CLI proxy startup report tape decode errors with a line number and a fixed message, and `proxy_start` no longer returns a target URL containing registered keys; `exec` failures before the tape opens no longer include the tape path.
+
+### Compatibility
+go.mod is unchanged. Without signing, the visible changes are redacted credential query parameters in history and recordings, dropped body previews that cannot be fully screened, removed userinfo in recorded redirects, and more redaction in exec reports. Live child output is unchanged.
+
 ## v2.4.8
 
 *Signing and export hardening*
