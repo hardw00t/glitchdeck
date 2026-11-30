@@ -390,30 +390,87 @@ func (s *Sensitive) matchesEncoded(value string) bool {
 	return false
 }
 
-// UnsafeRequestURI checks URL components separately and rejects malformed escapes.
+// UnsafeRequestURI checks raw, URL-decoded and Base64-decoded URI components.
 func (s *Sensitive) UnsafeRequestURI(uri string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.matchesEncoded(uri) {
+	if len(uri) > 64<<10 {
 		return true
 	}
-	if !strings.ContainsAny(uri, "%+") {
-		return false
-	}
-	path, query, _ := strings.Cut(uri, "?")
-	decoded, err := url.PathUnescape(path)
-	if err != nil || s.matches(decoded) {
-		return true
-	}
-	for field := range strings.SplitSeq(query, "&") {
-		decoded, err := url.QueryUnescape(field)
-		if err != nil || s.matches(decoded) {
+	if s != nil {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.matchesEncoded(uri) {
 			return true
 		}
-		if strings.ContainsRune(field, '+') {
-			decoded, _ = url.PathUnescape(field)
-			if s.matches(decoded) {
+	}
+	unsafe := func(value string) bool {
+		return MatchesCredential(value) || s != nil && s.matches(value)
+	}
+	if MatchesCredential(uri) {
+		return true
+	}
+	var scratch [256]byte
+	buf := scratch[:0]
+	component := func(value string) bool {
+		if unsafe(value) {
+			return true
+		}
+		for value != "" {
+			run := retainedBase64Run.FindStringIndex(value)
+			if run == nil {
+				break
+			}
+			token := retainedBase64Alphabet.Replace(value[run[0]:run[1]])
+			value = value[run[1]:]
+			for offset := 0; offset < 4 && offset+2 <= len(token); offset++ {
+				part := token[offset:]
+				if len(part)%4 == 1 {
+					part = part[:len(part)-1]
+				}
+				decoded, err := base64.RawStdEncoding.AppendDecode(buf[:0], []byte(part))
+				buf = decoded
+				if err == nil && unsafe(string(decoded)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	target, fragment, _ := strings.Cut(uri, "#")
+	path, query, _ := strings.Cut(target, "?")
+	decodedPath, err := url.PathUnescape(path)
+	if err != nil || component(strings.TrimPrefix(decodedPath, "/")) {
+		return true
+	}
+	for part := range strings.SplitSeq(path, "/") {
+		decoded, err := url.PathUnescape(part)
+		if err != nil || component(decoded) {
+			return true
+		}
+	}
+	for _, fields := range []string{query, fragment} {
+		for field := range strings.FieldsFuncSeq(fields, func(r rune) bool { return r == '&' || r == ';' || r == '?' }) {
+			decodedField, err := url.QueryUnescape(field)
+			if err != nil || unsafe(decodedField) {
 				return true
+			}
+			if strings.ContainsRune(field, '+') {
+				literalField, _ := url.PathUnescape(field)
+				if unsafe(literalField) {
+					return true
+				}
+			}
+			name, value, _ := strings.Cut(field, "=")
+			for _, part := range []string{name, value} {
+				decoded, err := url.PathUnescape(part)
+				if err != nil || component(decoded) {
+					return true
+				}
+				if strings.ContainsRune(part, '+') {
+					form, _ := url.QueryUnescape(part)
+					if component(form) {
+						return true
+					}
+				}
 			}
 		}
 	}

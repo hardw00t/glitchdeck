@@ -19,8 +19,8 @@ func TestGD248FollowupLocationFragmentTokens(t *testing.T) {
 		"Content-Location": {"/next?refresh_token=query#route?id_token=one&access_token=two&refresh_token=three&keep=yes"},
 	}})
 	h := r.entries[0].cassette.Response.Headers
-	if h["Location"] != "/next?id_token=query#id_token=REDACTED&access_token=REDACTED&refresh_token=REDACTED&keep=yes" ||
-		h["Content-Location"] != "/next?refresh_token=query#route?id_token=REDACTED&access_token=REDACTED&refresh_token=REDACTED&keep=yes" {
+	if h["Location"] != "/next?id_token=REDACTED#id_token=REDACTED&access_token=REDACTED&refresh_token=REDACTED&keep=yes" ||
+		h["Content-Location"] != "/next?refresh_token=REDACTED#route?id_token=REDACTED&access_token=REDACTED&refresh_token=REDACTED&keep=yes" {
 		t.Fatal("location fragment token screening failed")
 	}
 }

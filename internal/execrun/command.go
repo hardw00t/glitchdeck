@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
-	"github.com/hardw00t/glitchdeck/internal/ui"
 )
 
 func reportCommand(command []string) []string {
@@ -30,6 +29,33 @@ func reportCommand(command []string) []string {
 		program = strings.ToLower(filepath.Base(command[0]))
 	}
 	curl := program == "curl" || program == "curl.exe"
+	shell := program == "sh" || program == "bash"
+	shellCommand := -1
+	if shell {
+		commandMode := false
+		for i := 1; i < len(command); i++ {
+			arg := command[i]
+			if arg == "--" {
+				if commandMode {
+					shellCommand = i + 1
+				}
+				break
+			}
+			if len(arg) < 2 || !strings.ContainsRune("-+", rune(arg[0])) {
+				if commandMode {
+					shellCommand = i
+				}
+				break
+			}
+			if arg[0] == '-' && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
+				commandMode = true
+			}
+			switch arg {
+			case "-o", "-O", "+o", "+O", "--rcfile", "--init-file":
+				i++
+			}
+		}
+	}
 	credentialOption := func(option string) (separate, attached bool) {
 		for _, flag := range []string{"--user", "-u", "--proxy-user", "-U", "--cookie", "-b", "--oauth2-bearer", "--aws-sigv4", "--password", "--pass", "--proxy-pass", "--http-password", "--proxy-password", "--ftp-password", "--tlspassword", "--proxy-tlspassword"} {
 			if flag == "-b" && (program == "wget" || program == "wget.exe") {
@@ -47,21 +73,31 @@ func reportCommand(command []string) []string {
 	next := ""
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
+		if i == shellCommand {
+			// Shell syntax cannot be safely split into arguments without interpreting it.
+			out[i] = "[redacted]"
+			continue
+		}
 		option := arg
 		if curl && len(option) > 2 && option[0] == '-' && option[1] != '-' {
-			if i := strings.IndexAny(option[1:], "UbuHE"); i > 0 &&
-				strings.Trim(option[1:1+i], "sSvLfkiINqg012346#") == "" {
+			if i := strings.IndexAny(option[1:], "UbuHEx"); i > 0 &&
+				strings.Trim(option[1:1+i], "aBfGIijkJlLnNOpsSQRvZqg012346#") == "" {
 				option = "-" + option[1+i:]
 			}
 		}
-		redact := false
+		proxyShort := curl && strings.HasPrefix(option, "-x")
+		proxyAttached := next == "" && (strings.HasPrefix(option, "--proxy=") || proxyShort && option != "-x")
+		redact := proxyAttached && strings.Contains(option, "@")
 		separate, attached := credentialOption(option)
 		// Unknown curl options can take operands. An ambiguous parse must not reveal credentials.
 		if curl && separate && i+1 < len(out) {
 			out[i+1] = "[redacted]"
 		}
+		if next == "" && (option == "--proxy" || proxyShort && option == "-x") && i+1 < len(out) && strings.Contains(command[i+1], "@") {
+			out[i+1] = "[redacted]"
+		}
 		if next != "" {
-			redact = curl && attached || next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
+			redact = redact || curl && attached || next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
 			next = ""
 		} else {
 			switch {
@@ -85,14 +121,14 @@ func reportCommand(command []string) []string {
 				if separate {
 					next = "value"
 				}
-				redact = attached
+				redact = redact || attached
 			}
 		}
 		if name, _, ok := strings.Cut(arg, "="); ok && !strings.ContainsAny(name, " /?:#\t\r\n") &&
 			nameContains(name, "token", "key", "secret", "password", "auth") {
 			redact = true
 		}
-		if ui.RedactQuery(arg) != arg || signing.MatchesCredential(arg) {
+		if signing.RedactQuery(arg) != arg || signing.MatchesCredential(arg) {
 			redact = true
 		}
 		var authority string

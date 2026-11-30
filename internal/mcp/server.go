@@ -417,7 +417,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if a.TapePath != "" {
 			t, e := s.readTape(a.TapePath)
 			if e != nil {
-				return fail("INVALID_TAPE", e.Error()), nil
+				return fail("INVALID_TAPE", tape.DecoderDiagnostic(e).Error()), nil
 			}
 			cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 			ignoreJSONPaths = t.IgnoreJSONPaths
@@ -464,7 +464,15 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			s.recording.Start(s.p)
 		}
 		go s.p.Serve(l)
-		return map[string]any{"running": true, "proxy_url": s.proxyURL, "target_url": target, "demo": s.isDemo, "seed": cfg.Seed, "seq": 0, "rules_count": len(cfg.Rules), "recording": a.Record}, nil
+		publicTarget := target
+		registry := s.p.SigningSensitive()
+		if registry.UnsafeRequestURI(target) {
+			publicTarget = u.Scheme + "://" + u.Host
+			if registry.UnsafeRequestURI(publicTarget) {
+				publicTarget = "[redacted]"
+			}
+		}
+		return map[string]any{"running": true, "proxy_url": s.proxyURL, "target_url": publicTarget, "demo": s.isDemo, "seed": cfg.Seed, "seq": 0, "rules_count": len(cfg.Rules), "recording": a.Record}, nil
 	case "proxy_stop":
 		was := s.p != nil
 		seq := uint64(0)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -353,6 +354,13 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			return false
 		}
 		signed = true
+		if config.Mode != "preserve" {
+			for name := range q.Trailer {
+				if strings.EqualFold(name, "Stripe-Signature") {
+					delete(q.Trailer, name)
+				}
+			}
+		}
 		// An idle HTTP/1 connection can log unsolicited upstream bytes.
 		q.Close = true
 	}

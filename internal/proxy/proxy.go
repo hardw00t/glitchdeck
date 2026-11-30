@@ -1088,12 +1088,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				snippet = snippet[:min(len(snippet), bodyPreviewLimit)]
 			} else if unambiguous {
+				complete := previewComplete || requestTrailerEOF.Load()
 				previewMu.Lock()
 				snippet = string(preview)
 				previewMu.Unlock()
-				if sensitive.Active() && (!scannable ||
-					!previewComplete && (r.ContentLength != int64(len(snippet)) || len(snippet) >= bodyPreviewLimit) ||
-					!safeBodyPreview(sensitive, snippet, form)) {
+				if len(snippet) >= bodyPreviewLimit || !complete && r.ContentLength != int64(len(snippet)) ||
+					sensitive.Active() && (!scannable || !safeBodyPreview(sensitive, snippet, form)) {
 					snippet = ""
 				}
 			}

@@ -88,6 +88,7 @@ func execCommand(args []string) int {
 	var reportDestination *execrun.Destination
 	var reportSafe func() error
 	var legacyReport bool
+	registryReady := false
 	emit := func(e execrun.Envelope) int {
 		if *report != "" && (legacyReport || reportDestination != nil) {
 			var err error
@@ -161,7 +162,19 @@ func execCommand(args []string) int {
 			e.Error = map[string]string{"code": code, "message": message}
 			return emit(e)
 		}
-		e := execrun.NewEnvelope("exec", *path, o.Target)
+		envelopePath, envelopeTarget := *path, o.Target
+		if !registryReady {
+			envelopePath, envelopeTarget = "", ""
+			var pathErr *os.PathError
+			var linkErr *os.LinkError
+			if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
+				err = errors.New("tape setup failed")
+			}
+		}
+		e := execrun.NewEnvelope("exec", envelopePath, envelopeTarget)
+		if !registryReady {
+			e.Target = nil
+		}
 		e.ExitCode = 2
 		if code == "OUTPUT_IO" {
 			code, e.ExitCode = "TAPE_IO", 3
@@ -276,6 +289,7 @@ func execCommand(args []string) int {
 	if err != nil {
 		return fail("TAPE_INVALID", err)
 	}
+	registryReady = true
 	f.Visit(func(option *flag.Flag) {
 		if option.Name == "seed" {
 			o.Seed = seed

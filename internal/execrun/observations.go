@@ -232,7 +232,7 @@ func (c *assertionEvidence) observe(e telemetry.Event) {
 	if !ok {
 		return
 	}
-	if e.Type == "http_req" && (v.Error == "egress_denied" || v.Method == "" && v.Path == "[redacted]") {
+	if e.Type == "http_req" && (v.Error == "egress_denied" || v.Path != key.path || v.Method == "" && v.Path == "[redacted]") {
 		// Restore the match key only in the private assertion view.
 		e.Data, _ = json.Marshal(map[string]any{"seq": v.Seq, "status": v.Status, "method": key.method, "path": key.path, "host": key.host})
 	}

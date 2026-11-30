@@ -270,7 +270,7 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 		})
 	}
 	screen = func(text string, depth int) bool {
-		if sensitive.Matches(text) || depth > 0 && signing.MatchesCredential(text) {
+		if sensitive.Matches(text) || signing.MatchesCredential(text) {
 			return true
 		}
 		unsafeToken := func(token string, work *int) bool {
@@ -294,8 +294,19 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 					continue
 				}
 				data := string(decoded[:n])
-				if sensitive.Matches(data) || depth > 0 && signing.MatchesCredential(data) ||
-					!inflate.Scan(data, &remaining, depth+1, offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
+				if sensitive.Matches(data) || signing.MatchesCredential(data) {
+					return true
+				}
+				trimmed := strings.TrimLeft(data, " \t\r\n")
+				if trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0])) && json.Valid([]byte(data)) {
+					remaining -= len(data)
+					if remaining < 0 || depth >= 8 || !safePreviewJSON(data, func(value string) bool {
+						return screen(value, depth+1)
+					}) {
+						return true
+					}
+				}
+				if !inflate.Scan(data, &remaining, depth+1, offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
 					return true
 				}
 			}
@@ -349,6 +360,10 @@ func safePreview(preview string, unsafe func(string) bool) bool {
 	if !json.Valid([]byte(preview)) {
 		return false
 	}
+	return safePreviewJSON(preview, unsafe)
+}
+
+func safePreviewJSON(preview string, unsafe func(string) bool) bool {
 	decoder := json.NewDecoder(strings.NewReader(preview))
 	decoder.UseNumber()
 	for {
@@ -363,7 +378,8 @@ func safePreview(preview string, unsafe func(string) bool) bool {
 }
 
 func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint32) json.RawMessage {
-	if !sensitive.Active() && metadata&previewMetadataProtected == 0 {
+	protected := sensitive.Active() || metadata&previewMetadataProtected != 0
+	if !protected && !bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) {
 		return data
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -373,7 +389,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 		return json.RawMessage("null")
 	}
 	changed := false
-	if metadata&(previewMetadataReplayTrailersIncomplete|previewMetadataRequestTrailersIncomplete) != 0 {
+	if protected && metadata&(previewMetadataReplayTrailersIncomplete|previewMetadataRequestTrailersIncomplete) != 0 {
 		if fields, ok := event.(map[string]any); ok {
 			if _, ok := fields["path"]; ok {
 				fields["path"] = "[redacted]"
@@ -405,21 +421,27 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 			}
 		case map[string]any:
 			for key, item := range v {
-				if sensitive.Matches(key) {
+				if protected && sensitive.Matches(key) {
 					changed = true
 					delete(v, key)
 				} else if text, ok := item.(string); key == "body_snippet" && ok {
 					scannable := metadata&previewMetadataScannable != 0
 					form := metadata&previewMetadataForm != 0
-					if !scannable || !safeBodyPreview(sensitive, text, form) {
+					if protected && !scannable || !safeBodyPreview(sensitive, text, form) {
 						changed = true
 						delete(v, key)
 					}
 				} else if key == "path" && ok {
-					if sensitive.UnsafeRequestURI(text) {
-						changed = true
-						v[key] = "[redacted]"
+					path := signing.RedactQuery(text)
+					if sensitive.UnsafeRequestURI(path) {
+						path = "[redacted]"
 					}
+					if path != text {
+						changed = true
+						v[key] = path
+					}
+				} else if !protected {
+					continue
 				} else if metadata&previewMetadataSSE != 0 &&
 					(key == "event" && metadata&previewMetadataSSEEventClipped != 0 ||
 						key == "id" && metadata&previewMetadataSSEIDClipped != 0) {

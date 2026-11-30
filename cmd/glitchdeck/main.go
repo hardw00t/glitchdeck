@@ -459,7 +459,7 @@ func serve(args []string, isDemo bool) int {
 		t, e := tape.Decode(file)
 		file.Close()
 		if e != nil {
-			return fail("tape_invalid", e)
+			return fail("tape_invalid", tape.DecoderDiagnostic(e))
 		}
 		cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 		startSeq = t.StartSeq
