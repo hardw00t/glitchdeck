@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.4.13
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.12.
+
+### Fixed
+- **GitHub Action:** the authenticated release API requests run `curl -q`, so a runner's default curl configuration (for example a trace file) cannot capture the authorization header.
+- **Exports:**
+  - JSON bodies with credential-named members (such as `refresh_token` or `client_secret`) at any depth are blocked, or redacted when redaction is requested, including JSON inside Base64; bodies declared as JSON that cannot be parsed completely are not exported
+  - nested form field names such as `user[password]` are treated like their plain names, and `device_code` is treated as a credential name
+- **Recording and history:**
+  - S3 customer-provided encryption-key headers and `X-Auth-Key` are not recorded
+  - `Link` and `Refresh` response headers are no longer recorded verbatim
+  - JSON body previews with credential-named members are omitted
+  - replay cassette misses (path and method), HTTP body previews that decode to UTF-16, fault state, applied rule IDs and the `X-Glitchdeck-Run` label are screened like other history fields, including Base64-encoded values
+- **Exec reports:** URL operands are redacted including fragments, inline commands for `dash`, `zsh`, `ksh`, `ash` and BusyBox shells are omitted, and triggered fault IDs are screened; the child still runs with its arguments unchanged.
+- **MCP:** file exports return screened paths with fixed error messages, and argument-validation errors name the known field path instead of the rejected spelling.
+- **Diagnostics:** `validate`, `ca`, `mcp`, `version` and `report` flag errors print a fixed usage line instead of the raw value.
+
+### Compatibility
+go.mod is unchanged. Without signing, the visible changes are dropped headers in recordings, blocked exports of credential-bearing or incomplete JSON, omitted JSON previews with credential members, screened history fields and exec reports, and shorter flag and MCP error messages. Live child output is unchanged.
+
 ## v2.4.12
 
 *Signing and export hardening*
