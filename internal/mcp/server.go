@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -526,8 +527,14 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if len(cfg.Rules) > 64 {
 			return fail("INVALID_RULE", "at most 64 rules are allowed"), nil
 		}
-		if e := fault.Validate(cfg); e != nil {
-			return fail("INVALID_RULE", e.Error()), nil
+		if fault.Validate(cfg) != nil {
+			// Validation stops at the first invalid rule, including duplicate IDs.
+			index := sort.Search(len(cfg.Rules), func(i int) bool {
+				return fault.Validate(fault.Config{Seed: cfg.Seed, Rules: cfg.Rules[:i+1]}) != nil
+			})
+			result := fail("INVALID_RULE", "invalid rule")
+			result["rule_index"] = index
+			return result, nil
 		}
 		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
 			return fail("INVALID_RULE", err.Error()), nil

@@ -54,6 +54,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        cd "$RUNNER_TEMP"
         ref="${INPUT_VERSION:-${ACTION_REF:-latest}}"
         tag=""
         semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
@@ -68,12 +69,12 @@ runs:
             response="$RUNNER_TEMP/glitchdeck-release-page.json"
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
               "https://api.github.com/repos/hardw00t/glitchdeck/releases?per_page=100&page=$page" -o "$response"
-            count=$(python3 -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data,list); sys.stdout.write(str(len(data)))' "$response")
-            python3 -c 'import json,sys; [print(json.dumps(r)) for r in json.load(open(sys.argv[1], encoding="utf-8"))]' "$response" >> "$candidates"
+            count=$(python3 -I -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data,list); sys.stdout.write(str(len(data)))' "$response")
+            python3 -I -c 'import json,sys; [print(json.dumps(r)) for r in json.load(open(sys.argv[1], encoding="utf-8"))]' "$response" >> "$candidates"
             (( count < 100 )) && break
             page=$((page + 1))
           done
-          tag=$(python3 -c 'import json,re,sys
+          tag=$(python3 -I -c 'import json,re,sys
         major=sys.argv[1][1:]
         versions=[]
         for line in open(sys.argv[2], encoding="utf-8"):
@@ -91,7 +92,7 @@ runs:
           status=$(curl -sSL -o "$response" -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
             https://api.github.com/repos/hardw00t/glitchdeck/releases/latest)
           if [[ "$status" == 200 ]]; then
-            tag=$(python3 -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["tag_name"])' "$response")
+            tag=$(python3 -I -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["tag_name"])' "$response")
             if [[ ! "$tag" =~ $semver ]]; then
               echo "Latest release has an invalid tag: $tag" >&2
               exit 1

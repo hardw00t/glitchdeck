@@ -157,13 +157,7 @@ func inheritedCerts(name string, warn func(string)) []byte {
 			warn("ca: ignoring unreadable inherited " + name)
 			return nil
 		}
-		if e, ok := err.(*os.PathError); ok {
-			err = e.Err
-		}
-		if strings.ContainsAny(path, "@?#") {
-			path = "[redacted]"
-		}
-		fmt.Fprintf(os.Stderr, "ca: ignoring unreadable inherited %s=%s: %v\n", name, path, err)
+		fmt.Fprintf(os.Stderr, "ca: ignoring unreadable inherited %s\n", name)
 		return nil
 	}
 	return certs

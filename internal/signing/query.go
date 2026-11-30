@@ -66,7 +66,7 @@ func redactQueryParams(query string) string {
 
 func sensitiveQueryName(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "apikey", "key", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "subscription-key":
+	case "api_key", "apikey", "key", "code", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "subscription-key":
 		return true
 	}
 	return false

@@ -2134,7 +2134,7 @@ func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) 
 	var out map[string]string
 	var clipped uint32
 	for i, k := range inspectorHeaderNames {
-		if v := h.Get(k); v != "" && (!active || safeInspectorHeader(sensitive, k, v)) {
+		if v := h.Get(k); v != "" && !signing.MatchesCredential(v) && (!active || safeInspectorHeader(sensitive, k, v)) {
 			if out == nil {
 				out = make(map[string]string)
 			}

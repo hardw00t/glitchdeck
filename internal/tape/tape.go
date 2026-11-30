@@ -1377,6 +1377,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	for _, a := range t.Assertions {
 		result := Result{Name: a.Name, Failures: []string{}}
+		if signing.MatchesCredential(result.Name) {
+			result.Name = "[redacted]"
+		}
 		if a.StreamStep != "" {
 			e, ok := sseResults[a.StreamStep]
 			if !ok {

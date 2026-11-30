@@ -129,9 +129,7 @@ func requestsMode(f *flag.FlagSet, args []string, mode string) bool {
 func testTape(args []string) int {
 	f := flag.NewFlagSet("test", flag.ContinueOnError)
 	wantJSON := cli.JSONRequested(args)
-	if wantJSON {
-		f.SetOutput(io.Discard)
-	}
+	f.SetOutput(io.Discard)
 	target := f.String("target", "", "override target")
 	timeout := f.Duration("timeout", 30*time.Second, "run timeout")
 	asJSON := f.Bool("json", false, "JSON output")
