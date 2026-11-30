@@ -33,3 +33,35 @@ func TestGD2411InspectorHeadersScreenCredentialsBeforeClipping(t *testing.T) {
 		}
 	}
 }
+
+func TestGD2411InspectorHeadersScreenDecodedMIMEWithoutSigning(t *testing.T) {
+	secret := "gh" + "p_" + strings.Repeat("X", 36)
+	encoded := "%67%68%70%5F" + strings.Repeat("%58", 36)
+	for _, tc := range []struct {
+		name, value string
+		retained    bool
+	}{
+		{"Content-Type", "text/plain; note*=utf-8''" + encoded, false},
+		{"Accept", "text/html, text/plain; note*0*=utf-8''%67%68; note*1*=%70%5F" + strings.Repeat("%58", 36), false},
+		{"Content-Type", "text/plain; " + secret + "=value", false},
+		{"Content-Type", "text/plain; note*=utf-8''%ZZ", false},
+		{"Content-Type", "text/plain; note=plain; note*=utf-8''other", false},
+		{"Content-Type", "text/plain; note*0*=utf-8''one; note*2*=two", false},
+		{"Content-Type", "text/plain; note*=utf-8''hello%20world", true},
+		{"Accept", `text/html; note="hello, world", application/json;q=0.9`, true},
+		{"Content-Type", "ordinary non-mime value", true},
+	} {
+		for _, active := range []bool{false, true} {
+			var sensitive signing.Sensitive
+			headers, _ := inspectorHeaders(http.Header{tc.name: {tc.value}}, &sensitive, active)
+			_, retained := headers[tc.name]
+			if retained != tc.retained {
+				t.Errorf("%s %q active=%t retained=%t", tc.name, tc.value, active, retained)
+			}
+		}
+	}
+	headers, _ := inspectorHeaders(http.Header{"Content-Encoding": {"gzip; ordinary"}}, nil, false)
+	if headers["Content-Encoding"] != "gzip; ordinary" {
+		t.Error("inactive ordinary header was withheld")
+	}
+}

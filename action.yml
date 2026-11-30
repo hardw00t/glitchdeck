@@ -54,6 +54,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        export -n GH_TOKEN
         cd "$RUNNER_TEMP"
         ref="${INPUT_VERSION:-${ACTION_REF:-latest}}"
         tag=""

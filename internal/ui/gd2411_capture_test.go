@@ -29,6 +29,27 @@ func TestGD2411CaptureOmitsClickHouseKey(t *testing.T) {
 	}
 }
 
+func TestGD2411CaptureOmitsFunctionsKey(t *testing.T) {
+	credential := "fake" + "-functions-credential"
+	var r recorder
+	r.start(0, 0, fault.Config{})
+	r.request(proxy.Record{Seq: 1, Method: "GET", Path: "/", Header: http.Header{
+		"x-FUNCTIONS-key": {credential}, "X-Ordinary": {"request"},
+	}})
+	r.shouldCaptureResponse(1)
+	r.response(proxy.ResponseRecord{Seq: 1, Status: http.StatusOK, Header: http.Header{
+		"X-Functions-Key": {credential}, "X-Ordinary": {"response"},
+	}})
+	for _, tc := range []struct {
+		headers map[string]string
+		want    string
+	}{{r.entries[0].http.Headers, "request"}, {r.entries[0].cassette.Response.Headers, "response"}} {
+		if len(tc.headers) != 1 || tc.headers["X-Ordinary"] != tc.want {
+			t.Errorf("captured headers = %v", tc.headers)
+		}
+	}
+}
+
 func TestGD2411CaptureRedactsAzureCode(t *testing.T) {
 	credential := "fake" + "-azure-credential"
 	var r recorder

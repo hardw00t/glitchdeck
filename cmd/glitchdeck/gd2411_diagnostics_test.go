@@ -8,10 +8,11 @@ import (
 )
 
 func TestGD2411TestFlagDiagnosticsScreened(t *testing.T) {
-	secret := "sk_" + "live_" + "fixturesecret"
+	secret := "arbitrary-" + "invalid-duration"
 	for _, mode := range []string{"passthrough", "replay"} {
 		for _, jsonFlag := range []bool{false, true} {
-			args := []string{"--mode", mode, "--timeout", secret}
+			report := t.TempDir() + "/report.json"
+			args := []string{"--mode", mode, "--report", report, "--timeout", secret}
 			if jsonFlag {
 				args = append([]string{"--json"}, args...)
 			}
@@ -33,8 +34,15 @@ func TestGD2411TestFlagDiagnosticsScreened(t *testing.T) {
 			diagnostic.Seek(0, io.SeekStart)
 			stdout, _ := io.ReadAll(out)
 			stderr, _ := io.ReadAll(diagnostic)
-			if code != 2 || strings.Contains(string(stdout)+string(stderr), secret) || !strings.Contains(string(stderr), "redacted") {
-				t.Fatalf("mode=%s json=%v code=%d stdout=%q stderr=%q", mode, jsonFlag, code, stdout, stderr)
+			reportData, reportErr := os.ReadFile(report)
+			if mode == "passthrough" && reportErr != nil {
+				t.Fatal(reportErr)
+			}
+			if mode == "replay" && !os.IsNotExist(reportErr) {
+				t.Fatalf("unexpected replay report: %v", reportErr)
+			}
+			if code != 2 || strings.Contains(string(stdout)+string(stderr)+string(reportData), secret) || !strings.Contains(string(stderr), "usage: glitchdeck test") || mode == "passthrough" && !strings.Contains(string(reportData), "usage: glitchdeck test") {
+				t.Fatalf("mode=%s json=%v code=%d stdout=%q stderr=%q report=%q", mode, jsonFlag, code, stdout, stderr, reportData)
 			}
 		}
 	}

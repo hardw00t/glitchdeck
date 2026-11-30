@@ -70,6 +70,12 @@ func validArgs(name string, raw json.RawMessage) *paramError {
 			}
 			errParam := validateSchema(tool["inputSchema"].(schema), v, "arguments")
 			if errParam != nil {
+				if name == "fault_set" && errParam.Reason == "unknown_field" && strings.HasPrefix(errParam.Field, "arguments.rules[") {
+					if end := strings.IndexByte(errParam.Field, ']'); end >= 0 {
+						errParam.Field = errParam.Field[:end+1]
+						errParam.Allowed = nil
+					}
+				}
 				errParam.Tool = name
 			}
 			return errParam

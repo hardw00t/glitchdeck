@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/boundedinflate"
 )
@@ -174,27 +175,19 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 				}
 				if n, err := base64.RawStdEncoding.Decode(buf, []byte(part)); err == nil {
 					text := string(buf[:n])
-					retain(text)
 					// Export also inspects BOM-marked UTF-16; keep all observations
 					// when retention cannot inspect that representation.
 					if strings.HasPrefix(text, "\xff\xfe") || strings.HasPrefix(text, "\xfe\xff") {
 						return false
 					}
-					if document, ok := EmbeddedJSON(text); ok && !scan(document, depth+1) {
+					// Binary decodings are retained whole; only text is rescanned, as in export.
+					if !utf8.ValidString(text) {
+						retain(text)
+					} else if !scan(text, depth+1) {
 						return false
 					}
 					if !inflate.Scan(text, &remaining, depth+1, offset == 0 && len(part) == len(token) && !literalDigest && boundedinflate.SpeculativeBase64(part), scan) {
 						return false
-					}
-					if strings.ContainsAny(text, "%+") {
-						if decoded, err := url.PathUnescape(text); err == nil && decoded != text {
-							retain(decoded)
-						}
-						if strings.ContainsRune(text, '+') {
-							if decoded, err := url.QueryUnescape(text); err == nil && decoded != text {
-								retain(decoded)
-							}
-						}
 					}
 				}
 			}

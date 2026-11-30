@@ -17,3 +17,13 @@ func TestGD2411AzureCodeWireAndURL(t *testing.T) {
 		t.Errorf("ordinary URL changed: %q", got)
 	}
 }
+
+func TestGD2411PasswordWireAndURL(t *testing.T) {
+	secret := "fixture-" + "password"
+	if got := RedactQuery("/run?%70Assword=" + secret + "#suffix&keep=yes"); got != "/run?%70Assword=REDACTED&keep=yes" {
+		t.Error("wire target did not redact the entire password value")
+	}
+	if got := RedactURL("/run?password=" + secret + "#PASSWORD=" + secret); got != "/run?password=REDACTED#PASSWORD=REDACTED" {
+		t.Error("URL did not redact both passwords")
+	}
+}

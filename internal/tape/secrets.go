@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/boundedinflate"
@@ -118,22 +117,16 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 				}
 				continue
 			}
-			if jsonText, ok := signing.EmbeddedJSON(decoded); ok {
-				if len(jsonText) > b.remaining {
-					return unsupportedBody(field)
-				}
-				b.remaining -= len(jsonText)
-				if _, _, err := scanTextDepth(jsonText, field, false, depth+1, b); err != nil {
-					return err
-				}
-			} else if !short && utf8.ValidString(decoded) && !strings.ContainsFunc(decoded, func(r rune) bool {
-				return unicode.IsControl(r) && !strings.ContainsRune("\t\r\n\f", r)
-			}) {
+			if !short {
 				if depth >= 8 || len(decoded) > b.remaining {
 					return unsupportedBody(field)
 				}
 				b.remaining -= len(decoded)
-				if err := b.checkSigningBase64(decoded, field, depth+1); err != nil {
+				if utf8.ValidString(decoded) {
+					if _, _, err := scanTextDepth(decoded, field, false, depth+1, b); err != nil {
+						return err
+					}
+				} else if err := b.checkSigningBase64(decoded, field, depth+1); err != nil {
 					return err
 				}
 			}

@@ -533,7 +533,16 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 				return fault.Validate(fault.Config{Seed: cfg.Seed, Rules: cfg.Rules[:i+1]}) != nil
 			})
 			result := fail("INVALID_RULE", "invalid rule")
-			result["rule_index"] = index
+			if a.Mode == "replace" {
+				result["rule_index"] = index
+			} else if index < len(cfg.Rules) {
+				for i := len(a.Rules) - 1; i >= 0; i-- {
+					if a.Rules[i].ID == cfg.Rules[index].ID {
+						result["rule_index"] = i
+						break
+					}
+				}
+			}
 			return result, nil
 		}
 		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {

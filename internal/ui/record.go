@@ -571,7 +571,7 @@ func (r *recorder) request(req proxy.Record) {
 
 func omitRecordedHeader(name string) bool {
 	switch name {
-	case "authorization", "proxy-authorization", "cookie", "set-cookie", "referer", "connection", "upgrade", "transfer-encoding", "content-length", "expect", "te", "trailer", "x-glitchdeck-run", "x-glitchdeck-seq", "x-registry-auth", "x-registry-config", "ocp-apim-subscription-key", "x-clickhouse-key":
+	case "authorization", "proxy-authorization", "cookie", "set-cookie", "referer", "connection", "upgrade", "transfer-encoding", "content-length", "expect", "te", "trailer", "x-glitchdeck-run", "x-glitchdeck-seq", "x-registry-auth", "x-registry-config", "ocp-apim-subscription-key", "x-clickhouse-key", "x-functions-key":
 		return true
 	}
 	return strings.Contains(name, "secret") || strings.Contains(name, "token") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature")

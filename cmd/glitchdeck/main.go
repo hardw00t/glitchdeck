@@ -229,6 +229,9 @@ func testTape(args []string) int {
 	}
 	usageErr := f.Parse(flags)
 	legacyReport = *mode == "passthrough" && (usageErr == nil || !requestsMode(f, flags, "replay"))
+	if usageErr != nil {
+		usageErr = errors.New(testUsage)
+	}
 	if usageErr == nil && (filename == "" || *timeout <= 0) {
 		usageErr = errors.New(testUsage)
 	}

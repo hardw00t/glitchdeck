@@ -704,6 +704,13 @@ type redactedRunError struct{ error }
 func (redactedRunError) Error() string   { return "REDACTED" }
 func (e redactedRunError) Unwrap() error { return e.error }
 
+func screenAssertionName(name string) string {
+	if signing.MatchesCredential(name) {
+		return "[redacted]"
+	}
+	return name
+}
+
 func Run(ctx context.Context, t Tape, targetOverride string) ([]Result, error) {
 	results, _, err := RunWithReport(ctx, t, targetOverride)
 	return results, err
@@ -886,7 +893,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				}
 			}
 		}
-		if sensitive := p.SigningSensitive(); sensitive.Active() {
+		sensitive := p.SigningSensitive()
+		active := sensitive.Active()
+		if active {
 			screenReportFaults(report, sensitive)
 			if runErr != nil && sensitive.Matches(runErr.Error()) {
 				runErr = redactedRunError{runErr}
@@ -896,14 +905,18 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 					results[pos[0]].Failures[pos[1]] = "REDACTED"
 				}
 			}
-			for i := range results {
-				r := &results[i]
-				if sensitive.Matches(r.Name) {
-					r.Name = "REDACTED"
-					if faultResultsAt >= 0 && i >= faultResultsAt && i-faultResultsAt < len(t.Expect.Faults) {
-						r.Name = "fault REDACTED"
-					}
+		}
+		for i := range results {
+			r := &results[i]
+			if active && sensitive.Matches(r.Name) {
+				r.Name = "REDACTED"
+				if faultResultsAt >= 0 && i >= faultResultsAt && i-faultResultsAt < len(t.Expect.Faults) {
+					r.Name = "fault REDACTED"
 				}
+			} else {
+				r.Name = screenAssertionName(r.Name)
+			}
+			if active {
 				for j, failure := range r.Failures {
 					if sensitive.Matches(failure) {
 						r.Failures[j] = "REDACTED"
@@ -1377,9 +1390,6 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	for _, a := range t.Assertions {
 		result := Result{Name: a.Name, Failures: []string{}}
-		if signing.MatchesCredential(result.Name) {
-			result.Name = "[redacted]"
-		}
 		if a.StreamStep != "" {
 			e, ok := sseResults[a.StreamStep]
 			if !ok {
@@ -1416,11 +1426,11 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		resp, e := client.Do(req)
 		if e != nil {
-			return nil, fmt.Errorf("assertion %s: %w", a.Name, transportError(e))
+			return nil, fmt.Errorf("assertion %s: %w", screenAssertionName(a.Name), transportError(e))
 		}
 		if !a.Direct && resp.Header.Get(proxy.TransportErrorHeader) != "" {
 			resp.Body.Close()
-			return nil, fmt.Errorf("assertion %s: proxy transport failure", a.Name)
+			return nil, fmt.Errorf("assertion %s: proxy transport failure", screenAssertionName(a.Name))
 		}
 		var body []byte
 		if len(a.JSONEq) > 0 {
@@ -1437,7 +1447,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		if !a.Direct {
 			if o := getOutcome(seq); o.Err != nil {
-				return nil, fmt.Errorf("assertion %s: %w", a.Name, o.Err)
+				return nil, fmt.Errorf("assertion %s: %w", screenAssertionName(a.Name), o.Err)
 			}
 		}
 		elapsed := time.Since(start)

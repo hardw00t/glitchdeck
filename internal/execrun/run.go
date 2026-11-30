@@ -166,6 +166,9 @@ func publicTargetAuthority(u *url.URL, includeDefaultPort bool) string {
 
 func (e *Envelope) SetResults(results []tape.Result) {
 	for _, r := range results {
+		if signing.MatchesCredential(r.Name) {
+			r.Name = "[redacted]"
+		}
 		if r.Failures == nil {
 			r.Failures = []string{}
 		}
@@ -480,6 +483,16 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	if o.TLS || o.UpstreamCA != "" || os.Getenv("SSL_CERT_FILE") != "" || os.Getenv("SSL_CERT_DIR") != "" {
 		system = systemPEM()
 		sslCerts = inheritedCerts("SSL_CERT_FILE", caWarn)
+		if path := os.Getenv("SSL_CERT_DIR"); path != "" {
+			if info, err := os.Stat(path); err != nil || !info.IsDir() {
+				const message = "ca: ignoring unreadable inherited SSL_CERT_DIR"
+				if caWarn != nil {
+					caWarn(message)
+				} else {
+					fmt.Fprintln(os.Stderr, message)
+				}
+			}
+		}
 		opts.UpstreamCA = proxyRoots(system, sslCerts)
 	}
 	if o.UpstreamCA != "" {

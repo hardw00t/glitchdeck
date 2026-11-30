@@ -3,6 +3,7 @@ package tape
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,7 +16,15 @@ func TestGD2411ExportNestedBase64SigningMaterial(t *testing.T) {
 	var registry signing.Sensitive
 	(signing.Config{SecretEnv: "GD2411_EXPORT_KEY"}).ObserveSecret(&registry)
 	inner := base64.StdEncoding.EncodeToString([]byte(secret))
-	for _, value := range []string{inner, "attachment: " + inner} {
+	escaped := fmt.Sprintf("%%%02X%s", inner[0], inner[1:])
+	for _, value := range []string{
+		inner,
+		"attachment: " + inner,
+		inner + "\x00",
+		"\xff\x01" + inner + "\x00",
+		escaped,
+		"\x00" + escaped + "\x00",
+	} {
 		body := base64.StdEncoding.EncodeToString([]byte(value))
 		doc := (Tape{Script: []Step{{HTTP: &HTTP{Body: body}}}}).WithSigningProtection(&registry)
 		for _, redact := range []bool{false, true} {

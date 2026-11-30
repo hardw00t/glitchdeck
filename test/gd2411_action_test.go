@@ -37,6 +37,10 @@ func TestGD2411ActionIsolatesReleaseResolution(t *testing.T) {
 	workspace, runnerTemp := t.TempDir(), t.TempDir()
 	for name, content := range map[string]string{
 		"curl": `#!/bin/sh
+case " $* " in
+    *" -H Authorization: Bearer test-$INPUT_VERSION "*) ;;
+    *) echo 'release fetch lost authentication' >&2; exit 1 ;;
+esac
 while [ "$1" != -o ]; do shift; done
 if [ "$INPUT_VERSION" = latest ]; then
     printf '%s' '{"tag_name":"v2.4.11"}' > "$2"
@@ -48,6 +52,10 @@ fi
 		"python3": `#!/bin/sh
 if [ "$PWD" != "$RUNNER_TEMP" ] || [ "$1" != -I ]; then
     echo 'release parser is not isolated' >&2
+    exit 1
+fi
+if [ "${GH_TOKEN+x}" = x ]; then
+    echo 'release parser inherited GH_TOKEN' >&2
     exit 1
 fi
 exec "$TEST_PYTHON" "$@"

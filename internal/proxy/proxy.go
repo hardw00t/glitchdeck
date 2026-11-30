@@ -2134,7 +2134,7 @@ func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) 
 	var out map[string]string
 	var clipped uint32
 	for i, k := range inspectorHeaderNames {
-		if v := h.Get(k); v != "" && !signing.MatchesCredential(v) && (!active || safeInspectorHeader(sensitive, k, v)) {
+		if v := h.Get(k); v != "" && !signing.MatchesCredential(v) && (!(active || k == "Accept" || k == "Content-Type") || safeInspectorHeader(sensitive, k, v)) {
 			if out == nil {
 				out = make(map[string]string)
 			}
@@ -2148,7 +2148,7 @@ func inspectorHeaders(h http.Header, sensitive *signing.Sensitive, active bool) 
 }
 
 func safeInspectorHeader(sensitive *signing.Sensitive, name, value string) bool {
-	if sensitive.Matches(value) {
+	if sensitive != nil && sensitive.Matches(value) {
 		return false
 	}
 	if !strings.ContainsRune(value, ';') {
@@ -2226,7 +2226,7 @@ func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
 		segment, rest, _ = cutUnquoted(rest, ';')
 		name, raw, ok := strings.Cut(segment, "=")
 		name = strings.ToLower(strings.TrimSpace(name))
-		if !ok || name == "" || seen[name] || sensitive.Matches(name) {
+		if !ok || name == "" || seen[name] || signing.MatchesCredential(name) || sensitive != nil && sensitive.Matches(name) {
 			return false
 		}
 		seen[name] = true
@@ -2282,7 +2282,7 @@ func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
 		}
 	}
 	for name, param := range params {
-		if sensitive.Matches(name) || sensitive.Matches(param) {
+		if signing.MatchesCredential(name) || signing.MatchesCredential(param) || sensitive != nil && (sensitive.Matches(name) || sensitive.Matches(param)) {
 			return false
 		}
 	}
