@@ -1,36 +1,54 @@
 package signing
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
-// SocketIOJSONPayload extracts an object or array candidate from a Socket.IO
-// packet carried in an Engine.IO text message. The caller validates the JSON.
-func SocketIOJSONPayload(text string) string {
+// SocketIOJSONPayload returns an object or array candidate and whether the
+// packet's namespace contains a credential query. The caller validates JSON.
+func SocketIOJSONPayload(text string) (payload string, privateNamespace bool) {
 	if len(text) < 3 || text[0] != '4' || text[1] < '0' || text[1] > '6' {
-		return ""
+		return "", false
 	}
-	kind, payload := text[1], text[2:]
+	kind := text[1]
+	payload = text[2:]
 	if kind == '5' || kind == '6' {
 		attachments := socketIODigits(payload)
 		if attachments == 0 || attachments == len(payload) || payload[attachments] != '-' {
-			return ""
+			return "", false
 		}
 		payload = payload[attachments+1:]
 	}
 	if strings.HasPrefix(payload, "/") {
-		var found bool
-		_, payload, found = strings.Cut(payload, ",")
+		namespace, rest, found := strings.Cut(payload, ",")
+		privateNamespace = socketIOPrivateNamespace(namespace)
 		if !found {
-			return ""
+			return "", privateNamespace
 		}
+		payload = rest
 	}
 	if kind >= '2' {
 		payload = payload[socketIODigits(payload):]
 	}
 	payload = strings.TrimLeft(payload, " \t\r\n")
 	if payload != "" && (payload[0] == '{' || payload[0] == '[') {
-		return payload
+		return payload, privateNamespace
 	}
-	return ""
+	return "", privateNamespace
+}
+
+func socketIOPrivateNamespace(namespace string) bool {
+	_, query, _ := strings.Cut(namespace, "?")
+	for param := range strings.FieldsFuncSeq(query, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, value, _ := strings.Cut(param, "=")
+		if value != "" {
+			if decoded, err := url.QueryUnescape(name); err == nil && SensitiveQueryName(decoded) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func socketIODigits(text string) int {

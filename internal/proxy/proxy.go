@@ -300,6 +300,7 @@ type Proxy struct {
 	ShouldCaptureResponse func(uint64) bool
 	OnResponse            func(ResponseRecord)
 	signingSensitive      atomic.Pointer[signing.Sensitive]
+	signingRegistryMu     sync.RWMutex
 	signingConfigured     atomic.Bool // stays enabled for the proxy lifetime
 	ReserveResponseBytes  func(uint64, int) int
 	ReserveRequestBytes   func(uint64, int) int

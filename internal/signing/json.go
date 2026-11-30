@@ -2,23 +2,43 @@ package signing
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 )
+
+// SensitiveJSONMember reports whether a member name and value denote a credential.
+func SensitiveJSONMember(name string, value any) bool {
+	if name == "" || !SensitiveQueryName(name) && !SensitiveHeader(name) {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.ContainsRune(lower, '-') || explicitSensitiveHeader(lower) ||
+		!strings.HasSuffix(lower, "tokens") && !strings.HasSuffix(lower, "tokencount") && !strings.HasSuffix(lower, "token_count") {
+		return true
+	}
+	switch value.(type) {
+	case json.Delim:
+		return true
+	case json.Number:
+		return false
+	}
+	kind := reflect.ValueOf(value).Kind()
+	return kind < reflect.Int || kind > reflect.Float64
+}
 
 // HasJSONCredential reports nonempty credential-named members in valid JSON.
 // The caller must validate and bound body before calling it.
 func HasJSONCredential(body string, allow func(string) bool) bool {
 	d := json.NewDecoder(strings.NewReader(body))
 	d.UseNumber()
-	var walk func(credential, header bool) bool
-	walk = func(credential, header bool) bool {
+	var walk func(name string) bool
+	walk = func(name string) bool {
 		value, err := d.Token()
 		if err != nil {
 			return true
 		}
 		delim, composite := value.(json.Delim)
-		_, textValue := value.(string)
-		if (credential || header && (textValue || composite)) && value != nil && !(composite && !d.More()) {
+		if SensitiveJSONMember(name, value) && value != nil && !(composite && !d.More()) {
 			if text, ok := value.(string); ok && (text == "" || allow != nil && allow(text)) {
 				return false
 			}
@@ -28,25 +48,20 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 			return false
 		}
 		for d.More() {
-			sensitive, header := false, false
+			member := ""
 			if delim == '{' {
 				name, err := d.Token()
 				if err != nil {
 					return true
 				}
-				member := name.(string)
-				header = SensitiveHeader(member)
-				// Header-name heuristics must not hide ordinary JSON counters
-				// such as max_tokens. Actual header names can still be numeric.
-				sensitive = SensitiveQueryName(member) || explicitSensitiveHeader(strings.ToLower(strings.TrimSpace(member))) ||
-					header && strings.ContainsRune(member, '-')
+				member = name.(string)
 			}
-			if walk(sensitive, header) {
+			if walk(member) {
 				return true
 			}
 		}
 		_, err = d.Token()
 		return err != nil
 	}
-	return walk(false, false)
+	return walk("")
 }

@@ -412,8 +412,12 @@ func (p *Proxy) pump(ctx context.Context, src io.Reader, dst *wsWriter, masked b
 				snippet := f.Payload[:min(len(f.Payload), limit)]
 				if utf8.Valid(snippet) {
 					text := string(snippet)
-					omitPreview = complete && !safeWebSocketPreview(sensitive, text) ||
-						!complete && signing.SocketIOJSONPayload(text) != ""
+					if complete {
+						omitPreview = !safeWebSocketPreview(sensitive, text)
+					} else {
+						payload, privateNamespace := signing.SocketIOJSONPayload(text)
+						omitPreview = privateNamespace || payload != ""
+					}
 					if !omitPreview && (!active || safeStreamPreview(sensitive, text)) {
 						preview = text
 					}

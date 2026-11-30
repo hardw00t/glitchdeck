@@ -110,28 +110,38 @@ func (s *Server) Serve() error {
 		}
 	}()
 	enc := json.NewEncoder(s.out)
-	write := func(response any, hasWireEvents bool) error {
+	write := func(response any, safe *bool) error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-		if hasWireEvents {
-			before := s.tapeRegistry()
+		if safe == nil {
+			return enc.Encode(response)
+		}
+		before, signingEnabled := s.tapeRegistryState()
+		if !signingEnabled {
+			*safe = false
+			return enc.Encode(response)
+		}
+		switch s.out.(type) {
+		case *bytes.Buffer, *os.File:
+			*safe = false
 			data, err := json.Marshal(response)
 			if err != nil {
 				return err
 			}
-			if s.tapeRegistry() != before {
-				// Re-encoding withholds stale wire events, including those marshaled
-				// before a later member of this response observed new material.
-				return enc.Encode(response)
+			// Keep the registry stable until the line is written. An internal
+			// deadline could cut the line in the middle of a slow pipe write.
+			written, err := s.writeFenced(before, append(data, '\n'))
+			if written || err != nil {
+				return err
 			}
-			_, err = s.out.Write(append(data, '\n'))
-			return err
 		}
+		// Unknown writers may call back into the registry during Write.
+		*safe = true
 		return enc.Encode(response)
 	}
 	writeErrors := make(chan error, 1)
 	writeAsync := func(response any) {
-		if err := write(response, false); err != nil {
+		if err := write(response, nil); err != nil {
 			select {
 			case writeErrors <- err:
 			default:
@@ -167,6 +177,7 @@ func (s *Server) Serve() error {
 			return l.err
 		}
 		hasWireEvents := false
+		safe := true
 		handle := func(data []byte, batch bool) map[string]any {
 			var r request
 			var result any
@@ -273,8 +284,9 @@ func (s *Server) Serve() error {
 							}
 							value, params = s.call(p.Name, p.Arguments)
 							if p.Name == "wire_events" && params == nil && value["error"] == nil {
-								result = wirePublication{value: value, initial: initial, current: s.tapeRegistry}
-								hasWireEvents = true
+								result = wirePublication{value: value, initial: initial, current: s.tapeRegistry, safe: &safe}
+							} else if (p.Name == "fault_set" || p.Name == "fault_clear") && params == nil && value["error"] == nil {
+								result = faultPublication{name: p.Name, value: value, initial: s.tapeRegistry(), current: s.tapeRegistry, safe: &safe}
 							}
 						}
 						if params != nil {
@@ -303,6 +315,10 @@ func (s *Server) Serve() error {
 			if code != 0 {
 				return rpcError(id, code, message, nil)
 			}
+			switch result.(type) {
+			case wirePublication, faultPublication:
+				hasWireEvents = true
+			}
 			return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
 		}
 		var response any
@@ -330,11 +346,36 @@ func (s *Server) Serve() error {
 			return nil
 		}
 		if response != nil {
-			if err := write(response, hasWireEvents); err != nil {
+			var guard *bool
+			if hasWireEvents {
+				guard = &safe
+			}
+			if err := write(response, guard); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func (s *Server) writeFenced(snapshot tapeRegistrySnapshot, data []byte) (bool, error) {
+	s.proxyMu.RLock()
+	defer s.proxyMu.RUnlock()
+	if s.proxyGeneration != snapshot.generation || s.p == nil || snapshot.registry == nil {
+		return false, nil
+	}
+	written := false
+	_, err := s.p.WithSigningRegistry(snapshot.registry, func() error {
+		var err error
+		written, err = snapshot.registry.WithRevision(snapshot.revision, func() error {
+			n, err := s.out.Write(data)
+			if err == nil && n != len(data) {
+				err = io.ErrShortWrite
+			}
+			return err
+		})
+		return err
+	})
+	return written, err
 }
 
 func rpcError(id json.RawMessage, code int, message string, data *paramError) map[string]any {
@@ -361,13 +402,74 @@ type wirePublication struct {
 	value   map[string]any
 	initial tapeRegistrySnapshot
 	current func() tapeRegistrySnapshot
+	safe    *bool
 }
 
 func (p wirePublication) MarshalJSON() ([]byte, error) {
 	if p.current() != p.initial {
 		return json.Marshal(toolResult("wire_events", fail("EVENTS_WITHHELD", "wire events changed before publication")))
 	}
-	return json.Marshal(toolResult("wire_events", p.value))
+	value := p.value
+	if p.safe != nil && *p.safe {
+		value = make(map[string]any, len(p.value))
+		for k, v := range p.value {
+			value[k] = v
+		}
+		events := make([]any, 0, len(p.value["events"].([]any)))
+		for _, event := range p.value["events"].([]any) {
+			item := event.(map[string]any)
+			safe := map[string]any{}
+			for k, v := range item {
+				switch k {
+				case "id", "seq", "conn_id", "frame_seq", "status", "http_status", "grpc_status", "latency_ms", "data_seq", "control_seq", "declared_bytes", "limit_bytes", "ts_ms", "replay_index", "committed_status", "applied":
+					switch v.(type) {
+					case float64, uint64, int, bool:
+						safe[k] = v
+					}
+				case "type":
+					switch v {
+					case "http_req", "ws_frame", "sse_event", "grpc_call", "tls_handshake_failed":
+						safe[k] = v
+					}
+				case "class", "replay_mode", "outcome", "original_outcome":
+					safe[k] = v
+				}
+			}
+			events = append(events, safe)
+		}
+		value["events"] = events
+	}
+	return json.Marshal(toolResult("wire_events", value))
+}
+
+type faultPublication struct {
+	name    string
+	value   map[string]any
+	initial tapeRegistrySnapshot
+	current func() tapeRegistrySnapshot
+	safe    *bool
+}
+
+func (p faultPublication) MarshalJSON() ([]byte, error) {
+	before := p.current()
+	value := make(map[string]any, len(p.value))
+	for k, v := range p.value {
+		value[k] = v
+	}
+	ids := []string{}
+	if before == p.initial && (p.safe == nil || !*p.safe) {
+		ids = append(ids, p.value["active_rule_ids"].([]string)...)
+		for i, id := range ids {
+			if proxy.UnsafeFaultLabel(before.registry, id) {
+				ids[i] = "[redacted]"
+			}
+		}
+		if p.current() != before {
+			ids = ids[:0]
+		}
+	}
+	value["active_rule_ids"] = ids
+	return json.Marshal(toolResult(p.name, value))
 }
 
 func toolResponse(id json.RawMessage, name string, value map[string]any) map[string]any {

@@ -24,6 +24,12 @@ func TestGD2415SocketIOPreview(t *testing.T) {
 			{`40/ns,{"token":"opaque"}`, ""},
 			{`42/ns,7["auth",{"token":"opaque"}]`, ""},
 			{`40/ns,{"token":"opaque","padding":"` + strings.Repeat("a", 80) + `"}`, ""},
+			{`40/ns?private_token=opaque,`, ""},
+			{`40/ns?private_token=REDACTED,`, ""},
+			{`40/ns?%70rivate_token=opaque,{"message":"ordinary"}`, ""},
+			{`40/ns?private_token=opaque&padding=` + strings.Repeat("a", 80) + `,`, ""},
+			{`40/ns?keep=ordinary,`, `40/ns?keep=ordinary,`},
+			{`40/ns?private_token=,`, `40/ns?private_token=,`},
 			{`40/ns,{"message":"ordinary"}`, `40/ns,{"message":"ordinary"}`},
 		} {
 			pumpPreviewFrame(t, p, previewFrame(t, tc.payload))

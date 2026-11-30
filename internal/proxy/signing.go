@@ -22,6 +22,16 @@ import (
 
 func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitive.Load() }
 
+// WithSigningRegistry fences replacement while publishing data screened by registry.
+func (p *Proxy) WithSigningRegistry(registry *signing.Sensitive, publish func() error) (bool, error) {
+	p.signingRegistryMu.RLock()
+	defer p.signingRegistryMu.RUnlock()
+	if p.signingSensitive.Load() != registry {
+		return false, nil
+	}
+	return true, publish()
+}
+
 // PublicFaultState projects a response through the fault-state telemetry filter.
 func (p *Proxy) PublicFaultState(state map[string]any) any {
 	registry := p.SigningSensitive()
@@ -216,6 +226,8 @@ func (p *Proxy) resetSigningRegistry() {
 }
 
 func (p *Proxy) installSigningRegistry(registry *signing.Sensitive) {
+	p.signingRegistryMu.Lock()
+	defer p.signingRegistryMu.Unlock()
 	if p.bus != nil {
 		p.bus.SetEventDataFilter(func(data json.RawMessage, metadata uint32) json.RawMessage {
 			return safeSigningEvent(registry, data, metadata)
@@ -289,7 +301,24 @@ func streamHasJSONCredential(text string) bool {
 func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 	// Labels are short words; only recognised compression headers are inflated, so
 	// ordinary IDs that happen to decode as Base64 are not mistaken for opaque data.
-	return value != "" && screenPreview(sensitive, max(bodyPreviewLimit, len(value)), false, false, true)(value)
+	if value == "" {
+		return false
+	}
+	screen := func(text string) bool {
+		return screenPreview(sensitive, max(bodyPreviewLimit, len(text)), false, false, true)(text)
+	}
+	if screen(value) {
+		return true
+	}
+	if strings.ContainsRune(value, '%') {
+		const maxEncodedLabel = 4 << 10
+		if len(value) > maxEncodedLabel {
+			return true
+		}
+		decoded, err := url.PathUnescape(value)
+		return err == nil && decoded != value && screen(decoded)
+	}
+	return false
 }
 
 // UnsafeMismatchValue screens decoded text and JSON members without probing compressed data.
@@ -407,8 +436,8 @@ func safeStreamPreview(sensitive *signing.Sensitive, preview string) bool {
 }
 
 func safeWebSocketPreview(sensitive *signing.Sensitive, preview string) bool {
-	return safeStreamPreviewWithJSON(sensitive, preview, true) &&
-		!streamHasJSONCredential(signing.SocketIOJSONPayload(preview))
+	payload, privateNamespace := signing.SocketIOJSONPayload(preview)
+	return !privateNamespace && safeStreamPreviewWithJSON(sensitive, preview, true) && !streamHasJSONCredential(payload)
 }
 
 func safeStreamPreviewWithJSON(sensitive *signing.Sensitive, preview string, jsonMembers bool) bool {

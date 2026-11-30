@@ -80,10 +80,11 @@ func TestGD2415WireBatchWithLateSigningKey(t *testing.T) {
 func TestGD2415FaultSummaryScreensEncodedIDs(t *testing.T) {
 	secret := "sk_" + "live_" + strings.Repeat("a", 24)
 	encoded := base64.StdEncoding.EncodeToString([]byte(secret))
-	cfg := fault.Config{Rules: []fault.Rule{{ID: encoded, Enabled: true}, {ID: "ordinary-rule", Enabled: true}}}
+	percentEncoded := strings.Join([]string{"g%68", "p_"}, "") + strings.Repeat("z", 36)
+	cfg := fault.Config{Rules: []fault.Rule{{ID: encoded, Enabled: true}, {ID: percentEncoded, Enabled: true}, {ID: "ordinary-rule", Enabled: true}}}
 	result := faultSummary(cfg, 0, nil)
 	ids := result["active_rule_ids"].([]string)
-	if ids[0] != "[redacted]" || ids[1] != "ordinary-rule" {
+	if ids[0] != "[redacted]" || ids[1] != "[redacted]" || ids[2] != "ordinary-rule" {
 		t.Fatalf("unexpected IDs: %q", ids)
 	}
 }

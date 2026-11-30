@@ -1149,8 +1149,35 @@ func (x *Exec) screenSigningTails(sensitive *signing.Sensitive) {
 	}
 }
 
+func unsafeTapePath(path string, sensitive *signing.Sensitive) bool {
+	if signing.MatchesCredential(path) {
+		return true
+	}
+	var scratch [3 << 10]byte
+	for candidate := range strings.FieldsFuncSeq(path, func(r rune) bool { return r == '/' || r == '\\' || r == '.' }) {
+		if len(candidate) > 4<<10 {
+			return true
+		}
+		encoding := base64.RawStdEncoding
+		if strings.ContainsAny(candidate, "-_") {
+			encoding = base64.RawURLEncoding
+		}
+		if strings.HasSuffix(candidate, "=") {
+			encoding = encoding.WithPadding(base64.StdPadding)
+		}
+		n, err := encoding.Decode(scratch[:], []byte(candidate))
+		if err == nil {
+			decoded := string(scratch[:n])
+			if signing.MatchesCredential(decoded) || sensitive != nil && sensitive.Matches(decoded) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
-	if signing.MatchesCredential(e.Tape) {
+	if unsafeTapePath(e.Tape, sensitive) {
 		e.Tape = "[redacted]"
 	}
 	if e.Exec != nil {

@@ -6,7 +6,11 @@ import (
 )
 
 func TestGD2415SocketIOExport(t *testing.T) {
-	for _, message := range []string{`40{"token":"opaque"}`, `40/ns,{"token":"opaque"}`, `42/ns,7["auth",{"token":"opaque"}]`} {
+	for _, message := range []string{
+		`40{"token":"opaque"}`, `40/ns,{"token":"opaque"}`, `42/ns,7["auth",{"token":"opaque"}]`,
+		`40/ns?private_token=opaque,`, `40/ns?%70rivate_token=opaque,{"message":"ordinary"}`,
+		`40/ns?private_token=REDACTED,`,
+	} {
 		input := Tape{Script: []Step{{WS: &WS{Messages: []string{message}}}}}
 		for _, redact := range []bool{false, true} {
 			_, err := PrepareExport(input, redact)
@@ -16,7 +20,7 @@ func TestGD2415SocketIOExport(t *testing.T) {
 			}
 		}
 	}
-	const ordinary = `40/ns,{"message":"ordinary"}`
+	const ordinary = `40/ns?keep=ordinary&private_token=,{"message":"ordinary"}`
 	input := Tape{Script: []Step{{WS: &WS{Messages: []string{ordinary}}}}}
 	out, err := PrepareExport(input, false)
 	if err != nil || out.Script[0].WS.Messages[0] != ordinary {

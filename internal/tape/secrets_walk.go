@@ -346,7 +346,11 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 		if err != nil {
 			return v, false, err
 		}
-		if payload := signing.SocketIOJSONPayload(message); payload != "" {
+		payload, privateNamespace := signing.SocketIOJSONPayload(message)
+		if privateNamespace {
+			return v, false, &ExportBlockedError{Kind: "credential_form", Field: path}
+		}
+		if payload != "" {
 			if err := checkJSONCredentialNames(payload, path, false, false, budget); err != nil {
 				return v, false, err
 			}
@@ -405,7 +409,7 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 		var x reflect.Value
 		var c bool
 		stored := base64Field(name) || storedBody && strings.EqualFold(name, "body")
-		if !stored && strings.HasSuffix(field, ".headers") && value.Kind() == reflect.String && name != "" {
+		if strings.HasSuffix(field, ".headers") && value.Kind() == reflect.String && name != "" && (!stored || signing.SensitiveHeader(name)) {
 			var clean string
 			clean, c, err = scanExportHeader(name, value.String(), field, redact, budget)
 			x = value
@@ -459,14 +463,14 @@ func credentialAssertionValue(name string, value reflect.Value, path bool) bool 
 		}
 		return false
 	}
-	if !signing.SensitiveQueryName(name) && !signing.SensitiveHeader(name) {
-		return false
-	}
 	for value.Kind() == reflect.Interface || value.Kind() == reflect.Pointer {
 		if value.IsNil() {
 			return false
 		}
 		value = value.Elem()
+	}
+	if !signing.SensitiveJSONMember(name, value.Interface()) {
+		return false
 	}
 	switch value.Kind() {
 	case reflect.String, reflect.Map, reflect.Slice, reflect.Array:

@@ -20,14 +20,21 @@ type tapeRegistrySnapshot struct {
 }
 
 func (s *Server) tapeRegistry() tapeRegistrySnapshot {
+	snapshot, _ := s.tapeRegistryState()
+	return snapshot
+}
+
+func (s *Server) tapeRegistryState() (tapeRegistrySnapshot, bool) {
 	s.proxyMu.RLock()
 	defer s.proxyMu.RUnlock()
 	snapshot := tapeRegistrySnapshot{generation: s.proxyGeneration}
-	if s.p != nil {
-		snapshot.registry = s.p.SigningSensitive()
-		_, snapshot.revision = snapshot.registry.State()
+	if s.p == nil {
+		return snapshot, false
 	}
-	return snapshot
+	snapshot.registry = s.p.SigningSensitive()
+	active, revision := snapshot.registry.State()
+	snapshot.revision = revision
+	return snapshot, active || s.p.SigningEnabled()
 }
 
 type tapeRunRegistry struct {

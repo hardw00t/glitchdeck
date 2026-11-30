@@ -41,6 +41,16 @@ func (s *Sensitive) State() (active bool, revision uint64) {
 	return len(s.secrets)+len(s.digests)+len(s.inheritedSecrets)+len(s.inheritedDigests) != 0 || s.secretOverflow || s.digestOverflow || s.inheritedDigestOverflow, s.revision
 }
 
+// WithRevision fences registry changes while publishing data screened at revision.
+func (s *Sensitive) WithRevision(revision uint64, publish func() error) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.revision != revision {
+		return false, nil
+	}
+	return true, publish()
+}
+
 // StartCapture rotates the export guard without changing the telemetry history's guard.
 func (s *Sensitive) StartCapture() *Sensitive {
 	s.mu.Lock()

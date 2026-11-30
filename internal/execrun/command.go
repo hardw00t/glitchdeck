@@ -11,6 +11,26 @@ func RedactCommand(command []string) []string {
 	return reportCommand(command)
 }
 
+func powershellHostOperand(param string) bool {
+	switch param {
+	case "wd", "of", "if", "ep", "ea", "configurationfile":
+		return true
+	}
+	for _, option := range [...]struct {
+		name string
+		min  int
+	}{
+		{"workingdirectory", 2}, {"configurationname", 6}, {"custompipename", 3},
+		{"windowstyle", 1}, {"outputformat", 1}, {"inputformat", 3}, {"executionpolicy", 2},
+		{"encodedarguments", 8}, {"settingsfile", 8},
+	} {
+		if len(param) >= option.min && strings.HasPrefix(option.name, param) {
+			return true
+		}
+	}
+	return false
+}
+
 func reportCommand(command []string) []string {
 	out := append([]string(nil), command...)
 	base := func(name string) string {
@@ -114,13 +134,37 @@ func reportCommand(command []string) []string {
 		}
 	}
 	if shellName == "powershell" || shellName == "pwsh" || shellName == "cmd" {
-		for i := programIndex + 1; i+1 < len(command); i++ {
+		for i := programIndex + 1; i < len(command); i++ {
 			arg := strings.ToLower(command[i])
-			if shellName != "cmd" && (arg == "-file" || arg == "-f") {
+			if shellName == "cmd" {
+				if strings.HasPrefix(arg, "/c") || strings.HasPrefix(arg, "/k") {
+					start := i + 1
+					if len(arg) > 2 {
+						start = i
+					}
+					for j := start; j < len(out); j++ {
+						out[j] = "[redacted]"
+					}
+					break
+				}
+				continue
+			}
+			if len(arg) < 2 || arg[0] != '-' && !(shellName == "powershell" && arg[0] == '/') {
+				continue
+			}
+			param := strings.TrimPrefix(arg[1:], "-")
+			if param == "" {
+				continue
+			}
+			if powershellHostOperand(param) {
+				i++
+				continue
+			}
+			if strings.HasPrefix("file", param) {
 				break
 			}
-			if (shellName == "cmd" && (arg == "/c" || arg == "/k")) ||
-				(shellName != "cmd" && (arg == "-command" || arg == "-c" || arg == "-encodedcommand" || arg == "-e" || arg == "-ec")) {
+			if param == "cwa" || param == "ec" || strings.HasPrefix("commandwithargs", param) ||
+				strings.HasPrefix("encodedcommand", param) {
 				for j := i + 1; j < len(out); j++ {
 					out[j] = "[redacted]"
 				}
@@ -161,15 +205,23 @@ func reportCommand(command []string) []string {
 		}
 		if curl && strings.HasPrefix(option, "--expand-") && (next == "" || uncertainCurl) {
 			option = "--" + strings.TrimPrefix(option, "--expand-")
-			headerName, header, attached := strings.Cut(option, "=")
-			if headerName == "--header" || headerName == "--proxy-header" {
-				operand := i
-				if !attached && i+1 < len(command) {
-					operand, header = i+1, command[i+1]
+			if option == "--x" || strings.HasPrefix(option, "--x=") {
+				option = "-" + option[2:]
+			}
+			name, operand, attached := strings.Cut(option, "=")
+			index := i
+			if !attached && i+1 < len(command) {
+				index, operand = i+1, command[i+1]
+			}
+			switch name {
+			case "--proxy", "-x", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname":
+				if strings.Contains(operand, "{{") || strings.Contains(operand, "@") {
+					out[index] = "[redacted]"
 				}
-				name, _, _ := strings.Cut(header, ":")
-				if strings.Contains(name, "{{") {
-					out[operand] = "[redacted]"
+			case "--header", "--proxy-header":
+				headerName, _, _ := strings.Cut(operand, ":")
+				if strings.Contains(headerName, "{{") {
+					out[index] = "[redacted]"
 				}
 			}
 		}

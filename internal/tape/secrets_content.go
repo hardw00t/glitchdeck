@@ -190,19 +190,7 @@ func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 			return unsupportedBody(field)
 		}
 		budget.remaining -= 2 * len(s)
-		var decodedBuilder strings.Builder
-		decodedBuilder.Grow(len(s))
-		for i := 0; i < len(s); i++ {
-			if s[i] == '%' && i+2 < len(s) {
-				if decoded, err := url.PathUnescape(s[i : i+3]); err == nil {
-					decodedBuilder.WriteString(decoded)
-					i += 2
-					continue
-				}
-			}
-			decodedBuilder.WriteByte(s[i])
-		}
-		decoded := decodedBuilder.String()
+		decoded := decodeSSEPercent(s)
 		if decoded != s {
 			if err := checkSSEPrivateKey(decoded, field, budget, depth+1); err != nil {
 				return err
@@ -234,6 +222,26 @@ func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 		}
 	}
 	return nil
+}
+
+func decodeSSEPercent(s string) string {
+	if decoded, err := url.PathUnescape(s); err == nil {
+		return decoded
+	}
+	// Decode valid escapes even when the value also contains literal percent signs.
+	var decoded strings.Builder
+	decoded.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if part, err := url.PathUnescape(s[i : i+3]); err == nil {
+				decoded.WriteString(part)
+				i += 2
+				continue
+			}
+		}
+		decoded.WriteByte(s[i])
+	}
+	return decoded.String()
 }
 
 func scanHeader(name, value, field string, redact bool, budget *scanBudget) (string, bool, error) {
@@ -749,8 +757,23 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			changed = changed || replaced
 			name, value, _ := strings.Cut(clean, ":")
 			if name == "id" || name == "event" {
-				if err := checkJSONCredentialNames(strings.TrimPrefix(value, " "), field, false, replaced, budget); err != nil {
-					return "", false, err
+				text := strings.TrimPrefix(value, " ")
+				for depth := 0; ; depth++ {
+					if err := checkJSONCredentialNames(text, field, false, replaced, budget); err != nil {
+						return "", false, err
+					}
+					if !strings.Contains(text, "%") {
+						break
+					}
+					if depth >= 8 || len(text) > budget.remaining/2 {
+						return "", false, unsupportedBody(field)
+					}
+					budget.remaining -= 2 * len(text)
+					decoded := decodeSSEPercent(text)
+					if decoded == text {
+						break
+					}
+					text = decoded
 				}
 			}
 			output.WriteString(bom)
