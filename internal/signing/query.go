@@ -67,8 +67,25 @@ func redactQueryParams(query string) string {
 // SensitiveQueryName reports whether a decoded query or form field name is credential-bearing.
 func SensitiveQueryName(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "apikey", "key", "code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "subscription-key", "x-goog-signature", "x-amz-signature":
+	case "api_key", "apikey", "key", "code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
 		return true
+	}
+	return false
+}
+
+// HasPlainFormCredential detects nonempty credential fields in text/plain form data.
+func HasPlainFormCredential(body string) bool {
+	body = strings.TrimPrefix(body, "\ufeff")
+	for body != "" {
+		end := strings.IndexAny(body, "\r\n")
+		if end < 0 {
+			end = len(body)
+		}
+		name, value, _ := strings.Cut(body[:end], "=")
+		if value != "" && SensitiveQueryName(name) {
+			return true
+		}
+		body = body[min(end+1, len(body)):]
 	}
 	return false
 }

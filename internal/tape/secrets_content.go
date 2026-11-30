@@ -332,7 +332,15 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
-	if media == "application/x-www-form-urlencoded" {
+	switch media {
+	case "text/plain":
+		if signing.HasPlainFormCredential(body) {
+			return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+		}
+	case "application/x-www-form-urlencoded":
+		if strings.ContainsRune(body, ';') {
+			return "", false, unsupportedBody(field)
+		}
 		for rest := body; rest != ""; {
 			part, next, _ := strings.Cut(rest, "&")
 			key, value, hasValue := strings.Cut(part, "=")

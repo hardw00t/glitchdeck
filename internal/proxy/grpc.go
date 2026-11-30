@@ -59,7 +59,7 @@ func grpcHeader(resp *http.Response, key string) string {
 }
 
 func unsafeGRPCMessage(sensitive *signing.Sensitive, message string) bool {
-	return message != "" && (signing.MatchesCredential(message) || sensitive.Matches(message))
+	return message != "" && !safeStreamPreview(sensitive, message)
 }
 
 func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code *int, source, message, kind, action, h2Error, ruleID string, applied bool, reqCount, respCount int, start time.Time, metadata uint32) {

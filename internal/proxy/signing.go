@@ -261,7 +261,7 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bo
 }
 
 func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText bool) bool {
-	if len(preview) >= bodyPreviewLimit {
+	if len(preview) >= bodyPreviewLimit || plainText && signing.HasPlainFormCredential(preview) {
 		return false
 	}
 	unsafe := previewScreen(sensitive, false)

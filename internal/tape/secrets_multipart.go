@@ -8,6 +8,8 @@ import (
 	"mime/quotedprintable"
 	"net/textproto"
 	"strings"
+
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func scanExportMultipart(body, media, boundary, field string, normalized *string, redact bool, depth int, budget *scanBudget) error {
@@ -114,6 +116,9 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			kind, params, err := mime.ParseMediaType(disposition)
 			if err != nil {
 				return blocked()
+			}
+			if media == "multipart/form-data" && kind == "form-data" && len(data) != 0 && signing.SensitiveQueryName(params["name"]) {
+				return &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
 			if media == "multipart/form-data" && kind == "form-data" && params["name"] == "_charset_" {
 				if charsetSeen {
