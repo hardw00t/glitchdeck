@@ -60,21 +60,36 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 	}
 	return func(ctx context.Context) map[string]any {
 		result := runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond, a.TapeYAML != nil)
-		if a.TapeYAML != nil && (tape.SensitiveLabel(liveRegistry, name) ||
-			p != nil && tape.SensitiveLabel(p.SigningSensitive(), name)) {
+		current := liveRegistry
+		if p != nil {
+			current = p.SigningSensitive()
+		}
+		unsafeLabel := func(label string) bool {
+			return tape.SensitiveLabel(liveRegistry, label) || current != liveRegistry && tape.SensitiveLabel(current, label)
+		}
+		if unsafeLabel(name) {
 			if _, ok := result["tape"]; ok {
 				result["tape"] = "[redacted]"
 			}
 		}
+		if assertions, ok := result["assertions"].([]any); ok {
+			for _, assertion := range assertions {
+				if item, ok := assertion.(map[string]any); ok {
+					if label, ok := item["name"].(string); ok && label != "[redacted]" && unsafeLabel(label) {
+						item["name"] = "[redacted]"
+					}
+				}
+			}
+		}
 		if target, ok := result["target"].(string); ok && target != "" && target != "demo" &&
-			(tape.SensitiveLabel(liveRegistry, target) || p != nil && tape.SensitiveLabel(p.SigningSensitive(), target)) {
+			unsafeLabel(target) {
 			result["target"] = "[redacted]"
 		}
 		return result
 	}, nil, nil
 }
 
-func runTape(ctx context.Context, t tape.Tape, name, override string, timeout time.Duration, inline bool) map[string]any {
+func runTape(ctx context.Context, t tape.Tape, name, override string, timeout time.Duration, _ bool) map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
@@ -115,7 +130,11 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 		if failures == nil {
 			failures = []string{}
 		}
-		assertions = append(assertions, map[string]any{"name": r.Name, "passed": ok, "failures": failures})
+		label := r.Name
+		if tape.SensitiveLabel(report.SigningSensitive(), label) {
+			label = "[redacted]"
+		}
+		assertions = append(assertions, map[string]any{"name": label, "passed": ok, "failures": failures})
 	}
 	code := 0
 	if failed > 0 {
@@ -133,7 +152,7 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 			screenedTarget = "[redacted]"
 		}
 	}
-	if inline && tape.SensitiveLabel(report.SigningSensitive(), name) {
+	if tape.SensitiveLabel(report.SigningSensitive(), name) {
 		name = "[redacted]"
 	}
 	return addDiagnostics(map[string]any{

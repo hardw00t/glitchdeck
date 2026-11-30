@@ -7,6 +7,11 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
+// RedactCommand returns the report-safe form of command without modifying it.
+func RedactCommand(command []string) []string {
+	return reportCommand(command)
+}
+
 func reportCommand(command []string) []string {
 	out := append([]string(nil), command...)
 	nameContains := func(name string, words ...string) bool {

@@ -13,7 +13,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
 
-// S9: clipped event and id fields must not survive active or late signing registration.
+// Clipped event and id fields must not survive publication or history reads.
 func TestSSEClippedFieldsSigning(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		for _, field := range []string{"event", "id"} {
@@ -34,18 +34,14 @@ func TestSSEClippedFieldsSigning(t *testing.T) {
 				input := field + ": " + long + "\ndata: ordinary\n\n"
 				p.relaySSE(context.Background(), httptest.NewRecorder(), strings.NewReader(input), nil, 1, 1, 0, time.Now(), "")
 				event := <-ch
-				assert := func(data json.RawMessage, protected bool) {
+				assert := func(data json.RawMessage) {
 					t.Helper()
 					var row map[string]any
 					if err := json.Unmarshal(data, &row); err != nil {
 						t.Fatal(err)
 					}
-					value, present := row[field]
-					if protected && present {
+					if _, present := row[field]; present {
 						t.Fatalf("clipped %s survived", field)
-					}
-					if !protected && value != strings.Repeat("x", 256) {
-						t.Fatalf("unsigned %s changed", field)
 					}
 					if row["preview"] != "ordinary" {
 						t.Fatal("preview changed")
@@ -58,12 +54,12 @@ func TestSSEClippedFieldsSigning(t *testing.T) {
 						t.Fatalf("unclipped %s removed", other)
 					}
 				}
-				assert(event.Data, active)
+				assert(event.Data)
 				if !active {
 					activate()
 				}
-				assert(bus.Filter(event).Data, true)
-				assert(bus.History(0)[0].Data, true)
+				assert(bus.Filter(event).Data)
+				assert(bus.History(0)[0].Data)
 			})
 		}
 	}

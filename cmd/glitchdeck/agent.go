@@ -541,49 +541,57 @@ func reportCommand(args []string) int {
 }
 
 func decodeImportedReport(data []byte, e *execrun.Envelope) error {
+	if err := json.Unmarshal(data, e); err != nil {
+		return err
+	}
+	if e.Exec != nil {
+		e.Exec.Cmd = execrun.RedactCommand(e.Exec.Cmd)
+	}
+	for key, count := range e.SigningSecretMissing {
+		if signing.MatchesCredential(key) {
+			delete(e.SigningSecretMissing, key)
+			e.SigningSecretMissing["[redacted]"] += count
+		}
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var imported any
 	if err := decoder.Decode(&imported); err != nil {
 		return err
 	}
-	// Let Unmarshal reject trailing data, and preserve the original input for clean reports.
-	if len(bytes.TrimSpace(data[decoder.InputOffset():])) == 0 {
-		if screened, changed := screenImportedReport(imported); changed {
-			var err error
-			data, err = json.Marshal(screened)
-			if err != nil {
-				return err
-			}
-		}
+	data, err = json.Marshal(screenImportedReport(imported))
+	if err != nil {
+		return err
 	}
+	*e = execrun.Envelope{}
 	return json.Unmarshal(data, e)
 }
 
-func screenImportedReport(value any) (any, bool) {
+func screenImportedReport(value any) any {
 	const redacted = "[redacted]"
-	changed := false
 	switch value := value.(type) {
 	case string:
 		if signing.MatchesCredential(value) {
-			return redacted, true
+			return redacted
 		}
 	case []any:
 		for i, item := range value {
-			if screened, dirty := screenImportedReport(item); dirty {
-				value[i], changed = screened, true
-			}
+			value[i] = screenImportedReport(item)
 		}
 	case map[string]any:
 		var hidden any
 		var hiddenCount int
 		for key, item := range value {
-			screened, dirty := screenImportedReport(item)
+			screened := screenImportedReport(item)
 			if signing.MatchesCredential(key) {
 				delete(value, key)
-				hidden, hiddenCount, changed = screened, hiddenCount+1, true
-			} else if dirty {
-				value[key], changed = screened, true
+				hidden, hiddenCount = screened, hiddenCount+1
+			} else {
+				value[key] = screened
 			}
 		}
 		if _, exists := value[redacted]; !exists && hiddenCount > 0 {
@@ -593,7 +601,7 @@ func screenImportedReport(value any) (any, bool) {
 			value[redacted] = hidden
 		}
 	}
-	return value, changed
+	return value
 }
 
 func reportDetails(e execrun.Envelope) []string {

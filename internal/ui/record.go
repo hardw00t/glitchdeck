@@ -609,7 +609,7 @@ func sanitizeRedirects(values []string) []string {
 				value += "#" + fragment
 			}
 		}
-		clean = append(clean, RedactQuery(value))
+		clean = append(clean, signing.RedactURL(value))
 	}
 	return clean
 }

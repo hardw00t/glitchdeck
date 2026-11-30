@@ -43,7 +43,9 @@ var standardBase64 = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", 
 func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 	var scratch [256]byte
 	buf := scratch[:]
-	scanToken := func(token string) error {
+	joinedUTF16 := false
+	scanToken := func(token string, firstFoldedPart bool) error {
+		folded := strings.ContainsAny(token, " \t\r\n\f")
 		if len(token) < 3 && b.sensitive == nil {
 			return nil
 		}
@@ -89,12 +91,29 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 				}
 			}
 			if strings.HasPrefix(decoded, "\xff\xfe") || strings.HasPrefix(decoded, "\xfe\xff") {
-				text, _, err := textScanView(decoded, nil, field, b)
+				if offset == 0 && firstFoldedPart && joinedUTF16 {
+					// This prefix was already checked as part of the complete document.
+					continue
+				}
+				if depth >= 8 || len(decoded) > maxCassetteBody {
+					return unsupportedBody(field)
+				}
+				class, err := classifyExportBody(decoded, "", "", "", "", field, b, false, false)
 				if err != nil {
 					return err
 				}
-				if _, _, err := scanTextDepth(text, field, false, depth+1, b); err != nil {
+				if looksLikeXML(class.text) {
+					class.media = "application/xml"
+				}
+				previousDepth := b.minDepth
+				b.minDepth = depth + 1
+				_, _, err = scanClassifiedBody(class, decoded, field, false, depth+1, b)
+				b.minDepth = previousDepth
+				if err != nil {
 					return err
+				}
+				if offset == 0 && folded && len(part) == len(token) {
+					joinedUTF16 = true
 				}
 				continue
 			}
@@ -154,15 +173,18 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 			}
 		}
 		token := s[start:last]
+		joinedUTF16 = false
 		start = end
-		if err := scanToken(token); err != nil {
+		if err := scanToken(token, false); err != nil {
 			return err
 		}
 		if strings.ContainsAny(token, " \t\r\n\f") {
+			first := true
 			for part := range strings.FieldsSeq(token) {
-				if err := scanToken(part); err != nil {
+				if err := scanToken(part, first); err != nil {
 					return err
 				}
+				first = false
 			}
 		}
 	}

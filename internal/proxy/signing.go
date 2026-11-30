@@ -25,15 +25,12 @@ func (p *Proxy) SigningSensitive() *signing.Sensitive { return p.signingSensitiv
 // PublicFaultState projects a response through the fault-state telemetry filter.
 func (p *Proxy) PublicFaultState(state map[string]any) any {
 	registry := p.SigningSensitive()
-	active, revision := registry.State()
-	if !active {
-		return state
-	}
+	_, revision := registry.State()
 	data, err := json.Marshal(state)
 	if err != nil {
 		return json.RawMessage("{}")
 	}
-	screened := safeSigningEvent(registry, data, 0)
+	screened := safeSigningEvent(registry, data, previewMetadataFaultState)
 	if _, current := registry.State(); current != revision || p.SigningSensitive() != registry {
 		return json.RawMessage("{}")
 	}
@@ -156,6 +153,7 @@ const (
 	previewMetadataSSEIDClipped              = previewMetadataSSEEventClipped << 1
 	previewMetadataPlainText                 = previewMetadataSSEIDClipped << 1
 	previewMetadataGRPC                      = previewMetadataPlainText << 1
+	previewMetadataFaultState                = previewMetadataGRPC << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
@@ -263,11 +261,11 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	if len(preview) >= bodyPreviewLimit {
 		return false
 	}
-	unsafe := previewScreen(sensitive)
+	unsafe := previewScreen(sensitive, false)
 	return safePreview(preview, unsafe, plainText) && (!form || safeFormComponents(preview, true, unsafe))
 }
 
-func previewScreen(sensitive *signing.Sensitive) func(string) bool {
+func previewScreen(sensitive *signing.Sensitive, stream bool) func(string) bool {
 	remaining := 8 * bodyPreviewLimit
 	// Folded runs and standalone words each get one bounded lexical pass.
 	standalone := 5 * bodyPreviewLimit
@@ -304,6 +302,9 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 					continue
 				}
 				data := string(decoded[:n])
+				if stream && (strings.HasPrefix(data, "\xff\xfe") || strings.HasPrefix(data, "\xfe\xff")) {
+					return true
+				}
 				if sensitive.Matches(data) || signing.MatchesCredential(data) {
 					return true
 				}
@@ -345,11 +346,11 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 	return func(text string) bool { return screen(text, 0) }
 }
 
-func safeWSPreview(sensitive *signing.Sensitive, preview string) bool {
-	if len(preview) >= bodyPreviewLimit {
+func safeStreamPreview(sensitive *signing.Sensitive, preview string) bool {
+	if len(preview) > bodyPreviewLimit {
 		return false
 	}
-	unsafe := previewScreen(sensitive)
+	unsafe := previewScreen(sensitive, true)
 	return safePreview(preview, func(text string) bool {
 		if strings.ContainsRune(text, '%') {
 			if decoded, err := url.PathUnescape(text); err != nil || decoded != text && unsafe(decoded) {
@@ -384,10 +385,22 @@ func safePreview(preview string, unsafe func(string) bool, plainText bool) bool 
 
 // The caller has already bounded the preview length.
 func safeEmbeddedPreviewStrings(preview string, unsafe func(string) bool) bool {
+	if !strings.ContainsRune(preview, '"') {
+		// Literal backslashes in plain text, such as Windows paths, are not necessarily escapes.
+		for i := 0; i+1 < len(preview); i++ {
+			if preview[i] == '\\' && strings.ContainsRune(`"\/bfnrtu`, rune(preview[i+1])) {
+				return false
+			}
+		}
+		return true
+	}
 	for {
 		start := strings.IndexByte(preview, '"')
 		if start < 0 {
-			return true
+			return !strings.ContainsRune(preview, '\\')
+		}
+		if strings.ContainsRune(preview[:start], '\\') {
+			return false
 		}
 		decoder := json.NewDecoder(strings.NewReader(preview[start:]))
 		var text string
@@ -413,7 +426,8 @@ func safePreviewJSON(preview string, unsafe func(string) bool) bool {
 }
 
 func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint32) json.RawMessage {
-	protected := sensitive.Active() || metadata&previewMetadataProtected != 0
+	faultState := metadata&previewMetadataFaultState != 0
+	protected := faultState || sensitive.Active() || metadata&previewMetadataProtected != 0
 	if !protected && metadata&(previewMetadataSSE|previewMetadataWS) == 0 &&
 		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) {
 		return data
@@ -442,11 +456,23 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 			changed = true
 		}
 	}
+	if protected && metadata&previewMetadataGRPC != 0 {
+		if fields, ok := event.(map[string]any); ok {
+			service, _ := fields["service"].(string)
+			method, _ := fields["method"].(string)
+			path := (&url.URL{Path: "/" + service + "/" + method}).EscapedPath()
+			if (service != "" || method != "") && (sensitive.UnsafeRequestURI(path) ||
+				sensitive.UnsafeRequestURI(service) || sensitive.UnsafeRequestURI(method)) {
+				fields["service"], fields["method"] = "", ""
+				changed = true
+			}
+		}
+	}
 	var scrub func(any) any
 	scrub = func(value any) any {
 		switch v := value.(type) {
 		case string:
-			if sensitive.Matches(v) {
+			if sensitive.Matches(v) || faultState && signing.MatchesCredential(v) {
 				changed = true
 				return nil
 			}
@@ -457,7 +483,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 			}
 		case map[string]any:
 			for key, item := range v {
-				if protected && sensitive.Matches(key) {
+				if protected && (sensitive.Matches(key) || faultState && signing.MatchesCredential(key)) {
 					changed = true
 					delete(v, key)
 				} else if text, ok := item.(string); key == "body_snippet" && ok {
@@ -477,21 +503,22 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 						changed = true
 						v[key] = path
 					}
-				} else if protected && metadata&previewMetadataGRPC != 0 && ok && text != "" &&
-					(key == "service" || key == "method") && sensitive.UnsafeRequestURI(text) {
-					changed = true
-					v[key] = ""
-				} else if protected && metadata&previewMetadataSSE != 0 &&
-					(key == "event" && metadata&previewMetadataSSEEventClipped != 0 ||
-						key == "id" && metadata&previewMetadataSSEIDClipped != 0) {
-					changed = true
-					delete(v, key)
-				} else if key == "preview" && ok && metadata&previewMetadataSSE != 0 &&
-					(metadata&previewMetadataSSEClipped != 0 || !safeBodyPreview(sensitive, text, false)) {
-					changed = true
-					delete(v, key)
+				} else if metadata&previewMetadataGRPC != 0 && ok && text == "" && (key == "service" || key == "method") {
+					continue
+				} else if metadata&previewMetadataSSE != 0 && (key == "event" || key == "id" || key == "preview") {
+					clipped := previewMetadataSSEClipped
+					switch key {
+					case "event":
+						clipped = previewMetadataSSEEventClipped
+					case "id":
+						clipped = previewMetadataSSEIDClipped
+					}
+					if metadata&clipped != 0 || ok && !safeStreamPreview(sensitive, text) {
+						changed = true
+						delete(v, key)
+					}
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
-					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeWSPreview(sensitive, text)) {
+					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeStreamPreview(sensitive, text)) {
 						changed = true
 						delete(v, key)
 					}

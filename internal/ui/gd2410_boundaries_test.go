@@ -35,6 +35,31 @@ func TestGD2410StateTargetAuthority(t *testing.T) {
 	}
 }
 
+func TestGD2410StateScreensCredentialPatterns(t *testing.T) {
+	target, _ := proxy.ParseTarget("http://127.0.0.1:3000")
+	token := "gh" + "p_" + strings.Repeat("Z", 36)
+	bus := telemetry.New()
+	p := proxy.New(target, fault.Config{Rules: []fault.Rule{{
+		ID: "fixture", Match: fault.Match{PathPrefix: "/" + token},
+		Fault: fault.Fault{Type: "delay", Params: map[string]any{token: "otherwise safe", "safe": "retained"}},
+	}}}, bus)
+	t.Cleanup(p.Close)
+	h := New(p, bus, Options{Target: target.String()})
+	t.Setenv("GD2410_RULE_FIXTURE", "fixture-"+strings.Repeat("k", 24))
+	for _, active := range []bool{false, true} {
+		if active {
+			(signing.Config{SecretEnv: "GD2410_RULE_FIXTURE"}).ObserveSecret(p.SigningSensitive())
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+		req.Host, req.RemoteAddr = "127.0.0.1", "127.0.0.1:1234"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != 200 || strings.Contains(w.Body.String(), token) || !strings.Contains(w.Body.String(), `"safe":"retained"`) {
+			t.Errorf("incorrect state rule screening (active=%t)", active)
+		}
+	}
+}
+
 func TestGD2410RecordingDropsSubscriptionKey(t *testing.T) {
 	target, _ := proxy.ParseTarget("http://127.0.0.1:3000")
 	p := proxy.New(target, fault.Config{}, telemetry.New())
@@ -63,8 +88,8 @@ func TestGD2410RecordingDropsSubscriptionKey(t *testing.T) {
 func TestGD2410RecordedPathRedactsClientSecret(t *testing.T) {
 	var r recorder
 	r.start(0, 0, fault.Config{})
-	r.request(proxy.Record{Seq: 1, Method: "GET", Path: "/?client_secret=" + "fake-query" + "#client_secret=" + "fake-fragment"})
-	if got := r.entries[0].http.Path; got != "/?client_secret=REDACTED#client_secret=REDACTED" {
-		t.Fatal("recorded path did not redact both client secret values")
+	r.request(proxy.Record{Seq: 1, Method: "GET", Path: "/?client_secret=" + "fake-query" + "#" + "fake-suffix"})
+	if got := r.entries[0].http.Path; got != "/?client_secret=REDACTED" {
+		t.Fatal("recorded path retained a suffix after a raw hash in a query value")
 	}
 }

@@ -5,21 +5,22 @@ import (
 	"strings"
 )
 
-// RedactQuery removes credential parameters in the query and fragment without normalizing the URI.
-func RedactQuery(raw string) string {
+// RedactURL removes credential parameters from a URL's query and fragment.
+func RedactURL(raw string) string {
 	target, fragment, hasFragment := strings.Cut(raw, "#")
-	clean := redactURLQuery(target)
+	clean := RedactQuery(target)
 	if !hasFragment {
 		return clean
 	}
-	cleanFragment := redactURLQuery(redactQueryParams(fragment))
+	cleanFragment := RedactQuery(redactQueryParams(fragment))
 	if clean == target && cleanFragment == fragment {
 		return raw
 	}
 	return clean + "#" + cleanFragment
 }
 
-func redactURLQuery(raw string) string {
+// RedactQuery removes credential parameters from a wire request target without normalizing it.
+func RedactQuery(raw string) string {
 	base, query, ok := strings.Cut(raw, "?")
 	if !ok {
 		return raw
@@ -65,7 +66,7 @@ func redactQueryParams(query string) string {
 
 func sensitiveQueryName(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "apikey", "key", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret":
+	case "api_key", "apikey", "key", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "subscription-key":
 		return true
 	}
 	return false

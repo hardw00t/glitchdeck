@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hardw00t/glitchdeck/internal/execrun"
 )
 
 func TestGD2410ImportedReportCredentialScreening(t *testing.T) {
@@ -55,5 +57,45 @@ func TestGD2410ImportedReportCredentialScreening(t *testing.T) {
 	}
 	if strings.Contains(string(text), secret) {
 		t.Fatal("summary exposed credential")
+	}
+}
+
+func TestGD2410ImportedReportTypedAliasesAndCommand(t *testing.T) {
+	secret := "gh" + "p_" + strings.Repeat("b", 36)
+	password := "ordinary" + "-password"
+	raw := `{"tape":"` + secret + `","tape":null,"diff":["` + secret + `"],"DIFF":["clean"],"exec":{"cmd":["curl","--user","name:` + password + `"]},"EXEC":{"stdout_tail":"` + secret + `"},"signing_secret_missing":{"` + secret + `":2,"[redacted]":3,"` + "gh" + "p_" + strings.Repeat("c", 36) + `":4}}`
+	var e execrun.Envelope
+	if err := decodeImportedReport([]byte(raw), &e); err != nil {
+		t.Fatal(err)
+	}
+	output, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(output), secret) || strings.Contains(string(output), password) {
+		t.Fatalf("import exposed credential: %s", output)
+	}
+	if e.Tape != "[redacted]" {
+		t.Fatal("duplicate tape members bypassed screening")
+	}
+	if e.SigningSecretMissing["[redacted]"] != 9 || len(e.SigningSecretMissing) != 1 {
+		t.Fatalf("missing counts lost: %#v", e.SigningSecretMissing)
+	}
+	if e.Exec == nil || len(e.Exec.Cmd) != 3 || e.Exec.Cmd[2] != "[redacted]" {
+		t.Fatalf("command not screened: %#v", e.Exec)
+	}
+	if len(e.Diff) != 1 || e.Diff[0] != "clean" {
+		t.Fatalf("typed duplicate semantics changed: %#v", e.Diff)
+	}
+}
+
+func TestGD2410ImportedReportClean(t *testing.T) {
+	var e execrun.Envelope
+	err := decodeImportedReport([]byte(`{"exec":{"cmd":["curl","--user-agent","client"]},"signing_secret_missing":{"NAME":2},"diff":["clean"]}`), &e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Exec == nil || len(e.Exec.Cmd) != 3 || e.Exec.Cmd[2] != "client" || e.SigningSecretMissing["NAME"] != 2 || len(e.Diff) != 1 || e.Diff[0] != "clean" {
+		t.Fatalf("clean report changed: %#v", e)
 	}
 }
