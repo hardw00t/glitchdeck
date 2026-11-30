@@ -240,11 +240,14 @@ func safeFormComponents(preview string, changedOnly bool, unsafe func(string) bo
 			return false
 		}
 		name, value, _ := strings.Cut(field, "=")
-		for _, part := range []string{name, value} {
-			decoded, err := url.QueryUnescape(part)
-			if err != nil || (!changedOnly || decoded != part) && unsafe(decoded) {
-				return false
-			}
+		decodedName, err := url.QueryUnescape(name)
+		if err != nil || value != "" && signing.SensitiveQueryName(decodedName) ||
+			(!changedOnly || decodedName != name) && unsafe(decodedName) {
+			return false
+		}
+		decodedValue, err := url.QueryUnescape(value)
+		if err != nil || (!changedOnly || decodedValue != value) && unsafe(decodedValue) {
+			return false
 		}
 	}
 	return true
@@ -262,7 +265,7 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 		return false
 	}
 	unsafe := previewScreen(sensitive, false)
-	return safePreview(preview, unsafe, plainText) && (!form || safeFormComponents(preview, true, unsafe))
+	return (!form || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
 }
 
 func previewScreen(sensitive *signing.Sensitive, stream bool) func(string) bool {
@@ -428,7 +431,7 @@ func safePreviewJSON(preview string, unsafe func(string) bool) bool {
 func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metadata uint32) json.RawMessage {
 	faultState := metadata&previewMetadataFaultState != 0
 	protected := faultState || sensitive.Active() || metadata&previewMetadataProtected != 0
-	if !protected && metadata&(previewMetadataSSE|previewMetadataWS) == 0 &&
+	if !protected && metadata&(previewMetadataSSE|previewMetadataWS|previewMetadataGRPC) == 0 &&
 		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) {
 		return data
 	}
@@ -502,6 +505,11 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 					if path != text {
 						changed = true
 						v[key] = path
+					}
+				} else if metadata&previewMetadataGRPC != 0 && ok && key == "grpc_message" {
+					if unsafeGRPCMessage(sensitive, text) {
+						changed = true
+						delete(v, key)
 					}
 				} else if metadata&previewMetadataGRPC != 0 && ok && text == "" && (key == "service" || key == "method") {
 					continue

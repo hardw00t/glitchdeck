@@ -332,6 +332,24 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
+	if media == "application/x-www-form-urlencoded" {
+		for rest := body; rest != ""; {
+			part, next, _ := strings.Cut(rest, "&")
+			key, value, hasValue := strings.Cut(part, "=")
+			if decoded, err := url.QueryUnescape(key); err == nil && hasValue && value != "" &&
+				!(budget.generatedMarkers && value == "REDACTED") && signing.SensitiveQueryName(decoded) {
+				if redact {
+					clean, changed, err := scanTextDepth(value, field+".form", true, 1, budget)
+					if err == nil && changed && clean == "REDACTED" {
+						rest = next
+						continue
+					}
+				}
+				return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
+			rest = next
+		}
+	}
 	if budget.protectSigning {
 		xmlMedia := xmlMarkupMedia(media)
 		xmlEntity := (xmlMedia || looksLikeXML(body)) &&

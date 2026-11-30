@@ -26,11 +26,12 @@ func (e *ExportBlockedError) Error() string {
 }
 
 type scanBudget struct {
-	remaining      int
-	sensitive      *signing.Sensitive
-	protectSigning bool
-	inflater       boundedinflate.Decoder
-	minDepth       int
+	remaining        int
+	sensitive        *signing.Sensitive
+	protectSigning   bool
+	generatedMarkers bool
+	inflater         boundedinflate.Decoder
+	minDepth         int
 }
 
 func base64Byte(c byte) bool {
@@ -277,7 +278,7 @@ func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, b
 	if active {
 		sensitive = t.signingSensitive
 	}
-	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive, protectSigning: active || t.HasSigning()}
+	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive, protectSigning: active || t.HasSigning(), generatedMarkers: t.exportGeneratedMarkers}
 	v, changed, err := scan(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
 	redacted := err != nil && redact
 	if redacted {
@@ -296,6 +297,7 @@ func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, b
 	if redacted {
 		out.Redacted = true
 		out.exportGeneratedMarkers = true
+		budget.generatedMarkers = true
 		if _, _, err := scanValue(reflect.ValueOf(out), "$", false, true, &budget); err != nil {
 			return Tape{}, err
 		}

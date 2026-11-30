@@ -58,15 +58,23 @@ func grpcHeader(resp *http.Response, key string) string {
 	return resp.Header.Get(key)
 }
 
+func unsafeGRPCMessage(sensitive *signing.Sensitive, message string) bool {
+	return message != "" && (signing.MatchesCredential(message) || sensitive.Matches(message))
+}
+
 func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code *int, source, message, kind, action, h2Error, ruleID string, applied bool, reqCount, respCount int, start time.Time, metadata uint32) {
 	var service, method string
-	if !p.SigningSensitive().UnsafeRequestURI(signing.RedactQuery(r.URL.RequestURI())) {
+	sensitive := p.SigningSensitive()
+	if !sensitive.UnsafeRequestURI(signing.RedactQuery(r.URL.RequestURI())) {
 		service, method, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	}
 	deadline, _ := grpcwire.ParseTimeout(r.Header.Get("Grpc-Timeout"))
 	name := ""
 	if code != nil {
 		name = grpcwire.Code(*code).String()
+	}
+	if unsafeGRPCMessage(sensitive, message) {
+		message = ""
 	}
 	p.publishWithMetadata(gen, "grpc_call", map[string]any{
 		"seq": seq, "stream_id": streamFrom(r.Context()), "ts_ms": start.UnixMilli(), "service": service, "method": method,

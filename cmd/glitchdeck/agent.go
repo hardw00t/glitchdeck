@@ -81,9 +81,7 @@ func execCommand(args []string) int {
 		options = args[:sep]
 	}
 	recordRequested := requestsMode(f, options, "record")
-	if wantJSON || recordRequested {
-		f.SetOutput(io.Discard)
-	}
+	f.SetOutput(io.Discard)
 	if showCommandHelp(f, args, execUsage) {
 		return 0
 	}
@@ -193,6 +191,9 @@ func execCommand(args []string) int {
 	if usageErr == nil {
 		recordRequested = o.Mode == "record"
 	}
+	if usageErr != nil {
+		usageErr = errors.New(execUsage)
+	}
 	legacyReport = o.Mode == "passthrough" && o.TapeOut == "" &&
 		(usageErr == nil || !recordRequested && !requestsMode(f, options, "replay"))
 	if usageErr == nil && (*path == "" || f.NArg() != 0 || sep+1 == len(args) || o.Timeout <= 0 || o.Grace <= 0) {
@@ -285,10 +286,11 @@ func execCommand(args []string) int {
 	}
 	t, err := tape.Decode(file)
 	_ = file.Close()
-	if err != nil && strings.HasPrefix(err.Error(), "incomplete tape:") {
-		err = errors.New("invalid tape: [redacted]")
-	}
 	if err != nil {
+		err = tape.DecoderDiagnostic(err)
+		if strings.HasPrefix(err.Error(), "incomplete tape:") {
+			err = errors.New("invalid tape: [redacted]")
+		}
 		return fail("TAPE_INVALID", err)
 	}
 	registryReady = true

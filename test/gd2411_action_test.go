@@ -37,10 +37,10 @@ func TestGD2411ActionIsolatesReleaseResolution(t *testing.T) {
 	workspace, runnerTemp := t.TempDir(), t.TempDir()
 	for name, content := range map[string]string{
 		"curl": `#!/bin/sh
-case " $* " in
-    *" -H Authorization: Bearer test-$INPUT_VERSION "*) ;;
-    *) echo 'release fetch lost authentication' >&2; exit 1 ;;
-esac
+IFS= read -r header
+if [ "$header" != "Authorization: Bearer test-$INPUT_VERSION" ]; then
+    echo 'release fetch lost authentication' >&2; exit 1
+fi
 while [ "$1" != -o ]; do shift; done
 if [ "$INPUT_VERSION" = latest ]; then
     printf '%s' '{"tag_name":"v2.4.11"}' > "$2"

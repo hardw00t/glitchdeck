@@ -23,7 +23,7 @@ func TestLegacyUsageFailureRefreshesReport(t *testing.T) {
 		{"test-parse", "USAGE", "usage: glitchdeck test [flags] tape.yaml", []string{"test", input, "--report", report, "--json", "--unknown"}},
 		{"test-missing-tape", "USAGE", "usage: glitchdeck test [flags] tape.yaml", []string{"test", "--report", report, "--json"}},
 		{"exec-timeout", "USAGE_ERROR", "expected --tape, positive timeout and grace, and -- <command>", []string{"exec", "--tape", input, "--report", report, "--json", "--timeout", "0", "--", "unused"}},
-		{"exec-parse", "USAGE_ERROR", "flag provided but not defined: -unknown", []string{"exec", "--tape", input, "--report", report, "--json", "--unknown", "--", "unused"}},
+		{"exec-parse", "USAGE_ERROR", "usage: glitchdeck exec --tape <file> [flags] -- <command> [args...]", []string{"exec", "--tape", input, "--report", report, "--json", "--unknown", "--", "unused"}},
 		{"exec-missing-tape", "USAGE_ERROR", "expected --tape, positive timeout and grace, and -- <command>", []string{"exec", "--report", report, "--json", "--", "unused"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

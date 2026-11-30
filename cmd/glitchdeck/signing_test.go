@@ -88,8 +88,12 @@ func TestStripeSigningRejectedByCommands(t *testing.T) {
 		}
 		for _, args := range [][]string{{"validate", file}, {"test", "--json", file}, {"exec", "--json", "--tape", file, "--", "true"}} {
 			code, out := launchOutput(t, args...)
-			if code != 2 || !strings.Contains(out, tc.path) || strings.Contains(out, secret) {
-				t.Errorf("%s did not safely reject signing at %s (exit %d)", args[0], tc.path, code)
+			want := tc.path
+			if args[0] == "exec" {
+				want = "invalid tape: [redacted]"
+			}
+			if code != 2 || !strings.Contains(out, want) || strings.Contains(out, secret) {
+				t.Errorf("%s did not safely reject invalid signing (exit %d)", args[0], code)
 			}
 		}
 	}

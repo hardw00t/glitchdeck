@@ -403,9 +403,7 @@ func serve(args []string, isDemo bool) int {
 	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	wantJSON := cli.JSONRequested(args)
-	if wantJSON {
-		f.SetOutput(io.Discard)
-	}
+	f.SetOutput(io.Discard)
 	fail := func(machine string, err error) int {
 		if wantJSON {
 			cli.Error(os.Stderr, machine, err, 2)
@@ -439,7 +437,7 @@ func serve(args []string, isDemo bool) int {
 		return 0
 	}
 	if err := f.Parse(args); err != nil {
-		return fail("usage", err)
+		return fail("usage", errors.New("usage: glitchdeck "+name+" [flags]"))
 	}
 	if f.NArg() != 0 || *sseMax < 0 || (*alpn != "" && *alpn != "h1" && *alpn != "h2") || (*h2tap != "on" && *h2tap != "off") {
 		return fail("usage", errors.New("unexpected argument or invalid protocol option"))
