@@ -18,7 +18,6 @@ func TestGD2414CaptureOmitsFastlyAndJFrogKeys(t *testing.T) {
 	if len(captured) != 1 || captured["X-Ordinary"] != "keep" {
 		t.Error("capture leaked vendor credentials or lost an ordinary header")
 	}
-	//lint:ignore SA1008 the non-canonical header keys are deliberate
 	if len(headers) != 3 || headers["FASTLY-key"][0] != secret || headers["X-JFROG-Art-API"][0] != secret {
 		t.Error("capture changed the original headers")
 	}

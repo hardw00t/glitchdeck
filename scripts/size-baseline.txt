@@ -29,10 +29,8 @@ github.com/hardw00t/glitchdeck/internal/proxy filterReplayLocation
 github.com/hardw00t/glitchdeck/internal/proxy passthroughParts
 github.com/hardw00t/glitchdeck/internal/proxy safeInspectorMedia
 github.com/hardw00t/glitchdeck/internal/proxy safeSigningEvent
-github.com/hardw00t/glitchdeck/internal/proxy screenPreview
 github.com/hardw00t/glitchdeck/internal/signing (*Sensitive).RetainMatchingFrom
 github.com/hardw00t/glitchdeck/internal/signing (*Sensitive).UnsafeRequestURI
-github.com/hardw00t/glitchdeck/internal/tape (*assertionDiagnostics).compare
 github.com/hardw00t/glitchdeck/internal/tape (*scanBudget).checkSigningBase64
 github.com/hardw00t/glitchdeck/internal/tape (Tape).CassetteUpstream
 github.com/hardw00t/glitchdeck/internal/tape checkSigning
