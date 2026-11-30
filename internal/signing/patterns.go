@@ -46,7 +46,7 @@ var CredentialPatterns = []credentialPattern{
 	{"basic_auth", regexp.MustCompile(`(?im)(?:^|[^!#$%&'*+.^_\x60|~A-Za-z0-9\r\n-])(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?|[A-Za-z0-9+/]{4})(?:$|[^A-Za-z0-9+/=_-])`), []string{":"}},
 }
 
-var bearerHeader = regexp.MustCompile(`(?im)(?:^|[^!#$%&'*+.^_\x60|~A-Za-z0-9\r\n-])(?:Proxy-)?Authorization:[ \t]*Bearer[ \t]+[^ \t\r\n]+`)
+var bearerHeader = regexp.MustCompile(`(?im)(?:^|\r|[^!#$%&'*+.^_\x60|~A-Za-z0-9\r\n-])(?:Proxy-)?Authorization:[ \t]*Bearer[ \t]+[^ \t\r\n]+`)
 
 // MatchesBearerHeader identifies a Bearer credential in retained terminal text.
 func MatchesBearerHeader(text string) bool {

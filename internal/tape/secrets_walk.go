@@ -190,7 +190,15 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 		headers := v.Field(headerField.Index[0]).Interface().(map[string]string)
 		flagged := v.FieldByName("UnscannableEncoding").Bool()
 		if value != "" || encoding != "" || flagged {
+			if !cassette {
+				target := v.FieldByName("URL").String()
+				if target == "" {
+					target = v.FieldByName("Path").String()
+				}
+				budget.polling = strings.EqualFold(v.FieldByName("Method").String(), "POST") && signing.IsEngineIOPolling(target)
+			}
 			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, field+".body", redact, budget)
+			budget.polling = false
 			if redact && replaceUnscannable(err) {
 				clean, c, err, replaced = "REDACTED", true, nil, true
 			}

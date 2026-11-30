@@ -1113,13 +1113,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			requestHeaders, requestClipped := inspectorHeaders(r.Header, sensitive, screenHeaders)
 			responseHeaders, responseClipped := inspectorHeaders(upstreamHeaders, sensitive, screenHeaders)
 			metadata := previewMetadata | requestClipped<<previewMetadataRequestHeaderShift | responseClipped<<previewMetadataResponseHeaderShift
+			path := r.URL.RequestURI()
+			if strings.EqualFold(r.Method, http.MethodPost) && signing.IsEngineIOPolling(path) {
+				metadata |= previewMetadataPolling
+				if scannable && plainText {
+					media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+					if !strings.EqualFold(strings.TrimSpace(media), "text/plain") {
+						// Other text subtypes were not previewed; admit only a complete JSON-bearing packet.
+						payload, _ := signing.SocketIOJSONPayload(snippet)
+						scannable = payload != "" && json.Valid([]byte(payload))
+					}
+				}
+			}
 			if plainText {
 				metadata |= previewMetadataPlainText
 			} else if scannable && !form && r.Header.Get("Content-Type") != "" {
 				metadata |= previewMetadataJSON
 			}
 			p.publishPreview(gen, map[string]any{
-				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
+				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": path,
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,
 				"fault": kind, "replay_index": 0, "request_headers": requestHeaders,
 				"applied": applied, "rule_id": ruleID,

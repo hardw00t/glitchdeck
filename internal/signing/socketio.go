@@ -6,6 +6,55 @@ import (
 	"unicode/utf8"
 )
 
+// IsEngineIOPolling recognizes polling and legacy JSONP request targets.
+func IsEngineIOPolling(target string) bool {
+	_, query, ok := strings.Cut(target, "?")
+	if !ok {
+		return false
+	}
+	query, _, _ = strings.Cut(query, "#")
+	for field := range strings.SplitSeq(query, "&") {
+		name, value, _ := strings.Cut(field, "=")
+		name, err := url.QueryUnescape(name)
+		if err != nil || name != "transport" && name != "j" {
+			continue
+		}
+		value, err = url.QueryUnescape(value)
+		if err == nil && (name == "transport" && value == "polling" ||
+			name == "j" && value != "" && socketIODigits(value) == len(value)) {
+			return true
+		}
+	}
+	return false
+}
+
+// SocketIOPollingFormValues visits decoded legacy JSONP packet data fields.
+// A malformed d value returns true without invoking visit.
+func SocketIOPollingFormValues(body string, visit func(string) bool) bool {
+	for part := range strings.SplitSeq(body, "&") {
+		name, value, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		name, err := url.QueryUnescape(name)
+		if err != nil || name != "d" {
+			continue
+		}
+		value, err = url.QueryUnescape(value)
+		if err != nil || visit(value) {
+			return true
+		}
+	}
+	return false
+}
+
+var socketIOPollingNewlines = strings.NewReplacer(`\\n`, `\n`, `\n`, "\n")
+
+// DecodeSocketIOPollingNewlines restores the legacy JSONP newline escapes.
+func DecodeSocketIOPollingNewlines(value string) string {
+	return socketIOPollingNewlines.Replace(value)
+}
+
 // SocketIOPollingPackets visits individual Engine.IO polling packets.
 func SocketIOPollingPackets(text string, visit func(string) bool) bool {
 	if digits := socketIODigits(text); digits > 0 && digits < len(text) && text[digits] == ':' &&

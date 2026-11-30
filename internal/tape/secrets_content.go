@@ -366,8 +366,61 @@ func checkJSONCredentialNames(body, field string, redact, generatedMarker bool, 
 	return nil
 }
 
+func checkPollingPackets(body, field string, budget *scanBudget) error {
+	if len(body) > budget.remaining {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= len(body)
+	var err error
+	signing.SocketIOPollingPackets(body, func(packet string) bool {
+		payload, private := signing.SocketIOJSONPayload(packet)
+		if private {
+			err = &ExportBlockedError{Kind: "credential_form", Field: field}
+		} else if payload != "" {
+			err = checkJSONCredentialNames(payload, field, false, false, budget)
+		}
+		return err != nil
+	})
+	return err
+}
+
+func checkPollingFormPackets(value, field string, budget *scanBudget) error {
+	if err := checkPollingPackets(value, field, budget); err != nil {
+		return err
+	}
+	if !strings.Contains(value, `\n`) {
+		return nil
+	}
+	if len(value) > budget.remaining {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= len(value)
+	return checkPollingPackets(signing.DecodeSocketIOPollingNewlines(value), field, budget)
+}
+
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
+	if budget.polling && class.kind == exportCleanText {
+		if err := checkPollingPackets(body, field, budget); err != nil {
+			return "", false, err
+		}
+		if media != "application/x-www-form-urlencoded" && media != "application/json" &&
+			!strings.HasSuffix(media, "+json") && strings.ContainsRune(body, '=') {
+			if len(body) > budget.remaining {
+				return "", false, unsupportedBody(field)
+			}
+			budget.remaining -= len(body)
+			if signing.SocketIOPollingFormValues(body, func(value string) bool {
+				err = checkPollingFormPackets(value, field, budget)
+				return err != nil
+			}) {
+				if err == nil {
+					err = unsupportedBody(field)
+				}
+				return "", false, err
+			}
+		}
+	}
 	switch media {
 	case "text/plain":
 		if signing.HasPlainFormCredential(body) {
@@ -380,17 +433,23 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		for rest := body; rest != ""; {
 			part, next, _ := strings.Cut(rest, "&")
 			key, value, hasValue := strings.Cut(part, "=")
+			decodedKey, keyErr := url.QueryUnescape(key)
 			if hasValue {
 				decoded, err := url.QueryUnescape(value)
 				if err != nil {
 					return "", false, unsupportedBody(field)
 				}
+				if budget.polling && keyErr == nil && decodedKey == "d" {
+					if err := checkPollingFormPackets(decoded, field, budget); err != nil {
+						return "", false, err
+					}
+				}
 				if err := checkJSONCredentialNames(decoded, field, redact, false, budget); err != nil {
 					return "", false, err
 				}
 			}
-			if decoded, err := url.QueryUnescape(key); err == nil && hasValue && value != "" &&
-				!(budget.generatedMarkers && value == "REDACTED") && signing.SensitiveQueryName(decoded) {
+			if keyErr == nil && hasValue && value != "" &&
+				!(budget.generatedMarkers && value == "REDACTED") && signing.SensitiveQueryName(decodedKey) {
 				if redact {
 					clean, changed, err := scanTextDepth(value, field+".form", true, 1, budget)
 					if err == nil && changed && clean == "REDACTED" {
@@ -806,21 +865,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	if err != nil {
 		return "", false, err
 	}
-	if media == "text/plain" || media == "" {
-		if len(body) > budget.remaining {
-			return "", false, unsupportedBody(field)
-		}
-		budget.remaining -= len(body)
-		signing.SocketIOPollingPackets(body, func(packet string) bool {
-			payload, private := signing.SocketIOJSONPayload(packet)
-			if private {
-				err = &ExportBlockedError{Kind: "credential_form", Field: field}
-			} else if payload != "" {
-				err = checkJSONCredentialNames(payload, field, false, false, budget)
-			}
-			return err != nil
-		})
-		if err != nil {
+	if !budget.polling && (media == "text/plain" || media == "") {
+		if err := checkPollingPackets(body, field, budget); err != nil {
 			return "", false, err
 		}
 	}

@@ -165,6 +165,7 @@ const (
 	previewMetadataGRPC                      = previewMetadataPlainText << 1
 	previewMetadataFaultState                = previewMetadataGRPC << 1
 	previewMetadataJSON                      = previewMetadataFaultState << 1
+	previewMetadataPolling                   = previewMetadataJSON << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
@@ -214,9 +215,10 @@ func scannablePreview(r *http.Request) (scannable, form, plainText bool) {
 			return false, false, false
 		}
 		form := media == "application/x-www-form-urlencoded"
-		plainText := media == "text/plain"
-		return err == nil && (plainText || form ||
-			media == "application/json" || strings.HasSuffix(media, "+json")), form, plainText
+		declaredJSON := media == "application/json" || strings.HasSuffix(media, "+json")
+		plainText := media == "text/plain" || !declaredJSON && strings.HasPrefix(media, "text/") &&
+			strings.EqualFold(r.Method, http.MethodPost) && signing.IsEngineIOPolling(r.URL.RequestURI())
+		return err == nil && (plainText || form || declaredJSON), form, plainText
 	}
 	return true, false, false
 }
@@ -247,10 +249,10 @@ func registerSigningKeys(cfg *fault.Config, registry *signing.Sensitive) {
 }
 
 func safeFormPreview(sensitive *signing.Sensitive, preview string) bool {
-	return safeFormComponents(preview, false, sensitive.Matches)
+	return safeFormComponents(preview, false, sensitive.Matches, nil)
 }
 
-func safeFormComponents(preview string, changedOnly bool, unsafe func(string) bool) bool {
+func safeFormComponents(preview string, changedOnly bool, unsafe func(string) bool, unsafeValue func(string, string) bool) bool {
 	for field := range strings.SplitSeq(preview, "&") {
 		if strings.ContainsRune(field, ';') {
 			return false
@@ -262,7 +264,8 @@ func safeFormComponents(preview string, changedOnly bool, unsafe func(string) bo
 			return false
 		}
 		decodedValue, err := url.QueryUnescape(value)
-		if err != nil || (!changedOnly || decodedValue != value) && unsafe(decodedValue) {
+		if err != nil || unsafeValue != nil && unsafeValue(decodedName, decodedValue) ||
+			(!changedOnly || decodedValue != value) && unsafe(decodedValue) {
 			return false
 		}
 	}
@@ -273,17 +276,14 @@ var previewBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-
 var previewBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 
 func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bool {
-	return safeMediaBodyPreview(sensitive, preview, form, false, false)
+	return safeMediaBodyPreview(sensitive, preview, form, false, false, false)
 }
 
-func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText, declaredJSON bool) bool {
+func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText, declaredJSON, polling bool) bool {
 	if len(preview) >= bodyPreviewLimit || (plainText || !form && !declaredJSON) && signing.HasPlainFormCredential(preview) {
 		return false
 	}
-	if !form && !declaredJSON && signing.SocketIOPollingPackets(preview, func(packet string) bool {
-		payload, private := signing.SocketIOJSONPayload(packet)
-		return private || streamHasJSONCredential(payload)
-	}) {
+	if (polling || !form && !declaredJSON) && previewHasPollingCredential(preview) {
 		return false
 	}
 	if !form {
@@ -303,7 +303,33 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 		}
 	}
 	unsafe := previewScreen(sensitive, bodyPreviewLimit, true)
-	return (!(form || !plainText && !declaredJSON && strings.Contains(preview, "=")) || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
+	if form || !plainText && !declaredJSON && strings.Contains(preview, "=") {
+		if !safeFormComponents(preview, true, unsafe, func(name, value string) bool {
+			return streamHasJSONCredential(value) || polling && name == "d" && previewHasPollingFormCredential(value)
+		}) {
+			return false
+		}
+	} else if polling && !declaredJSON && signing.SocketIOPollingFormValues(preview, func(value string) bool {
+		return unsafe(value) || previewHasPollingFormCredential(value)
+	}) {
+		return false
+	}
+	return safePreview(preview, unsafe, plainText)
+}
+
+func previewHasPollingCredential(text string) bool {
+	return signing.SocketIOPollingPackets(text, func(packet string) bool {
+		payload, private := signing.SocketIOJSONPayload(packet)
+		return private || streamHasJSONCredential(payload)
+	})
+}
+
+func previewHasPollingFormCredential(value string) bool {
+	if previewHasPollingCredential(value) {
+		return true
+	}
+	decoded := signing.DecodeSocketIOPollingNewlines(value)
+	return decoded != value && previewHasPollingCredential(decoded)
 }
 
 func streamHasJSONCredential(text string) bool {
@@ -324,13 +350,20 @@ func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 	if screen(value) {
 		return true
 	}
-	if strings.ContainsRune(value, '%') {
-		const maxEncodedLabel = 4 << 10
-		if len(value) > maxEncodedLabel {
+	remaining := 4 << 10
+	for depth := 0; strings.ContainsRune(value, '%'); depth++ {
+		if depth == 3 || len(value) > remaining {
 			return true
 		}
+		remaining -= len(value)
 		decoded, err := url.PathUnescape(value)
-		return err == nil && decoded != value && screen(decoded)
+		if err != nil || decoded == value {
+			break
+		}
+		if len(decoded) > remaining || screen(decoded) {
+			return true
+		}
+		value = decoded
 	}
 	return false
 }
@@ -603,7 +636,8 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 					form := metadata&previewMetadataForm != 0
 					plainText := metadata&previewMetadataPlainText != 0
 					declaredJSON := metadata&previewMetadataJSON != 0
-					if !scannable || !safeMediaBodyPreview(sensitive, text, form, plainText, declaredJSON) {
+					polling := metadata&previewMetadataPolling != 0
+					if !scannable || !safeMediaBodyPreview(sensitive, text, form, plainText, declaredJSON, polling) {
 						changed = true
 						delete(v, key)
 					}

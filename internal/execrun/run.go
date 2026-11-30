@@ -1371,11 +1371,13 @@ func (p tailPEM) overlaps(prefix, retained []byte) bool {
 
 // Track authorization header prefixes across evicted chunks, including unbounded whitespace.
 type tailAuth struct {
-	word      string
-	stage     uint8
-	token     bool
-	bearer    bool
-	sawBearer bool
+	word           string
+	stage          uint8
+	token          bool
+	bearer         bool
+	sawBasic       bool
+	sawBearer      bool
+	bearerBeforeCR bool
 }
 
 func (a *tailAuth) advance(p []byte) {
@@ -1383,15 +1385,21 @@ func (a *tailAuth) advance(p []byte) {
 		*a = tailAuth{}
 		p = p[i+1:]
 	}
+	if a.sawBasic {
+		return
+	}
 	for _, c := range p {
+		if c == '\r' {
+			// Retain the LF-scoped Basic lookback trigger used by terminal rendering.
+			*a = tailAuth{bearerBeforeCR: a.sawBearer || a.bearerBeforeCR}
+			continue
+		}
 		lower := c | 0x20
 		switch {
-		case a.stage == 3:
-			return
 		case a.stage == 2:
 			if c == ' ' || c == '\t' {
 				if !a.bearer {
-					a.stage = 3
+					a.sawBasic = true
 					return
 				}
 				a.sawBearer = true
@@ -1484,11 +1492,21 @@ func (t *tail) render(screenBearer bool) string {
 		return ""
 	}
 	b := t.b
-	if auth := t.evictedAuth; auth.stage != 0 || auth.word != "" || auth.sawBearer {
+	if auth := t.evictedAuth; auth.stage != 0 || auth.word != "" || auth.sawBasic || auth.sawBearer || auth.bearerBeforeCR {
 		first, rest, _ := bytes.Cut(b, []byte{'\n'})
-		auth.advance(first)
-		if auth.stage == 3 || screenBearer && auth.sawBearer {
+		end := len(first)
+		if screenBearer {
+			if i := bytes.IndexByte(first, '\r'); i >= 0 {
+				end = i
+			}
+		}
+		auth.advance(first[:end])
+		bearer := auth.sawBearer
+		auth.advance(first[end:])
+		if auth.sawBasic {
 			b = rest
+		} else if screenBearer && bearer {
+			b = b[min(end+1, len(b)):]
 		}
 	}
 	if len(b) > t.limit {

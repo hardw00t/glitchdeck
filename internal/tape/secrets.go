@@ -30,6 +30,7 @@ type scanBudget struct {
 	sensitive        *signing.Sensitive
 	protectSigning   bool
 	generatedMarkers bool
+	polling          bool
 	inflater         boundedinflate.Decoder
 	minDepth         int
 }
