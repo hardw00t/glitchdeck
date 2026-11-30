@@ -1092,6 +1092,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	var childCounts map[string]uint64
 	if len(t.Expect.Faults) != 0 {
+		liveReportSigning()
 		childCounts = make(map[string]uint64, len(childFaults))
 		for _, f := range childFaults {
 			childCounts[f.RuleID] += f.Count
@@ -1099,7 +1100,11 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	for _, x := range t.Expect.Faults {
 		n := childCounts[x.Rule]
-		result := tape.Result{Name: "fault " + x.Rule, Failures: []string{}}
+		name := "[redacted]"
+		if !proxy.UnsafeFaultLabel(&reportSigning, x.Rule) {
+			name = "fault " + x.Rule
+		}
+		result := tape.Result{Name: name, Failures: []string{}}
 		if x.MinApplied != nil && n < *x.MinApplied || x.MaxApplied != nil && n > *x.MaxApplied {
 			failed = true
 			result.Failures = append(result.Failures, fmt.Sprintf("applied count %d outside expected range", n))

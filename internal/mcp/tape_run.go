@@ -13,6 +13,12 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
+type tapeRunRegistry struct {
+	proxy    *proxy.Proxy
+	registry *signing.Sensitive
+	revision uint64
+}
+
 func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError) {
 	var a struct {
 		TapePath  *string `json:"tape_path"`
@@ -59,14 +65,19 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 	if p != nil {
 		liveRegistry = p.SigningSensitive()
 	}
+	_, liveRevision := liveRegistry.State()
 	return func(ctx context.Context) map[string]any {
-		result := runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond, a.TapeYAML != nil)
+		result := runTape(ctx, t, name, a.Target, time.Duration(a.TimeoutMS)*time.Millisecond, a.TapeYAML != nil,
+			tapeRunRegistry{proxy: p, registry: liveRegistry, revision: liveRevision})
 		current := liveRegistry
 		if p != nil {
 			current = p.SigningSensitive()
 		}
 		unsafeLabel := func(label string) bool {
 			return tape.SensitiveLabel(liveRegistry, label) || current != liveRegistry && tape.SensitiveLabel(current, label)
+		}
+		unsafeFault := func(id string) bool {
+			return proxy.UnsafeFaultLabel(liveRegistry, id) || current != liveRegistry && proxy.UnsafeFaultLabel(current, id)
 		}
 		if unsafeLabel(name) {
 			if _, ok := result["tape"]; ok {
@@ -76,8 +87,11 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 		if assertions, ok := result["assertions"].([]any); ok {
 			for _, assertion := range assertions {
 				if item, ok := assertion.(map[string]any); ok {
-					if label, ok := item["name"].(string); ok && label != "[redacted]" && unsafeLabel(label) {
-						item["name"] = "[redacted]"
+					if label, ok := item["name"].(string); ok && label != "[redacted]" {
+						id, faultLabel := strings.CutPrefix(label, "fault ")
+						if unsafeLabel(label) || faultLabel && unsafeFault(id) {
+							item["name"] = "[redacted]"
+						}
 					}
 				}
 			}
@@ -86,7 +100,7 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 			for _, entry := range faults {
 				if item, ok := entry.(map[string]any); ok {
 					if label, ok := item["rule_id"].(string); ok && label != "[redacted]" &&
-						(proxy.UnsafeFaultLabel(liveRegistry, label) || current != liveRegistry && proxy.UnsafeFaultLabel(current, label)) {
+						unsafeFault(label) {
 						item["rule_id"] = "[redacted]"
 					}
 				}
@@ -100,11 +114,15 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 	}, nil, nil
 }
 
-func runTape(ctx context.Context, t tape.Tape, name, override string, timeout time.Duration, _ bool) map[string]any {
+func runTape(ctx context.Context, t tape.Tape, name, override string, timeout time.Duration, _ bool, live ...tapeRunRegistry) map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	results, report, err := tape.RunWithScreenedAssertions(ctx, t, override)
+	var coverage tapeRunRegistry
+	if len(live) != 0 {
+		coverage = live[0]
+	}
+	results, report, err := tape.RunWithScreenedAssertions(ctx, t, override, coverage.registry)
 	envelope := execrun.Envelope{FaultsTriggered: []any{}}
 	envelope.SetAppliedFaults(report.AppliedFaults)
 	envelope.ScreenSigningOutput(report.SigningSensitive())
@@ -166,6 +184,12 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 	}
 	if tape.SensitiveLabel(report.SigningSensitive(), name) {
 		name = "[redacted]"
+	}
+	if p := coverage.proxy; p != nil {
+		current := p.SigningSensitive()
+		if _, rev := current.State(); current != coverage.registry || rev != coverage.revision || p.SigningSensitive() != current {
+			report.OmitAssertionPreviews(results)
+		}
 	}
 	return addDiagnostics(map[string]any{
 		"schema_version": 2, "command": "test", "ok": code == 0, "exit_code": code,

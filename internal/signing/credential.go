@@ -7,5 +7,5 @@ func MatchesCredential(value string) bool {
 			return true
 		}
 	}
-	return false
+	return basicAuthPattern.MatchString(value)
 }

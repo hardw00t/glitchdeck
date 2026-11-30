@@ -85,7 +85,7 @@ func SensitiveQueryName(name string) bool {
 
 func sensitiveQueryComponent(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "apikey", "key", "code", "device_code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
+	case "api_key", "apikey", "key", "code", "device_code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
 		return true
 	}
 	return false

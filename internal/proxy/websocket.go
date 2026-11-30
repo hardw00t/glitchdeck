@@ -398,6 +398,7 @@ func (p *Proxy) pump(ctx context.Context, src io.Reader, dst *wsWriter, masked b
 			p.callback(gen, func() { p.OnServerFrame(seq, action, f.Opcode) })
 		}
 		preview := ""
+		omitPreview := false
 		metadata := previewMetadataWS
 		if f.Opcode == 1 {
 			const limit = 80
@@ -411,13 +412,18 @@ func (p *Proxy) pump(ctx context.Context, src io.Reader, dst *wsWriter, masked b
 				snippet := f.Payload[:min(len(f.Payload), limit)]
 				if utf8.Valid(snippet) {
 					text := string(snippet)
-					if !active || safeStreamPreview(sensitive, text) {
+					omitPreview = complete && streamHasJSONCredential(text)
+					if !omitPreview && (!active || safeStreamPreview(sensitive, text)) {
 						preview = text
 					}
 				}
 			}
 		}
-		p.publishWithMetadata(gen, "ws_frame", map[string]any{"conn_id": seq, "frame_seq": frameSeq, "data_seq": dataSeq, "control_seq": controlSeq, "class": class, "ts_ms": time.Now().UnixMilli(), "dir": dir, "opcode": f.Opcode, "bytes": len(f.Payload), "fault": action, "fault_type": "ws-glitch", "rule_id": ruleID, "applied": action != "", "action": action, "preview": preview}, metadata)
+		event := map[string]any{"conn_id": seq, "frame_seq": frameSeq, "data_seq": dataSeq, "control_seq": controlSeq, "class": class, "ts_ms": time.Now().UnixMilli(), "dir": dir, "opcode": f.Opcode, "bytes": len(f.Payload), "fault": action, "fault_type": "ws-glitch", "rule_id": ruleID, "applied": action != "", "action": action, "preview": preview}
+		if omitPreview {
+			delete(event, "preview")
+		}
+		p.publishWithMetadata(gen, "ws_frame", event, metadata)
 		switch action {
 		case "drop":
 			if dir == "s2c" && data {

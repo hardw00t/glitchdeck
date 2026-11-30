@@ -724,19 +724,32 @@ type RunReport struct {
 	FrameErrorsOmitted uint64
 	CassetteError      error
 	signingSensitive   *signing.Sensitive
+	assertionPreviews  []struct{ result, start, end int }
 }
 
 func (r RunReport) SigningSensitive() *signing.Sensitive {
 	return r.signingSensitive
 }
 
+// OmitAssertionPreviews preserves failure counts when a screening registry changes.
+func (r RunReport) OmitAssertionPreviews(results []Result) {
+	for _, pos := range r.assertionPreviews {
+		if pos.result >= len(results) {
+			continue
+		}
+		for j := pos.start; j < pos.end; j++ {
+			results[pos.result].Failures[j] = "assertion mismatch (values omitted)"
+		}
+	}
+}
+
 func RunWithReport(ctx context.Context, t Tape, targetOverride string) ([]Result, RunReport, error) {
 	return RunWithOptions(ctx, t, targetOverride, "")
 }
 
-// RunWithScreenedAssertions also screens recognized credentials in JSON mismatch values.
-func RunWithScreenedAssertions(ctx context.Context, t Tape, targetOverride string) ([]Result, RunReport, error) {
-	return runWithMode(ctx, t, targetOverride, "", false, false, true)
+// RunWithScreenedAssertions also screens mismatch values against recognized credentials and the live proxy.
+func RunWithScreenedAssertions(ctx context.Context, t Tape, targetOverride string, live ...*signing.Sensitive) ([]Result, RunReport, error) {
+	return runWithMode(ctx, t, targetOverride, "", false, false, true, live...)
 }
 
 func RunWithOptions(ctx context.Context, t Tape, targetOverride, caDir string) ([]Result, RunReport, error) {
@@ -751,17 +764,21 @@ func RunReplay(ctx context.Context, t Tape, targetOverride, caDir string, tlsOve
 	return runWithMode(ctx, t, targetOverride, caDir, tlsOverride, true, false)
 }
 
-func runWithMode(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride, replay, screenCredentials bool) ([]Result, RunReport, error) {
+func runWithMode(ctx context.Context, t Tape, targetOverride, caDir string, tlsOverride, replay, screenCredentials bool, live ...*signing.Sensitive) ([]Result, RunReport, error) {
 	if err := validate(t); err != nil {
 		return nil, RunReport{}, err
 	}
 	t.TLSMITM = t.TLSMITM || tlsOverride
 	var report RunReport
-	results, err := run(ctx, t, targetOverride, caDir, &report, replay, screenCredentials)
+	results, err := run(ctx, t, targetOverride, caDir, &report, replay, screenCredentials, live...)
 	return results, report, err
 }
 
-func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunReport, replay, screenCredentials bool) (results []Result, runErr error) {
+func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunReport, replay, screenCredentials bool, live ...*signing.Sensitive) (results []Result, runErr error) {
+	var liveRegistry *signing.Sensitive
+	if len(live) != 0 {
+		liveRegistry = live[0]
+	}
 	if err := t.CheckSigningDebug(); err != nil {
 		return nil, err
 	}
@@ -867,6 +884,8 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	var frameErrors proxy.FrameErrorLog
 	var clippedDiagnostics [][2]int
+	var previewRegistry *signing.Sensitive
+	var previewRevision uint64
 	faultResultsAt := -1
 	defer func() {
 		p.Close()
@@ -895,6 +914,9 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		sensitive := p.SigningSensitive()
 		active := sensitive.Active()
+		if _, finalRevision := sensitive.State(); previewRegistry != sensitive || finalRevision != previewRevision {
+			report.OmitAssertionPreviews(results)
+		}
 		if active {
 			screenReportFaults(report, sensitive)
 			if runErr != nil && sensitive.Matches(runErr.Error()) {
@@ -908,11 +930,20 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		for i := range results {
 			r := &results[i]
-			if active && sensitive.Matches(r.Name) {
-				r.Name = "REDACTED"
-				if faultResultsAt >= 0 && i >= faultResultsAt && i-faultResultsAt < len(t.Expect.Faults) {
+			if faultResultsAt >= 0 && i >= faultResultsAt && i-faultResultsAt < len(t.Expect.Faults) {
+				id := t.Expect.Faults[i-faultResultsAt].Rule
+				switch {
+				case signing.MatchesCredential(id):
+					r.Name = "[redacted]"
+				case proxy.UnsafeFaultLabel(sensitive, id):
 					r.Name = "fault REDACTED"
+				case liveRegistry != nil && proxy.UnsafeFaultLabel(liveRegistry, id):
+					r.Name = "[redacted]"
+				default:
+					r.Name = "fault " + id
 				}
+			} else if active && sensitive.Matches(r.Name) {
+				r.Name = "REDACTED"
 			} else {
 				r.Name = screenAssertionName(r.Name)
 			}
@@ -1384,9 +1415,23 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	}
 	outcomeMu.Unlock()
 	results = make([]Result, 0, len(t.Assertions))
-	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redactDiagnostics, screenCredentials: screenCredentials}
+	diagnostics := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redactDiagnostics, screenCredentials: screenCredentials, live: liveRegistry}
 	diagnostics.onClip = func(index int) {
 		clippedDiagnostics = append(clippedDiagnostics, [2]int{len(results), index})
+	}
+	bindDiagnostics := func() {
+		diagnostics.sensitive = p.SigningSensitive()
+		if screenCredentials && previewRegistry == nil {
+			// Observations made before the first preview can be used directly.
+			previewRegistry = diagnostics.sensitive
+			_, previewRevision = previewRegistry.State()
+		}
+	}
+	recordPreviews := func(start, end int) {
+		report.assertionPreviews = append(report.assertionPreviews, struct{ result, start, end int }{len(results), start, end})
+	}
+	if screenCredentials {
+		diagnostics.onPreview = func(index int) { recordPreviews(index, index+1) }
 	}
 	for _, a := range t.Assertions {
 		result := Result{Name: a.Name, Failures: []string{}}
@@ -1395,7 +1440,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			if !ok {
 				result.Failures = append(result.Failures, "unknown stream step")
 			} else {
-				diagnostics.sensitive = p.SigningSensitive()
+				bindDiagnostics()
 				result.Failures = checkStreamScreened(a, e, &diagnostics)
 			}
 			results = append(results, result)
@@ -1458,6 +1503,8 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			result.Failures = append(result.Failures, fmt.Sprintf("latency_ms: expected <= %d, got %d", a.MaxLatencyMS, elapsed.Milliseconds()))
 		}
 		if len(a.JSONEq) > 0 {
+			bindDiagnostics()
+			start := len(result.Failures)
 			var data map[string]any
 			decoder := json.NewDecoder(bytes.NewReader(body))
 			decoder.UseNumber()
@@ -1472,7 +1519,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			}
 			if e != nil {
 				message := "invalid JSON response"
-				if !redactDiagnostics && !p.SigningSensitive().Matches(e.Error()) && !(screenCredentials && signing.MatchesCredential(e.Error())) {
+				if !redactDiagnostics && !diagnostics.matches(e.Error()) {
 					message += ": " + e.Error()
 				}
 				result.Failures = append(result.Failures, message)
@@ -1480,9 +1527,11 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				if _, ok := data["ws_broken"]; ok && broken && isDemo && a.HTTPGet == "/api/state" {
 					data["ws_broken"] = true
 				}
-				diagnostics.sensitive = p.SigningSensitive()
-				diagnostics.offset = len(result.Failures)
+				diagnostics.offset = start
 				result.Failures = append(result.Failures, diagnostics.compare(data, a.JSONEq, nil)...)
+			}
+			if screenCredentials && len(result.Failures) > start {
+				recordPreviews(start, len(result.Failures))
 			}
 		}
 		results = append(results, result)
@@ -1502,7 +1551,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 	faultResultsAt = len(results)
 	for _, expected := range t.Expect.Faults {
 		actual := stats[expected.Rule].Applied
-		r := Result{Name: "fault " + expected.Rule, Failures: []string{}}
+		r := Result{Failures: []string{}}
 		if expected.MinApplied != nil && actual < *expected.MinApplied {
 			r.Failures = append(r.Failures, fmt.Sprintf("applied: expected >= %d, got %d", *expected.MinApplied, actual))
 		}
@@ -1601,8 +1650,10 @@ type assertionDiagnostics struct {
 	remaining         int
 	redact            bool
 	sensitive         *signing.Sensitive
+	live              *signing.Sensitive
 	screenCredentials bool
 	onClip            func(int)
+	onPreview         func(int)
 	offset            int
 }
 
@@ -1629,7 +1680,8 @@ func assertionValueMatches(matches func(string) bool, value any) bool {
 }
 
 func (d *assertionDiagnostics) matches(value string) bool {
-	return d.sensitive.Active() && d.sensitive.Matches(value) || d.screenCredentials && signing.MatchesCredential(value)
+	return d.sensitive.Active() && d.sensitive.Matches(value) || d.live.Active() && d.live.Matches(value) ||
+		d.screenCredentials && signing.MatchesCredential(value)
 }
 
 func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]any, keys []string) []string {
@@ -1645,7 +1697,7 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 	for _, k := range keys {
 		var got any = data
 		present := true
-		for _, part := range strings.Split(k, ".") {
+		for part := range strings.SplitSeq(k, ".") {
 			m, ok := got.(map[string]any)
 			if !ok {
 				present = false
@@ -1670,7 +1722,8 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			marker = "[redacted]"
 		}
 		matches := func(value string) bool {
-			return signing.MatchesCredential(value) || d.sensitive.Active() && d.sensitive.Matches(value)
+			return signing.MatchesCredential(value) || d.sensitive.Active() && d.sensitive.Matches(value) ||
+				d.live.Active() && d.live.Matches(value)
 		}
 		if matches(label) {
 			label = marker
@@ -1695,10 +1748,24 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			continue
 		}
 		gb := []byte("<missing>")
-		if hideActual {
-			gb = []byte(marker)
-		} else if present {
+		if present {
 			gb, _ = json.Marshal(got)
+		}
+		credential := func(value []byte) bool {
+			return len(value) != 0 && (value[0] == '{' || value[0] == '[') && signing.HasJSONCredential(string(value), nil)
+		}
+		if credential(eb) || credential(gb) {
+			hideActual, hideExpected = true, true
+		} else {
+			for part := range strings.SplitSeq(k, ".") {
+				if signing.SensitiveQueryName(part) {
+					hideActual, hideExpected = true, true
+					break
+				}
+			}
+		}
+		if hideActual && present {
+			gb = []byte(marker)
 		}
 		if hideExpected {
 			eb = []byte(marker)

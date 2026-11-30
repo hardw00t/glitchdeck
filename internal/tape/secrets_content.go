@@ -782,7 +782,18 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	if separator == "" {
 		err = checkRecord(body)
 	} else {
-		for record := range strings.SplitSeq(body, separator) {
+		for record := range strings.SplitSeq(strings.TrimPrefix(body, "\ufeff"), separator) {
+			record = strings.TrimLeft(record, " \t\r\n")
+			if record != "" {
+				if !json.Valid([]byte(record)) {
+					return "", false, unsupportedBody(field)
+				}
+				// A sequence's top-level scalars need whitespace to prove they were not clipped.
+				if separator == "\x1e" && !strings.ContainsRune("{[\"", rune(record[0])) &&
+					!strings.ContainsRune(" \t\r\n", rune(record[len(record)-1])) {
+					return "", false, unsupportedBody(field)
+				}
+			}
 			if err = checkRecord(record); err != nil {
 				break
 			}

@@ -451,8 +451,13 @@ func checkStreamScreened(a Assertion, e streamEvidence, diagnostics *assertionDi
 	}
 	add := func(field string, want, got any) {
 		if diagnostics != nil && diagnostics.screenCredentials {
-			if value, ok := want.(string); ok && diagnostics.matches(value) {
-				want = "[redacted]"
+			if value, ok := want.(string); ok {
+				if diagnostics.onPreview != nil {
+					diagnostics.onPreview(len(out))
+				}
+				if diagnostics.matches(value) {
+					want = "[redacted]"
+				}
 			}
 			if value, ok := got.(string); ok && diagnostics.matches(value) {
 				got = "[redacted]"

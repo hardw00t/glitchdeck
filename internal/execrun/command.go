@@ -1,7 +1,6 @@
 package execrun
 
 import (
-	"path/filepath"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
@@ -14,6 +13,9 @@ func RedactCommand(command []string) []string {
 
 func reportCommand(command []string) []string {
 	out := append([]string(nil), command...)
+	base := func(name string) string {
+		return name[strings.LastIndexAny(name, `/\`)+1:]
+	}
 	nameContains := func(name string, words ...string) bool {
 		name = strings.ToLower(name)
 		for _, word := range words {
@@ -30,7 +32,7 @@ func reportCommand(command []string) []string {
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
 	programIndex := 0
-	for programIndex < len(command) && strings.EqualFold(filepath.Base(command[programIndex]), "env") {
+	for programIndex < len(command) && strings.EqualFold(strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe"), "env") {
 		programIndex++
 		for programIndex < len(command) {
 			arg := command[programIndex]
@@ -63,7 +65,7 @@ func reportCommand(command []string) []string {
 	}
 	program := ""
 	if programIndex < len(command) {
-		program = strings.ToLower(filepath.Base(command[programIndex]))
+		program = strings.ToLower(base(command[programIndex]))
 	}
 	curl := program == "curl" || program == "curl.exe"
 	shellName := strings.TrimSuffix(program, ".exe")
@@ -140,6 +142,25 @@ func reportCommand(command []string) []string {
 			flags := strings.TrimLeft(option[1:], "aBfgGIijkJlLMnNOpsSRvVZq012346#:")
 			if flags != "" && len(flags) != len(option)-1 {
 				option = "-" + flags
+			}
+		}
+		if curl {
+			name, _, attached := strings.Cut(option, "=")
+			body := strings.HasPrefix(name, "-d") || strings.HasPrefix(name, "-F")
+			if body {
+				attached = attached || len(name) > 2
+			} else if long, ok := strings.CutPrefix(name, "--"); ok {
+				switch strings.TrimPrefix(long, "expand-") {
+				case "data", "data-ascii", "data-raw", "data-binary", "data-urlencode", "json", "form", "form-string", "url-query":
+					body = true
+				}
+			}
+			if body {
+				if attached {
+					out[i] = "[redacted]"
+				} else if i+1 < len(out) {
+					out[i+1] = "[redacted]"
+				}
 			}
 		}
 		if curl && (option == "-w" || option == "--write-out") {

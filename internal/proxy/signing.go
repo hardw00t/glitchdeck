@@ -280,6 +280,11 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	return (!form || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
 }
 
+func streamHasJSONCredential(text string) bool {
+	text = strings.TrimLeft(text, "\ufeff \t\r\n")
+	return jsonLooking(text) && json.Valid([]byte(text)) && signing.HasJSONCredential(text, nil)
+}
+
 // UnsafeFaultLabel checks a public label using the fault-state decoded-value screen.
 func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 	// Labels are short words; only recognised compression headers are inflated, so
@@ -557,12 +562,12 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 					case "id":
 						clipped = previewMetadataSSEIDClipped
 					}
-					if metadata&clipped != 0 || ok && !safeStreamPreview(sensitive, text) {
+					if metadata&clipped != 0 || ok && (!safeStreamPreview(sensitive, text) || key == "preview" && streamHasJSONCredential(text)) {
 						changed = true
 						delete(v, key)
 					}
 				} else if key == "preview" && ok && metadata&previewMetadataWS != 0 {
-					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeStreamPreview(sensitive, text)) {
+					if text != "" && (metadata&previewMetadataWSComplete == 0 || !safeStreamPreview(sensitive, text) || streamHasJSONCredential(text)) {
 						changed = true
 						delete(v, key)
 					}

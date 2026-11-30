@@ -208,7 +208,7 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		}
 		return true
 	}
-	record := func(f sse.Frame, index int, current string) {
+	record := func(f sse.Frame, index int, current, originalData string) {
 		clip := func(s string, n int) string {
 			s = s[:min(len(s), n)]
 			for len(s) != 0 && !utf8.ValidString(s) {
@@ -245,13 +245,17 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		if f.ID != nil && (len(*f.ID) > 256 || !utf8.ValidString(*f.ID)) {
 			metadata |= previewMetadataSSEIDClipped
 		}
-		p.publishWithMetadata(gen, "sse_event", map[string]any{
+		event := map[string]any{
 			"seq": seq, "stream_id": stream, "run_id": run, "kind": frameKind,
 			"event_index": index, "ts_ms": time.Now().UnixMilli(), "t_rel_ms": time.Since(start).Milliseconds(),
 			"event": clip(p.signingPreview(eventName, true), 256), "id": id, "data_bytes": len(f.Data), "raw_bytes": len(f.Raw), "is_done": f.IsDone(),
 			"applied": current != "none", "fault_id": faultID,
 			"fault": kind, "action": current, "stall_ms": delay, "preview": clip(p.signingPreview(f.Data, false), 120), "provider": provider,
-		}, metadata)
+		}
+		if originalData != f.Data && streamHasJSONCredential(originalData) || streamHasJSONCredential(f.Data) {
+			delete(event, "preview")
+		}
+		p.publishWithMetadata(gen, "sse_event", event, metadata)
 	}
 	inject := func() {
 		if provider == "auto" {
@@ -336,7 +340,7 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		}
 		frame, err := sse.NewReader(bytes.NewReader(raw), 0).Next()
 		if err == nil {
-			record(frame, res.events+1, action)
+			record(frame, res.events+1, action, frame.Data)
 		}
 		if fault.String(params, "close", "clean") == "rst" {
 			res.end = "rst"
@@ -393,6 +397,7 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 			res.events++
 		}
 		current := "none"
+		originalData := f.Data
 		if f.Dispatch && (eventType == "" || eventType == eventName) {
 			matching++
 			switch action {
@@ -507,7 +512,7 @@ func (p *Proxy) relaySSE(ctx context.Context, w http.ResponseWriter, body io.Rea
 		}
 		if captured < limit || current != "none" {
 			captured++
-			record(f, res.events, current)
+			record(f, res.events, current, originalData)
 		}
 		switch current {
 		case "truncate":
