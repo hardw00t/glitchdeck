@@ -261,27 +261,10 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 				continue
 			}
 			if name == "location" || name == "content-location" {
-				clean := make([]string, 0, len(v))
-				for _, value := range v {
-					if parsed, err := url.Parse(value); err == nil {
-						target, fragment, hasFragment := strings.Cut(value, "#")
-						if parsed.User != nil {
-							parsed.User = nil
-							parsed.Fragment, parsed.RawFragment = "", ""
-							target = parsed.String()
-						}
-						value = RedactQuery(target)
-						if hasFragment {
-							fragment = strings.TrimPrefix(RedactQuery("?"+fragment), "?")
-							value += "#" + RedactQuery(fragment)
-						}
-						clean = append(clean, value)
-					}
-				}
-				if len(clean) == 0 {
+				v = sanitizeRedirects(v)
+				if len(v) == 0 {
 					continue
 				}
-				v = clean
 			}
 			headers[k] = strings.Join(v, ", ")
 			e.bytes += len(k) + len(headers[k])
@@ -576,6 +559,12 @@ func (r *recorder) request(req proxy.Record) {
 				strings.Contains(name, "api-key") || strings.Contains(name, "apikey") || strings.Contains(name, "signature") {
 				continue
 			}
+			if name == "location" || name == "content-location" {
+				v = sanitizeRedirects(v)
+				if len(v) == 0 {
+					continue
+				}
+			}
 			if e.http.Headers == nil {
 				e.http.Headers = make(map[string]string)
 			}
@@ -587,6 +576,45 @@ func (r *recorder) request(req proxy.Record) {
 	r.bytes += e.bytes
 	r.events++
 	r.trim()
+}
+
+func sanitizeRedirects(values []string) []string {
+	clean := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.Trim(value, " \t")
+		parsed, err := url.Parse(value)
+		if err != nil {
+			continue
+		}
+		path := value
+		if parsed.Scheme != "" {
+			path = value[len(parsed.Scheme)+1:]
+		}
+		prefix := path[:len(path)-len(strings.TrimLeft(path, `/\`))]
+		// Browsers normalize backslashes and excess leading slashes in special URLs.
+		if len(prefix) >= 3 || strings.Contains(prefix, `\`) {
+			continue
+		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "http", "https", "ftp", "ws", "wss":
+			if parsed.Host == "" {
+				continue
+			}
+		}
+		target, fragment, hasFragment := strings.Cut(value, "#")
+		if parsed.User != nil {
+			parsed.User = nil
+			parsed.Fragment, parsed.RawFragment = "", ""
+			target = parsed.String()
+		}
+		value = RedactQuery(target)
+		if hasFragment {
+			fragment = strings.TrimPrefix(RedactQuery("?"+fragment), "?")
+			value += "#" + RedactQuery(fragment)
+		}
+		clean = append(clean, value)
+	}
+	return clean
 }
 
 // RedactQuery removes sensitive query parameter values from a recorded URL or path.

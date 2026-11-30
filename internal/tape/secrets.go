@@ -88,13 +88,14 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					return &ExportBlockedError{Kind: pattern.Kind, Field: field}
 				}
 			}
-			trimmed := strings.TrimSpace(decoded)
-			if (strings.ContainsRune(decoded, '\\') || trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0]))) && json.Valid([]byte(decoded)) {
-				if len(decoded) > b.remaining {
+			jsonText := strings.TrimPrefix(decoded, "\xef\xbb\xbf")
+			trimmed := strings.TrimSpace(jsonText)
+			if (strings.ContainsRune(jsonText, '\\') || trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0]))) && json.Valid([]byte(jsonText)) {
+				if len(jsonText) > b.remaining {
 					return unsupportedBody(field)
 				}
-				b.remaining -= len(decoded)
-				if _, _, err := scanTextDepth(decoded, field, false, depth+1, b); err != nil {
+				b.remaining -= len(jsonText)
+				if _, _, err := scanTextDepth(jsonText, field, false, depth+1, b); err != nil {
 					return err
 				}
 			}

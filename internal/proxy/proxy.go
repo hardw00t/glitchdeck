@@ -1077,7 +1077,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if configured && previewMetadata&(previewMetadataRequestTrailersIncomplete|previewMetadataReplayTrailersIncomplete) != 0 {
 				previewMetadata |= previewMetadataProtected
 			}
-			scannable, form, unambiguous := scannablePreview(r)
+			scannable, form, plainText := scannablePreview(r)
 			var snippet string
 			if configured {
 				if previewComplete && scannable {
@@ -1087,13 +1087,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				snippet = snippet[:min(len(snippet), bodyPreviewLimit)]
-			} else if unambiguous {
+			} else if scannable {
 				complete := previewComplete || requestTrailerEOF.Load()
 				previewMu.Lock()
 				snippet = string(preview)
 				previewMu.Unlock()
-				if len(snippet) >= bodyPreviewLimit || !complete && r.ContentLength != int64(len(snippet)) ||
-					sensitive.Active() && (!scannable || !safeBodyPreview(sensitive, snippet, form)) {
+				if len(snippet) >= bodyPreviewLimit || !complete && r.ContentLength != int64(len(snippet)) {
 					snippet = ""
 				}
 			}
@@ -1112,6 +1111,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			requestHeaders, requestClipped := inspectorHeaders(r.Header, sensitive, screenHeaders)
 			responseHeaders, responseClipped := inspectorHeaders(upstreamHeaders, sensitive, screenHeaders)
 			metadata := previewMetadata | requestClipped<<previewMetadataRequestHeaderShift | responseClipped<<previewMetadataResponseHeaderShift
+			if plainText {
+				metadata |= previewMetadataPlainText
+			}
 			p.publishPreview(gen, map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),
 				"status": status, "latency_ms": time.Since(start).Milliseconds(), "req_bytes": streamedBytes.Load(), "resp_bytes": n,

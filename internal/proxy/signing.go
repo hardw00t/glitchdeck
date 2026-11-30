@@ -154,9 +154,13 @@ const (
 	previewMetadataSSE                       = previewMetadataSSEClipped << 1
 	previewMetadataSSEEventClipped           = previewMetadataSSE << 1
 	previewMetadataSSEIDClipped              = previewMetadataSSEEventClipped << 1
+	previewMetadataPlainText                 = previewMetadataSSEIDClipped << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
+	if snippet, ok := event["body_snippet"].(string); ok && (!utf8.ValidString(snippet) || strings.IndexByte(snippet, 0) >= 0) {
+		delete(event, "body_snippet")
+	}
 	if scannable {
 		metadata |= previewMetadataScannable
 	}
@@ -183,24 +187,25 @@ func previewEncodingUnambiguous(h http.Header) bool {
 	return true
 }
 
-func scannablePreview(r *http.Request) (scannable, form, unambiguous bool) {
+func scannablePreview(r *http.Request) (scannable, form, plainText bool) {
 	if !previewEncodingUnambiguous(r.Header) {
 		return false, false, false
 	}
 	encoding := strings.TrimSpace(r.Header.Get("Content-Encoding"))
 	if encoding != "" && !strings.EqualFold(encoding, "identity") || unscannableEncoding(r.Header, r.TransferEncoding) {
-		return false, false, true
+		return false, false, false
 	}
 	if contentType := r.Header.Get("Content-Type"); contentType != "" {
 		media, params, err := mime.ParseMediaType(contentType)
 		if charset, ok := params["charset"]; ok && !strings.EqualFold(charset, "utf-8") && !strings.EqualFold(charset, "us-ascii") {
-			return false, false, true
+			return false, false, false
 		}
 		form := media == "application/x-www-form-urlencoded"
-		return err == nil && (media == "text/plain" || form ||
-			media == "application/json" || strings.HasSuffix(media, "+json")), form, true
+		plainText := media == "text/plain"
+		return err == nil && (plainText || form ||
+			media == "application/json" || strings.HasSuffix(media, "+json")), form, plainText
 	}
-	return true, false, true
+	return true, false, false
 }
 
 func (p *Proxy) resetSigningRegistry() {
@@ -250,11 +255,15 @@ var previewBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-
 var previewBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 
 func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bool {
+	return safeMediaBodyPreview(sensitive, preview, form, false)
+}
+
+func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText bool) bool {
 	if len(preview) >= bodyPreviewLimit {
 		return false
 	}
 	unsafe := previewScreen(sensitive)
-	return safePreview(preview, unsafe) && (!form || safeFormComponents(preview, true, unsafe))
+	return safePreview(preview, unsafe, plainText) && (!form || safeFormComponents(preview, true, unsafe))
 }
 
 func previewScreen(sensitive *signing.Sensitive) func(string) bool {
@@ -267,7 +276,7 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 	scanInflated := func(text string, depth int) bool {
 		return utf8.ValidString(text) && safePreview(text, func(value string) bool {
 			return screen(value, depth)
-		})
+		}, false)
 	}
 	screen = func(text string, depth int) bool {
 		if sensitive.Matches(text) || signing.MatchesCredential(text) {
@@ -297,10 +306,10 @@ func previewScreen(sensitive *signing.Sensitive) func(string) bool {
 				if sensitive.Matches(data) || signing.MatchesCredential(data) {
 					return true
 				}
-				trimmed := strings.TrimLeft(data, " \t\r\n")
-				if trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0])) && json.Valid([]byte(data)) {
+				jsonText := strings.TrimPrefix(data, "\ufeff")
+				if jsonLooking(jsonText) && json.Valid([]byte(jsonText)) {
 					remaining -= len(data)
-					if remaining < 0 || depth >= 8 || !safePreviewJSON(data, func(value string) bool {
+					if remaining < 0 || depth >= 8 || !safePreviewJSON(jsonText, func(value string) bool {
 						return screen(value, depth+1)
 					}) {
 						return true
@@ -347,14 +356,23 @@ func safeWSPreview(sensitive *signing.Sensitive, preview string) bool {
 			}
 		}
 		return unsafe(text)
-	})
+	}, false)
 }
 
-func safePreview(preview string, unsafe func(string) bool) bool {
+func jsonLooking(text string) bool {
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	return trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0]))
+}
+
+func safePreview(preview string, unsafe func(string) bool, plainText bool) bool {
 	if unsafe(preview) {
 		return false
 	}
 	if !strings.ContainsRune(preview, '\\') {
+		return true
+	}
+	preview = strings.TrimPrefix(preview, "\ufeff")
+	if plainText && !jsonLooking(preview) {
 		return true
 	}
 	if !json.Valid([]byte(preview)) {
@@ -427,7 +445,8 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 				} else if text, ok := item.(string); key == "body_snippet" && ok {
 					scannable := metadata&previewMetadataScannable != 0
 					form := metadata&previewMetadataForm != 0
-					if protected && !scannable || !safeBodyPreview(sensitive, text, form) {
+					plainText := metadata&previewMetadataPlainText != 0
+					if !scannable || !safeMediaBodyPreview(sensitive, text, form, plainText) {
 						changed = true
 						delete(v, key)
 					}

@@ -415,7 +415,16 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		}
 		var ignoreJSONPaths []string
 		if a.TapePath != "" {
-			t, e := s.readTape(a.TapePath)
+			data, e := s.readTapeBytes(a.TapePath)
+			if e != nil {
+				switch e.Error() {
+				case "tape path is empty or escapes workdir", "tape must be a regular file", "tape must be a regular file of at most 1 MiB", "tape exceeds 1 MiB":
+					return fail("INVALID_TAPE", e.Error()), nil
+				default:
+					return fail("INVALID_TAPE", "invalid tape: [redacted]"), nil
+				}
+			}
+			t, e := tape.Decode(bytes.NewReader(data))
 			if e != nil {
 				return fail("INVALID_TAPE", tape.DecoderDiagnostic(e).Error()), nil
 			}

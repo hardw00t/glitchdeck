@@ -59,7 +59,7 @@ func (b *Bus) SetEventDataFilter(filter func(json.RawMessage, uint32) json.RawMe
 		e := &b.ring[index]
 		if b.dataFilter != nil {
 			oldLen := len(e.Data)
-			e.Data = b.dataFilter(e.Data, e.metadata)
+			e.Data = b.filteredData(*e)
 			b.bytes += len(e.Data) - oldLen
 		}
 		e.filterEpoch = b.filterEpoch
@@ -74,9 +74,17 @@ func (b *Bus) Filter(e Event) Event {
 		e.Data = json.RawMessage("null")
 	}
 	if b.dataFilter != nil {
-		e.Data = b.dataFilter(e.Data, e.metadata)
+		e.Data = b.filteredData(e)
 	}
 	return e
+}
+
+func (b *Bus) filteredData(e Event) json.RawMessage {
+	data := b.dataFilter(e.Data, e.metadata)
+	if len(data)+len(e.Type) > maxEventBytes {
+		return json.RawMessage("null")
+	}
+	return data
 }
 
 func (b *Bus) Publish(kind string, data any) {
@@ -92,6 +100,9 @@ func (b *Bus) PublishWithMetadata(kind string, data any, metadata uint32) {
 	defer b.mu.Unlock()
 	if b.dataFilter != nil {
 		payload = b.dataFilter(payload, metadata)
+		if len(payload)+len(kind) > maxEventBytes {
+			return
+		}
 	}
 	b.id++
 	e := Event{ID: b.id, Type: kind, Data: payload, filterEpoch: b.filterEpoch, metadata: metadata}
@@ -141,7 +152,7 @@ func (b *Bus) history(limit int) []Event {
 	copy(events[n:], b.ring[:limit-n])
 	if b.dataFilter != nil {
 		for i := range events {
-			events[i].Data = b.dataFilter(events[i].Data, events[i].metadata)
+			events[i].Data = b.filteredData(events[i])
 		}
 	}
 	return events

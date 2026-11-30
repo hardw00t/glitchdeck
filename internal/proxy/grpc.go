@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/grpcwire"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func relayGRPCMessages(w http.ResponseWriter, body io.Reader, count int, code int, message string) (int64, bool, error) {
@@ -58,7 +59,10 @@ func grpcHeader(resp *http.Response, key string) string {
 }
 
 func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code *int, source, message, kind, action, h2Error, ruleID string, applied bool, reqCount, respCount int, start time.Time, metadata uint32) {
-	service, method, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	var service, method string
+	if !p.SigningSensitive().UnsafeRequestURI(signing.RedactQuery(r.URL.RequestURI())) {
+		service, method, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	}
 	deadline, _ := grpcwire.ParseTimeout(r.Header.Get("Grpc-Timeout"))
 	name := ""
 	if code != nil {

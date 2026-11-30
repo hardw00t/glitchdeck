@@ -42,8 +42,9 @@ func TestGD249SchemelessProxyCredentials(t *testing.T) {
 		}
 	}
 	args := []string{"curl", "--proxy", "127.0.0.1:8080", "--cert", "-x", "-d@body.txt", "--proxy-cert", "file"}
-	if !reflect.DeepEqual(reportCommand(args), args) {
-		t.Fatal("benign proxy or certificate changed")
+	want := []string{"curl", "--proxy", "127.0.0.1:8080", "--cert", "-x", "[redacted]", "--proxy-cert", "file"}
+	if !reflect.DeepEqual(reportCommand(args), want) {
+		t.Fatal("ambiguous proxy operand or benign certificate was handled incorrectly")
 	}
 }
 

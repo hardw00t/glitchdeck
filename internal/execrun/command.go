@@ -24,16 +24,48 @@ func reportCommand(command []string) []string {
 		return ok && (strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Set-Cookie") ||
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
+	programIndex := 0
+	for programIndex < len(command) && strings.EqualFold(filepath.Base(command[programIndex]), "env") {
+		programIndex++
+		for programIndex < len(command) {
+			arg := command[programIndex]
+			short := strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--")
+			flags := strings.TrimLeft(strings.TrimPrefix(arg, "-"), "i0v")
+			if short && strings.HasPrefix(flags, "S") || arg == "--split-string" || strings.HasPrefix(arg, "--split-string=") {
+				for i := programIndex; i < len(out); i++ {
+					out[i] = "[redacted]"
+				}
+				programIndex = len(command)
+				break
+			}
+			if arg == "--" {
+				programIndex++
+				break
+			}
+			if short && (flags == "u" || flags == "C" || flags == "a") || arg == "--unset" || arg == "--chdir" || arg == "--argv0" {
+				programIndex += 2
+				continue
+			}
+			if strings.HasPrefix(arg, "-") || strings.Contains(arg, "=") {
+				programIndex++
+				continue
+			}
+			break
+		}
+		for programIndex < len(command) && strings.Contains(command[programIndex], "=") {
+			programIndex++
+		}
+	}
 	program := ""
-	if len(command) != 0 {
-		program = strings.ToLower(filepath.Base(command[0]))
+	if programIndex < len(command) {
+		program = strings.ToLower(filepath.Base(command[programIndex]))
 	}
 	curl := program == "curl" || program == "curl.exe"
 	shell := program == "sh" || program == "bash"
 	shellCommand := -1
 	if shell {
 		commandMode := false
-		for i := 1; i < len(command); i++ {
+		for i := programIndex + 1; i < len(command); i++ {
 			arg := command[i]
 			if arg == "--" {
 				if commandMode {
@@ -47,11 +79,21 @@ func reportCommand(command []string) []string {
 				}
 				break
 			}
-			if arg[0] == '-' && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
-				commandMode = true
-			}
-			switch arg {
-			case "-o", "-O", "+o", "+O", "--rcfile", "--init-file":
+			if !strings.HasPrefix(arg, "--") {
+				flags := arg[1:]
+				if arg[0] == '-' && strings.Contains(flags, "c") {
+					commandMode = true
+				}
+				if pos := strings.IndexAny(flags, "oO"); pos >= 0 {
+					if pos != len(flags)-1 {
+						for j := i + 1; j < len(out); j++ {
+							out[j] = "[redacted]"
+						}
+						break
+					}
+					i++
+				}
+			} else if arg == "--rcfile" || arg == "--init-file" {
 				i++
 			}
 		}
@@ -71,6 +113,7 @@ func reportCommand(command []string) []string {
 		return false, false
 	}
 	next := ""
+	uncertainCurl := false
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
 		if i == shellCommand {
@@ -80,46 +123,58 @@ func reportCommand(command []string) []string {
 		}
 		option := arg
 		if curl && len(option) > 2 && option[0] == '-' && option[1] != '-' {
-			if i := strings.IndexAny(option[1:], "UbuHEx"); i > 0 &&
-				strings.Trim(option[1:1+i], "aBfGIijkJlLnNOpsSQRvZqg012346#") == "" {
-				option = "-" + option[1+i:]
+			// A short option that takes a value ends the cluster; any suffix is its operand.
+			flags := strings.TrimLeft(option[1:], "aBfgGIijkJlLMnNOpsSRvVZq012346#:")
+			if flags != "" && len(flags) != len(option)-1 {
+				option = "-" + flags
 			}
 		}
 		proxyShort := curl && strings.HasPrefix(option, "-x")
-		proxyAttached := next == "" && (strings.HasPrefix(option, "--proxy=") || proxyShort && option != "-x")
+		proxyAttached := strings.HasPrefix(option, "--proxy=") || proxyShort && option != "-x"
 		redact := proxyAttached && strings.Contains(option, "@")
 		separate, attached := credentialOption(option)
 		// Unknown curl options can take operands. An ambiguous parse must not reveal credentials.
 		if curl && separate && i+1 < len(out) {
 			out[i+1] = "[redacted]"
 		}
-		if next == "" && (option == "--proxy" || proxyShort && option == "-x") && i+1 < len(out) && strings.Contains(command[i+1], "@") {
+		proxySeparate := option == "--proxy" || proxyShort && option == "-x"
+		if proxySeparate && i+1 < len(out) && strings.Contains(command[i+1], "@") {
 			out[i+1] = "[redacted]"
 		}
-		if next != "" {
-			redact = redact || curl && attached || next == "value" || next == "cert" && strings.Contains(arg, ":") || next == "header" && headerSensitive(arg)
-			next = ""
-		} else {
+		pending := next
+		next = ""
+		redact = redact || pending == "value" || pending == "cert" && strings.Contains(arg, ":") ||
+			pending == "header" && headerSensitive(arg) || pending != "" && curl && attached
+		// An unknown curl option may have consumed an option-looking token.
+		// Screen both interpretations of later flags.
+		if pending == "" || uncertainCurl {
 			switch {
+			case curl && (proxySeparate || option == "--user-agent" || option == "--referer" || option == "--output"):
+				next = "plain"
 			case option == "-H" || option == "--header" || option == "--proxy-header":
 				next = "header"
 			case strings.HasPrefix(option, "-H"):
-				redact = headerSensitive(strings.TrimPrefix(option[2:], "="))
+				redact = redact || headerSensitive(strings.TrimPrefix(option[2:], "="))
 			case strings.HasPrefix(option, "--header="):
-				redact = headerSensitive(option[len("--header="):])
+				redact = redact || headerSensitive(option[len("--header="):])
 			case strings.HasPrefix(option, "--proxy-header="):
-				redact = headerSensitive(option[len("--proxy-header="):])
+				redact = redact || headerSensitive(option[len("--proxy-header="):])
 			case option == "-E" || option == "--cert" || option == "--proxy-cert":
 				next = "cert"
 			case strings.HasPrefix(option, "-E"):
-				redact = strings.Contains(strings.TrimPrefix(option[2:], "="), ":")
+				redact = redact || strings.Contains(strings.TrimPrefix(option[2:], "="), ":")
 			case strings.HasPrefix(option, "--cert="):
-				redact = strings.Contains(option[len("--cert="):], ":")
+				redact = redact || strings.Contains(option[len("--cert="):], ":")
 			case strings.HasPrefix(option, "--proxy-cert="):
-				redact = strings.Contains(option[len("--proxy-cert="):], ":")
+				redact = redact || strings.Contains(option[len("--proxy-cert="):], ":")
 			default:
 				if separate {
 					next = "value"
+				} else if curl && len(option) == 2 && option[0] == '-' &&
+					strings.ContainsRune("ACcDdeFhmKoPQrtTwXYyz", rune(option[1])) {
+					next = "plain"
+				} else if curl && strings.HasPrefix(option, "--") && len(option) > 2 && !strings.ContainsRune(option, '=') {
+					uncertainCurl = true
 				}
 				redact = redact || attached
 			}

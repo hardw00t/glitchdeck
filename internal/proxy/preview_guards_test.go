@@ -23,8 +23,8 @@ func TestPreviewMetadataSurvivesHistoryAndRotation(t *testing.T) {
 	publishTestUpload(t, p, endpoint, contentType, "opaque")
 	select {
 	case event := <-ch:
-		if previewIn(t, event) != "opaque" {
-			t.Fatal("unsigned preview changed at capture")
+		if previewIn(t, event) != "" {
+			t.Fatal("unscannable preview reached live subscriber")
 		}
 		p.SigningSensitive().ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + digest}})
 		if previewIn(t, bus.Filter(event)) != "" {
