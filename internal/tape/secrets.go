@@ -127,6 +127,9 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					if _, _, err := scanTextDepth(decoded, field, false, depth+1, b); err != nil {
 						return err
 					}
+					if err := checkJSONCredentialNames(decoded, field, false, false, b); err != nil {
+						return err
+					}
 				} else if err := b.checkSigningBase64(decoded, field, depth+1); err != nil {
 					return err
 				}

@@ -67,6 +67,13 @@ func reportCommand(command []string) []string {
 	}
 	curl := program == "curl" || program == "curl.exe"
 	shellName := strings.TrimSuffix(program, ".exe")
+	if shellName == "busybox" && programIndex+1 < len(command) {
+		applet := strings.ToLower(command[programIndex+1])
+		if applet == "sh" || applet == "ash" {
+			shellName = applet
+			programIndex++
+		}
+	}
 	shell := shellName == "sh" || shellName == "bash" || shellName == "dash" || shellName == "zsh" || shellName == "ksh" || shellName == "ash"
 	shellCommand := -1
 	if shell {

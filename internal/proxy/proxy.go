@@ -109,6 +109,8 @@ func (p *Proxy) screenCassetteRequest(method, path string) (string, string) {
 	}
 	if sensitive.Active() && sensitive.Matches(method) {
 		method = ""
+	} else if signing.MatchesCredential(method) {
+		method = "[redacted]"
 	}
 	return method, path
 }
@@ -1112,6 +1114,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			metadata := previewMetadata | requestClipped<<previewMetadataRequestHeaderShift | responseClipped<<previewMetadataResponseHeaderShift
 			if plainText {
 				metadata |= previewMetadataPlainText
+			} else if scannable && !form && r.Header.Get("Content-Type") != "" {
+				metadata |= previewMetadataJSON
 			}
 			p.publishPreview(gen, map[string]any{
 				"seq": seq, "ts_ms": start.UnixMilli(), "method": r.Method, "path": r.URL.RequestURI(),

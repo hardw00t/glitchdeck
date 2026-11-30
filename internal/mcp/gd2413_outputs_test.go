@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,36 @@ func TestGD2413ExportScreensPaths(t *testing.T) {
 	}
 	if result["out_path"] != filepath.Join(base, "safe.yaml") || result["tape_path"] != "safe.yaml" {
 		t.Fatalf("safe export: %v", result)
+	}
+}
+
+func TestGD2413ExportRejectsEncodedSecretPaths(t *testing.T) {
+	s, _ := exportTestServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	secret := "fixture-" + strings.Repeat("X", 36)
+	t.Setenv("GD2413_ENCODED_PATH_KEY", secret)
+	(signing.Config{SecretEnv: "GD2413_ENCODED_PATH_KEY"}).ObserveSecret(s.p.SigningSensitive())
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(secret))
+	dir := filepath.Join(s.opts.Workdir, encoded)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(s.opts.Workdir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(encoded, "capture.yaml"), filepath.Join("alias", "capture.yaml")} {
+		raw, _ := json.Marshal(map[string]string{"name": "capture", "out_path": path})
+		result, _ := s.call("tape_export", raw)
+		if problem, ok := result["error"].(map[string]string); !ok || problem["code"] != "INVALID_PATH" || problem["message"] != "invalid output path" {
+			t.Fatalf("encoded secret path accepted: %v", result)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "capture.yaml")); !os.IsNotExist(err) {
+			t.Fatalf("encoded secret destination was written: %v", err)
+		}
+	}
+	raw := []byte(`{"name":"capture","out_path":"100%.yaml"}`)
+	result, _ := s.call("tape_export", raw)
+	if result["tape_path"] != "100%.yaml" {
+		t.Fatalf("ordinary output path was rejected: %v", result["error"])
 	}
 }
 

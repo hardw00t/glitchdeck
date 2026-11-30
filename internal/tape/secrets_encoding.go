@@ -464,6 +464,15 @@ func classifyExportBodyWithTextCollision(body, contentType, encoding, transfer, 
 		if err != nil {
 			return exportBodyClass{}, err
 		}
+		if result.media == "application/json" || strings.HasSuffix(result.media, "+json") {
+			if len(result.text) > budget.remaining {
+				return blocked()
+			}
+			budget.remaining -= len(result.text)
+			if !json.Valid([]byte(strings.TrimPrefix(result.text, "\ufeff"))) {
+				return blocked()
+			}
+		}
 		if htmlMarkup(result.media, result.text) {
 			if len(result.text) > budget.remaining {
 				return blocked()

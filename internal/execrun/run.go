@@ -1210,8 +1210,8 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 		if !ok {
 			continue
 		}
-		if id, ok := fault["rule_id"].(string); ok {
-			fault["rule_id"] = safe(id)
+		if id, ok := fault["rule_id"].(string); ok && proxy.UnsafeFaultLabel(sensitive, id) {
+			fault["rule_id"] = redacted
 		}
 		if replays, ok := fault["replays"].(*proxy.ReplayStats); ok {
 			screenCounts(replays.MissingSigningEnv)

@@ -154,13 +154,14 @@ const (
 	previewMetadataPlainText                 = previewMetadataSSEIDClipped << 1
 	previewMetadataGRPC                      = previewMetadataPlainText << 1
 	previewMetadataFaultState                = previewMetadataGRPC << 1
+	previewMetadataJSON                      = previewMetadataFaultState << 1
 )
 
 func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form bool, metadata uint32) {
 	if snippet, ok := event["body_snippet"].(string); ok && (!utf8.ValidString(snippet) || strings.IndexByte(snippet, 0) >= 0) {
 		delete(event, "body_snippet")
 	}
-	if run, ok := event["run_id"].(string); ok && (signing.MatchesCredential(run) || p.SigningSensitive().Matches(run)) {
+	if run, ok := event["run_id"].(string); ok && UnsafeFaultLabel(p.SigningSensitive(), run) {
 		delete(event, "run_id")
 	}
 	if scannable {
@@ -260,18 +261,37 @@ var previewBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-
 var previewBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 
 func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bool {
-	return safeMediaBodyPreview(sensitive, preview, form, false)
+	return safeMediaBodyPreview(sensitive, preview, form, false, false)
 }
 
-func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText bool) bool {
+func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText, declaredJSON bool) bool {
 	if len(preview) >= bodyPreviewLimit || plainText && signing.HasPlainFormCredential(preview) {
 		return false
 	}
-	unsafe := previewScreen(sensitive, bodyPreviewLimit)
+	if !form {
+		text := strings.TrimLeft(preview, "\ufeff \t\r\n")
+		if declaredJSON || jsonLooking(text) {
+			if valid := json.Valid([]byte(text)); !valid && declaredJSON || valid && signing.HasJSONCredential(text, nil) {
+				return false
+			}
+		}
+	}
+	unsafe := previewScreen(sensitive, bodyPreviewLimit, true)
 	return (!form || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
 }
 
-func previewScreen(sensitive *signing.Sensitive, limit int) func(string) bool {
+// UnsafeFaultLabel checks a public label using the fault-state decoded-value screen.
+func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
+	// Labels are short words; only recognised compression headers are inflated, so
+	// ordinary IDs that happen to decode as Base64 are not mistaken for opaque data.
+	return value != "" && screenPreview(sensitive, max(bodyPreviewLimit, len(value)), false, false)(value)
+}
+
+func previewScreen(sensitive *signing.Sensitive, limit int, jsonMembers bool) func(string) bool {
+	return screenPreview(sensitive, limit, jsonMembers, true)
+}
+
+func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, speculative bool) func(string) bool {
 	remaining := 8 * limit
 	// Folded runs and standalone words each get one bounded lexical pass.
 	standalone := 5 * limit
@@ -285,7 +305,7 @@ func previewScreen(sensitive *signing.Sensitive, limit int) func(string) bool {
 		}, false)
 	}
 	screen = func(text string, depth int) bool {
-		if sensitive.Matches(text) || signing.MatchesCredential(text) {
+		if sensitive != nil && sensitive.Matches(text) || signing.MatchesCredential(text) {
 			return true
 		}
 		unsafeToken := func(token string, work *int) bool {
@@ -313,19 +333,25 @@ func previewScreen(sensitive *signing.Sensitive, limit int) func(string) bool {
 				if strings.HasPrefix(data, "\xff\xfe") || strings.HasPrefix(data, "\xfe\xff") {
 					return true
 				}
-				if sensitive.Matches(data) || signing.MatchesCredential(data) {
+				if sensitive != nil && sensitive.Matches(data) || signing.MatchesCredential(data) {
 					return true
 				}
 				jsonText := strings.TrimPrefix(data, "\ufeff")
 				if jsonLooking(jsonText) && json.Valid([]byte(jsonText)) {
 					remaining -= len(data)
+					if jsonMembers && utf8.ValidString(jsonText) {
+						remaining -= len(jsonText)
+						if remaining < 0 || signing.HasJSONCredential(jsonText, nil) {
+							return true
+						}
+					}
 					if remaining < 0 || depth >= 8 || !safePreviewJSON(jsonText, func(value string) bool {
 						return screen(value, depth+1)
 					}) {
 						return true
 					}
 				}
-				if !inflate.Scan(data, &remaining, depth+1, offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
+				if !inflate.Scan(data, &remaining, depth+1, speculative && offset == 0 && len(part) == len(token) && boundedinflate.SpeculativeBase64(part), scanInflated) {
 					return true
 				}
 			}
@@ -358,7 +384,7 @@ func safeStreamPreview(sensitive *signing.Sensitive, preview string) bool {
 	if len(preview) > bodyPreviewLimit {
 		return false
 	}
-	unsafe := previewScreen(sensitive, bodyPreviewLimit)
+	unsafe := previewScreen(sensitive, bodyPreviewLimit, false)
 	return safePreview(preview, func(text string) bool {
 		if strings.ContainsRune(text, '%') {
 			if decoded, err := url.PathUnescape(text); err != nil || decoded != text && unsafe(decoded) {
@@ -437,7 +463,8 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 	faultState := metadata&previewMetadataFaultState != 0
 	protected := faultState || sensitive.Active() || metadata&previewMetadataProtected != 0
 	if !protected && metadata&(previewMetadataSSE|previewMetadataWS|previewMetadataGRPC) == 0 &&
-		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) && !bytes.Contains(data, []byte(`"run_id":`)) {
+		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) &&
+		!bytes.Contains(data, []byte(`"run_id":`)) && !bytes.Contains(data, []byte(`"rule_id":`)) && !bytes.Contains(data, []byte(`"fault_id":`)) {
 		return data
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -477,11 +504,10 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 		}
 	}
 	var scrub func(any) any
-	faultUnsafe := func(value string) bool { return previewScreen(sensitive, max(bodyPreviewLimit, len(value)))(value) }
 	scrub = func(value any) any {
 		switch v := value.(type) {
 		case string:
-			if sensitive.Matches(v) || faultState && faultUnsafe(v) {
+			if faultState && UnsafeFaultLabel(sensitive, v) || !faultState && sensitive.Matches(v) {
 				changed = true
 				return nil
 			}
@@ -492,17 +518,18 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 			}
 		case map[string]any:
 			for key, item := range v {
-				if protected && (sensitive.Matches(key) || faultState && faultUnsafe(key)) {
+				if protected && (faultState && UnsafeFaultLabel(sensitive, key) || !faultState && sensitive.Matches(key)) {
 					changed = true
 					delete(v, key)
-				} else if text, ok := item.(string); key == "run_id" && ok && (signing.MatchesCredential(text) || sensitive.Matches(text)) {
+				} else if text, ok := item.(string); ok && (key == "run_id" || key == "rule_id" || key == "fault_id") && UnsafeFaultLabel(sensitive, text) {
 					changed = true
 					delete(v, key)
 				} else if text, ok := item.(string); key == "body_snippet" && ok {
 					scannable := metadata&previewMetadataScannable != 0
 					form := metadata&previewMetadataForm != 0
 					plainText := metadata&previewMetadataPlainText != 0
-					if !scannable || !safeMediaBodyPreview(sensitive, text, form, plainText) {
+					declaredJSON := metadata&previewMetadataJSON != 0
+					if !scannable || !safeMediaBodyPreview(sensitive, text, form, plainText, declaredJSON) {
 						changed = true
 						delete(v, key)
 					}

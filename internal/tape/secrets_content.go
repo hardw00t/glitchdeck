@@ -342,52 +342,20 @@ func checkJSONCredentialNames(body, field string, redact, generatedMarker bool, 
 	if !json.Valid([]byte(body)) {
 		return nil
 	}
-	// Read tokens rather than a map so earlier duplicate members are checked too.
-	d := json.NewDecoder(strings.NewReader(body))
-	d.UseNumber()
-	var walk func(bool) error
-	walk = func(credential bool) error {
-		value, err := d.Token()
-		if err != nil {
-			return unsupportedBody(field)
+	allow := func(text string) bool {
+		if (budget.generatedMarkers || generatedMarker) && text == "REDACTED" {
+			return true
 		}
-		delim, composite := value.(json.Delim)
-		if credential && value != nil && !(composite && !d.More()) {
-			if text, ok := value.(string); ok {
-				if text == "" || (budget.generatedMarkers || generatedMarker) && text == "REDACTED" {
-					return nil
-				}
-				if redact {
-					clean, changed, err := scanTextDepth(text, field, true, 1, budget)
-					if err == nil && changed && clean == "REDACTED" {
-						return nil
-					}
-				}
-			}
-			return &ExportBlockedError{Kind: "credential_form", Field: field}
+		if redact {
+			clean, changed, err := scanTextDepth(text, field, true, 1, budget)
+			return err == nil && changed && clean == "REDACTED"
 		}
-		if !composite {
-			return nil
-		}
-		for d.More() {
-			sensitiveName := false
-			if delim == '{' {
-				name, err := d.Token()
-				if err != nil {
-					return unsupportedBody(field)
-				}
-				sensitiveName = signing.SensitiveQueryName(name.(string))
-			}
-			if err := walk(sensitiveName); err != nil {
-				return err
-			}
-		}
-		if _, err := d.Token(); err != nil {
-			return unsupportedBody(field)
-		}
-		return nil
+		return false
 	}
-	return walk(false)
+	if signing.HasJSONCredential(body, allow) {
+		return &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
+	return nil
 }
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {

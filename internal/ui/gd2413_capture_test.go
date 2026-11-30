@@ -112,3 +112,37 @@ func TestGD2413FaultStateEventScreensEncodedID(t *testing.T) {
 		t.Fatal("fault update did not publish state")
 	}
 }
+
+func TestGD2413FaultStateEventRescreensNewlyObservedSecret(t *testing.T) {
+	bus := telemetry.New()
+	p := proxy.New(nil, fault.Config{}, bus)
+	defer p.Close()
+	_, events, unsubscribe := bus.Subscribe()
+	defer unsubscribe()
+	secret := strings.Repeat("a4", 32)
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(secret))
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/faults", strings.NewReader(`{"id":"`+encoded+`","enabled":true,"fault":{"type":"tcp-rst"}}`))
+	request.RemoteAddr = "127.0.0.1:12345"
+	w := httptest.NewRecorder()
+	New(p, bus, Options{}).ServeHTTP(w, request)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("fault update status = %d", w.Code)
+	}
+	var event telemetry.Event
+	select {
+	case event = <-events:
+	default:
+		t.Fatal("fault update did not publish state")
+	}
+	if !strings.Contains(string(event.Data), encoded) {
+		t.Fatal("event did not preserve the initially safe ID")
+	}
+	registry := p.SigningSensitive()
+	registry.ObserveHeader(http.Header{"Stripe-Signature": {"v1=" + secret}})
+	if p.SigningSensitive() != registry || !registry.Matches(secret) {
+		t.Fatal("secret was not observed by the original registry")
+	}
+	if delivered := bus.Filter(event); strings.Contains(string(delivered.Data), encoded) {
+		t.Fatal("delivered fault state contained the encoded secret")
+	}
+}

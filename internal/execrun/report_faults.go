@@ -2,13 +2,12 @@ package execrun
 
 import (
 	"github.com/hardw00t/glitchdeck/internal/proxy"
-	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func (e *Envelope) SetAppliedFaults(faults []proxy.AppliedFault) {
 	for _, fault := range faults {
 		id := fault.RuleID
-		if signing.MatchesCredential(id) {
+		if proxy.UnsafeFaultLabel(nil, id) {
 			id = "[redacted]"
 		}
 		entry := map[string]any{"rule_id": id, "type": fault.Type, "count": fault.Count}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hardw00t/glitchdeck/internal/execrun"
+	"github.com/hardw00t/glitchdeck/internal/proxy"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
@@ -84,7 +85,8 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 		if faults, ok := result["faults_triggered"].([]any); ok {
 			for _, entry := range faults {
 				if item, ok := entry.(map[string]any); ok {
-					if label, ok := item["rule_id"].(string); ok && label != "[redacted]" && unsafeLabel(label) {
+					if label, ok := item["rule_id"].(string); ok && label != "[redacted]" &&
+						(proxy.UnsafeFaultLabel(liveRegistry, label) || current != liveRegistry && proxy.UnsafeFaultLabel(current, label)) {
 						item["rule_id"] = "[redacted]"
 					}
 				}
@@ -105,6 +107,7 @@ func runTape(ctx context.Context, t tape.Tape, name, override string, timeout ti
 	results, report, err := tape.RunWithScreenedAssertions(ctx, t, override)
 	envelope := execrun.Envelope{FaultsTriggered: []any{}}
 	envelope.SetAppliedFaults(report.AppliedFaults)
+	envelope.ScreenSigningOutput(report.SigningSensitive())
 	addDiagnostics := func(result map[string]any) map[string]any {
 		if len(envelope.SigningSecretMissing) != 0 {
 			result["signing_secret_missing"] = envelope.SigningSecretMissing
