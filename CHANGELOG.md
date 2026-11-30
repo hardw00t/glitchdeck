@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.4.14
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.13.
+
+### Fixed
+- **History and live events:** WebSocket and SSE previews, and SSE event names and IDs, are omitted when they carry credential-named JSON members, including Base64-encoded JSON, as HTTP previews already were.
+- **Exports:** NDJSON (including `text/x-ndjson`) and JSON-sequence bodies are exported only when every record parses completely and contains no credential-named members; HTTP Basic credentials in exported content are now detected.
+- **Recording:** `Fastly-Key` and `X-JFrog-Art-Api` headers are not recorded, and exec reports use the same header list; `refreshToken` and `oauth_token` are treated as credential names.
+- **Exec reports:** inline request bodies and `--variable` values passed to curl are omitted from the report copy, recorded command names are classified with either path separator, fault-expectation names and diffs use screened rule IDs, and HTTP Basic credentials are suppressed in retained output, including headers split by output truncation. The child still runs with its arguments unchanged and live output is unchanged.
+- **Results:** failed assertions on credential-named fields no longer print expected or actual values, including Base64-encoded keys; MCP `tape_run` results and errors are screened against both the tape's keys and the keys of any proxy running when the reply is sent.
+
+### Compatibility
+go.mod and action.yml are unchanged. Without signing, the visible changes are omitted stream previews and curl body operands, blocked exports of incomplete or credential-bearing NDJSON, dropped headers in recordings, and suppressed values in credential-field assertion failures.
+
 ## v2.4.13
 
 *Signing and export hardening*
