@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.4.11
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.10.
+
+### Fixed
+- **GitHub Action:** release-version resolution runs Python in isolated mode (`python3 -I`) from the runner temp directory instead of the checkout, and the GitHub token is no longer exported to the parsers; it is used only for the authenticated release fetch.
+- **Exports:** Base64 text is decoded and scanned recursively through the full text scanner, so registered keys encoded twice (including percent-encoded inner values) are caught; reset keeps protection for keys found that way.
+- **Recording and history:**
+  - `code` and `password` query parameters are redacted
+  - `X-ClickHouse-Key` and `X-Functions-Key` headers are not recorded
+  - inspector header values, including decoded media-type parameters, are screened for common credential formats with or without signing
+- **Results:** assertion and fault-expectation names that look like credentials are redacted in `test` and `exec` output, reports and MCP `tape_run`, including transport-error messages.
+- **Diagnostics:** `test` flag errors print the usage line instead of the raw value; inherited `SSL_CERT_FILE` / `SSL_CERT_DIR` problems are reported by variable name only; MCP `fault_set` validation errors return a fixed reason and the submitted rule index.
+
+### Compatibility
+go.mod is unchanged. Without signing, the visible changes are additional redacted query parameters and dropped headers in recordings and history, redacted credential-like result names, shorter `test` flag errors and the fixed `fault_set` validation message. Live child output is unchanged.
+
 ## v2.4.10
 
 *Signing and export hardening*
