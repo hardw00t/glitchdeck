@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.4.15
+
+*Recording, export and report hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Recording:** `X-Goog-Encryption-Key`, `X-Goog-Copy-Source-Encryption-Key` and `X-Ms-Encryption-Key` headers are not recorded; `private_token` is treated as a credential name in recorded URLs and wire-event paths.
+- **Exports:** JSON members named like sensitive headers (for example an echoed `Authorization`), serialized JSON inside string members, JSON lines served as `text/plain`, credential-bearing `json_eq` assertion paths, token-bearing `Content-Location` in multipart part headers, Base64-named headers with sensitive names, and SSE `id`/`event` values with credential members (also when percent-encoded) are now screened. Numeric counters such as `max_tokens` stay exportable.
+- **History and live events:** Socket.IO connection packets carrying credentials, including in the namespace query, are omitted from WebSocket previews; structured gRPC error messages with credential members are dropped from `grpc_call` history (the client still receives them unchanged).
+- **Exec reports:** curl `--expand-*` credential, header and proxy options, PowerShell command-mode parameters (including abbreviations and `-CommandWithArgs`) and `cmd.exe /C` or `/K` scripts (including attached text) are omitted from the report copy; PEM private keys split by output truncation are suppressed; credentials in tape filenames, including Base64-encoded ones, are screened without signing. The child still runs with its arguments unchanged and live output is unchanged.
+- **MCP and demo:** while signing is active, MCP `wire_events` and fault-rule replies are withheld or reduced if signing material is registered before the reply is written; fault summaries and demo ledger IDs screen Base64- and percent-encoded credentials. Unsigned MCP sessions are unchanged.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
 ## v2.4.14
 
 *Signing and export hardening*
