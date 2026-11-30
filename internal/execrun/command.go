@@ -214,7 +214,7 @@ func reportCommand(command []string) []string {
 				index, operand = i+1, command[i+1]
 			}
 			switch name {
-			case "--proxy", "-x", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname":
+			case "--proxy", "--proxy1.0", "-x", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname":
 				if strings.Contains(operand, "{{") || strings.Contains(operand, "@") {
 					out[index] = "[redacted]"
 				}
@@ -262,7 +262,7 @@ func reportCommand(command []string) []string {
 		}
 		proxyShort := curl && strings.HasPrefix(option, "-x")
 		proxyName, _, proxyHasValue := strings.Cut(option, "=")
-		proxyLong := proxyName == "--proxy" || curl && (proxyName == "--preproxy" || proxyName == "--socks4" || proxyName == "--socks4a" || proxyName == "--socks5" || proxyName == "--socks5-hostname")
+		proxyLong := proxyName == "--proxy" || curl && (proxyName == "--proxy1.0" || proxyName == "--preproxy" || proxyName == "--socks4" || proxyName == "--socks4a" || proxyName == "--socks5" || proxyName == "--socks5-hostname")
 		proxyAttached := proxyLong && proxyHasValue || proxyShort && option != "-x"
 		redact := proxyAttached && strings.Contains(option, "@")
 		separate, attached := credentialOption(option)

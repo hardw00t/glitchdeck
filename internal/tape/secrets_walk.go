@@ -334,7 +334,10 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 	if flagged || storage != "" && storage != "base64" {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
-	return scanStoredExportBody(body, storage == "base64", encoding, contentType, transfer, field, redact, budget)
+	budget.httpBody = true
+	clean, changed, err := scanStoredExportBody(body, storage == "base64", encoding, contentType, transfer, field, redact, budget)
+	budget.httpBody = false
+	return clean, changed, err
 }
 
 func scanExportMessages(v reflect.Value, field string, redact bool, budget *scanBudget) (reflect.Value, bool, error) {

@@ -706,7 +706,7 @@ func (redactedRunError) Error() string   { return "REDACTED" }
 func (e redactedRunError) Unwrap() error { return e.error }
 
 func screenAssertionName(name string) string {
-	if signing.MatchesCredential(name) {
+	if proxy.UnsafeFaultLabel(nil, name) {
 		return "[redacted]"
 	}
 	return name
@@ -1435,7 +1435,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		diagnostics.onPreview = func(index int) { recordPreviews(index, index+1) }
 	}
 	for _, a := range t.Assertions {
-		result := Result{Name: a.Name, Failures: []string{}}
+		result := Result{Name: screenAssertionName(a.Name), Failures: []string{}}
 		if a.StreamStep != "" {
 			e, ok := sseResults[a.StreamStep]
 			if !ok {

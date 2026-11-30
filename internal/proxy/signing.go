@@ -302,7 +302,7 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 			}
 		}
 	}
-	unsafe := previewScreen(sensitive, bodyPreviewLimit, true)
+	unsafe := screenPreview(sensitive, bodyPreviewLimit, true, true, true, true)
 	if form || !plainText && !declaredJSON && strings.Contains(preview, "=") {
 		if !safeFormComponents(preview, true, unsafe, func(name, value string) bool {
 			return streamHasJSONCredential(value) || polling && name == "d" && previewHasPollingFormCredential(value)
@@ -345,7 +345,7 @@ func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 		return false
 	}
 	screen := func(text string) bool {
-		return screenPreview(sensitive, max(bodyPreviewLimit, len(text)), false, false, true)(text)
+		return screenPreview(sensitive, max(bodyPreviewLimit, len(text)), false, false, true, false)(text)
 	}
 	if screen(value) {
 		return true
@@ -370,14 +370,30 @@ func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 
 // UnsafeMismatchValue screens decoded text and JSON members without probing compressed data.
 func UnsafeMismatchValue(sensitive *signing.Sensitive, value string) bool {
-	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false)(value)
+	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false, false)(value)
 }
 
 func previewScreen(sensitive *signing.Sensitive, limit int, jsonMembers bool) func(string) bool {
-	return screenPreview(sensitive, limit, jsonMembers, true, true)
+	return screenPreview(sensitive, limit, jsonMembers, true, true, false)
 }
 
-func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, speculative, compression bool) func(string) bool {
+func matchesPreviewBearer(text string) bool {
+	for depth := 0; ; depth++ {
+		if signing.MatchesBearerHeader(text) {
+			return true
+		}
+		if depth == 8 || !strings.ContainsRune(text, '%') {
+			return false
+		}
+		decoded, err := url.PathUnescape(text)
+		if err != nil || decoded == text {
+			return false
+		}
+		text = decoded
+	}
+}
+
+func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, speculative, compression, bearerHeaders bool) func(string) bool {
 	remaining := 8 * limit
 	// Folded runs and standalone words each get one bounded lexical pass.
 	standalone := 5 * limit
@@ -391,7 +407,7 @@ func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, specula
 		}, false)
 	}
 	screen = func(text string, depth int) bool {
-		if sensitive != nil && sensitive.Matches(text) {
+		if sensitive != nil && sensitive.Matches(text) || bearerHeaders && matchesPreviewBearer(text) {
 			return true
 		}
 		if !utf8.ValidString(text) {
@@ -431,7 +447,8 @@ func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, specula
 				if strings.HasPrefix(data, "\xff\xfe") || strings.HasPrefix(data, "\xfe\xff") {
 					return true
 				}
-				if sensitive != nil && sensitive.Matches(data) || utf8.ValidString(data) && signing.MatchesCredential(data) {
+				if sensitive != nil && sensitive.Matches(data) ||
+					bearerHeaders && matchesPreviewBearer(data) || utf8.ValidString(data) && signing.MatchesCredential(data) {
 					return true
 				}
 				jsonText := strings.TrimPrefix(data, "\ufeff")

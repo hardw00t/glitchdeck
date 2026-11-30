@@ -192,7 +192,7 @@ func (p *Proxy) replayCapacity(gen, seq uint64, rule *fault.Rule, mode string, f
 	}
 	if report {
 		ruleName := rule.ID
-		if sensitive := p.SigningSensitive(); mode == "timeout_retry" && p.signingEnabled() || sensitive.Active() && sensitive.Matches(ruleName) {
+		if sensitive := p.SigningSensitive(); mode == "timeout_retry" && p.signingEnabled() || UnsafeFaultLabel(sensitive, ruleName) {
 			ruleName = "[redacted]"
 		}
 		fmt.Fprintf(os.Stderr, "rule %q: webhook replay capacity exceeded\n", ruleName)

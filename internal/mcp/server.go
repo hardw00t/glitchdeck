@@ -290,6 +290,9 @@ func (s *Server) Serve() error {
 							} else if (p.Name == "fault_set" || p.Name == "fault_clear") && params == nil && value["error"] == nil {
 								result = faultPublication{name: p.Name, value: value, initial: s.tapeRegistry(), current: s.tapeRegistry, safe: &safe}
 							}
+							if params == nil && (p.Name == "tape_validate" || p.Name == "tape_export" && value["out_path"] != nil) {
+								result = labelPublication{name: p.Name, value: value, current: s.tapeRegistryState, safe: &safe}
+							}
 						}
 						if params != nil {
 							params.Tool = p.Name
@@ -318,7 +321,7 @@ func (s *Server) Serve() error {
 				return rpcError(id, code, message, nil)
 			}
 			switch result.(type) {
-			case wirePublication, faultPublication, exportPublication:
+			case wirePublication, faultPublication, exportPublication, labelPublication:
 				hasWireEvents = true
 			}
 			return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
@@ -398,6 +401,61 @@ func toolResult(name string, value map[string]any) map[string]any {
 		isErr = true
 	}
 	return map[string]any{"content": []any{map[string]string{"type": "text", "text": string(b)}}, "structuredContent": value, "isError": isErr}
+}
+
+type labelPublication struct {
+	name    string
+	value   map[string]any
+	current func() (tapeRegistrySnapshot, bool)
+	safe    *bool
+}
+
+func (p labelPublication) MarshalJSON() ([]byte, error) {
+	before, enabled := p.current()
+	value := p.value
+	copied := false
+	screen := func(all bool) {
+		for _, key := range []string{"name", "error", "out_path", "tape_path"} {
+			label, ok := value[key].(string)
+			if !ok || label == "[redacted]" {
+				continue
+			}
+			unsafe := false
+			if !all {
+				switch key {
+				case "error":
+					unsafe = tape.SensitiveError(before.registry, label)
+				case "out_path", "tape_path":
+					wire := (&url.URL{Path: filepath.ToSlash(label)}).EscapedPath()
+					unsafe = tape.SensitiveLabel(before.registry, label) || before.registry != nil && before.registry.UnsafeRequestURI(wire)
+				default:
+					unsafe = tape.SensitiveLabel(before.registry, label)
+				}
+			}
+			if all || unsafe {
+				if !copied {
+					value = make(map[string]any, len(p.value))
+					for k, v := range p.value {
+						value[k] = v
+					}
+					copied = true
+				}
+				value[key] = "[redacted]"
+			}
+		}
+	}
+	if p.safe != nil && *p.safe {
+		screen(true)
+	} else if enabled {
+		screen(false)
+	}
+	data, err := json.Marshal(toolResult(p.name, value))
+	after, nowEnabled := p.current()
+	if err == nil && (enabled || nowEnabled) && after != before {
+		screen(true)
+		return json.Marshal(toolResult(p.name, value))
+	}
+	return data, err
 }
 
 type exportPublication struct {

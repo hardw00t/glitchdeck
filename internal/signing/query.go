@@ -2,10 +2,11 @@ package signing
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 )
 
-// RedactURL removes credential parameters from a URL's query and fragment.
+// RedactURL removes credential parameters from a URL's path, query and fragment.
 func RedactURL(raw string) string {
 	target, fragment, hasFragment := strings.Cut(raw, "#")
 	clean := RedactQuery(target)
@@ -19,17 +20,43 @@ func RedactURL(raw string) string {
 	return clean + "#" + cleanFragment
 }
 
-// RedactQuery removes credential parameters from a wire request target without normalizing it.
+// RedactQuery removes credential parameters from a wire request target's path and query without normalizing it.
 func RedactQuery(raw string) string {
 	base, query, ok := strings.Cut(raw, "?")
+	path := redactSessionPath(base)
 	if !ok {
-		return raw
+		return path
 	}
 	clean := redactQueryParams(query)
-	if clean == query {
+	if path == base && clean == query {
 		return raw
 	}
-	return base + "?" + clean
+	return path + "?" + clean
+}
+
+var sessionPathParameter = regexp.MustCompile(`(?i)(;jsessionid=)[^;/]+`)
+
+func redactSessionPath(target string) string {
+	if !strings.ContainsRune(target, ';') {
+		return target
+	}
+	path, fragment, hasFragment := strings.Cut(target, "#")
+	start := 0
+	if slash := strings.IndexByte(path, '/'); slash > 0 && path[slash-1] == ':' && strings.HasPrefix(path[slash:], "//") {
+		next := strings.IndexByte(path[slash+2:], '/')
+		if next < 0 {
+			return target
+		}
+		start = slash + 2 + next
+	}
+	if !sessionPathParameter.MatchString(path[start:]) {
+		return target
+	}
+	clean := sessionPathParameter.ReplaceAllString(path[start:], "${1}REDACTED")
+	if hasFragment {
+		return path[:start] + clean + "#" + fragment
+	}
+	return path[:start] + clean
 }
 
 func redactQueryParams(query string) string {
@@ -85,7 +112,7 @@ func SensitiveQueryName(name string) bool {
 
 func sensitiveQueryComponent(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "api-key", "apikey", "key", "code", "device_code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
+	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
 		return true
 	}
 	return false

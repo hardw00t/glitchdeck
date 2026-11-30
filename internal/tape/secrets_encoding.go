@@ -11,6 +11,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/hardw00t/glitchdeck/internal/signing"
+
 	"golang.org/x/net/html"
 )
 
@@ -212,11 +214,26 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 				raw = string(z.Raw())
 			}
 			index := 0
+			input := budget.httpBody && name == "input"
+			var inputName string
+			var hasName, hasValue, nonemptyValue bool
 			for more {
 				var attr, value []byte
 				attr, value, more = z.TagAttr()
-				name := string(attr)
-				if budget.protectSigning && unsafeScriptAttribute(name[strings.LastIndexByte(name, ':')+1:], string(value)) {
+				attrName := string(attr)
+				if input {
+					switch attrName {
+					case "name":
+						if !hasName {
+							inputName, hasName = string(value), true
+						}
+					case "value":
+						if !hasValue {
+							hasValue, nonemptyValue = true, len(value) != 0
+						}
+					}
+				}
+				if budget.protectSigning && unsafeScriptAttribute(attrName[strings.LastIndexByte(attrName, ':')+1:], string(value)) {
 					return true, nil
 				}
 				position := index
@@ -237,6 +254,9 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 				if err := checkDerived(raw, string(value), field, redact, budget, decode); err != nil {
 					return false, err
 				}
+			}
+			if nonemptyValue && signing.SensitiveQueryName(inputName) {
+				return false, &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
 		}
 	}

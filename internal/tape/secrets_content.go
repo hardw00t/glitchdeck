@@ -398,6 +398,25 @@ func checkPollingFormPackets(value, field string, budget *scanBudget) error {
 	return checkPollingPackets(signing.DecodeSocketIOPollingNewlines(value), field, budget)
 }
 
+func hasXHTMLInputCredential(element xml.StartElement) bool {
+	if element.Name.Local != "input" || element.Name.Space != "" && element.Name.Space != "http://www.w3.org/1999/xhtml" {
+		return false
+	}
+	var credential, nonempty bool
+	for _, attr := range element.Attr {
+		if attr.Name.Space != "" {
+			continue
+		}
+		switch attr.Name.Local {
+		case "name":
+			credential = credential || signing.SensitiveQueryName(attr.Value)
+		case "value":
+			nonempty = nonempty || attr.Value != ""
+		}
+	}
+	return credential && nonempty
+}
+
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
 	if budget.polling && class.kind == exportCleanText {
@@ -421,13 +440,13 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			}
 		}
 	}
-	switch media {
-	case "text/plain":
-		if signing.HasPlainFormCredential(body) {
-			return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
-		}
-	case "application/x-www-form-urlencoded":
-		if strings.ContainsRune(body, ';') {
+	untypedHTTP := budget.httpBody && media == ""
+	if (media == "text/plain" || untypedHTTP) && signing.HasPlainFormCredential(body) {
+		return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
+	strictForm := media == "application/x-www-form-urlencoded"
+	if strictForm || untypedHTTP && strings.ContainsRune(body, '=') {
+		if strictForm && strings.ContainsRune(body, ';') {
 			return "", false, unsupportedBody(field)
 		}
 		for rest := body; rest != ""; {
@@ -436,16 +455,21 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			decodedKey, keyErr := url.QueryUnescape(key)
 			if hasValue {
 				decoded, err := url.QueryUnescape(value)
-				if err != nil {
+				if strictForm && err != nil {
 					return "", false, unsupportedBody(field)
 				}
-				if budget.polling && keyErr == nil && decodedKey == "d" {
-					if err := checkPollingFormPackets(decoded, field, budget); err != nil {
+				if err == nil {
+					if budget.httpBody && signing.MatchesBearerHeader(decoded) {
+						return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
+					}
+					if strictForm && budget.polling && keyErr == nil && decodedKey == "d" {
+						if err := checkPollingFormPackets(decoded, field, budget); err != nil {
+							return "", false, err
+						}
+					}
+					if err := checkJSONCredentialNames(decoded, field, redact, false, budget); err != nil {
 						return "", false, err
 					}
-				}
-				if err := checkJSONCredentialNames(decoded, field, redact, false, budget); err != nil {
-					return "", false, err
 				}
 			}
 			if keyErr == nil && hasValue && value != "" &&
@@ -529,6 +553,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
+						if budget.httpBody && media == "application/xhtml+xml" && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
+							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
 						if mode.visible && depth == 0 && seenRoot {
 							return "", nil
 						}
@@ -569,6 +596,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			budget.remaining -= len(body)
 			view, err := decode(body)
 			if err != nil {
+				if _, ok := err.(*ExportBlockedError); ok {
+					return "", false, err
+				}
 				return "", false, &ExportBlockedError{Kind: "unscannable_markup", Field: field}
 			}
 			if err := checkDerived(body, view, field, redact, budget, decode); err != nil {

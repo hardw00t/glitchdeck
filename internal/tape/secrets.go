@@ -31,6 +31,7 @@ type scanBudget struct {
 	protectSigning   bool
 	generatedMarkers bool
 	polling          bool
+	httpBody         bool
 	inflater         boundedinflate.Decoder
 	minDepth         int
 }
@@ -86,6 +87,9 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 			}
 			if b.sensitive != nil && b.sensitive.Matches(decoded) {
 				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
+			}
+			if b.httpBody && signing.MatchesBearerHeader(decoded) {
+				return &ExportBlockedError{Kind: "bearer_auth", Field: field}
 			}
 			for _, pattern := range signing.CredentialPatterns {
 				if pattern.MatchString(decoded) {
@@ -424,6 +428,9 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 	}
+	if budget.httpBody && signing.MatchesBearerHeader(s) {
+		return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
+	}
 	if budget.sensitive != nil {
 		if budget.sensitive.Matches(s) {
 			return "", false, &ExportBlockedError{Kind: "signing_material", Field: "$"}
@@ -684,7 +691,7 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 }
 
 func scanBody(body string, encoded bool, encoding, contentType, transfer, field string, redact bool) (string, bool, error) {
-	budget := scanBudget{remaining: 64 << 20}
+	budget := scanBudget{remaining: 64 << 20, httpBody: true}
 	return scanBodyBudget(body, encoded, encoding, contentType, transfer, field, redact, &budget)
 }
 

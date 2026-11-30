@@ -166,7 +166,7 @@ func publicTargetAuthority(u *url.URL, includeDefaultPort bool) string {
 
 func (e *Envelope) SetResults(results []tape.Result) {
 	for _, r := range results {
-		if signing.MatchesCredential(r.Name) {
+		if proxy.UnsafeFaultLabel(nil, r.Name) {
 			r.Name = "[redacted]"
 		}
 		if r.Failures == nil {

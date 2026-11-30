@@ -714,11 +714,11 @@ func (p *Proxy) deferUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawE
 		sensitive := p.SigningSensitive()
 		protectedIncomplete := incomplete && (p.signingEnabled() || sensitive.Active())
 		ruleName := rule.ID
-		if protectedIncomplete || sensitive.Active() && sensitive.Matches(ruleName) {
+		if protectedIncomplete || UnsafeFaultLabel(sensitive, ruleName) {
 			ruleName = "[redacted]"
 		}
-		fixed := fixed || protectedIncomplete || sensitive.Active() &&
-			(sensitive.Matches(rawEncoding) || encoding != rawEncoding && sensitive.Matches(encoding))
+		fixed := fixed || protectedIncomplete || UnsafeFaultLabel(sensitive, rawEncoding) ||
+			encoding != rawEncoding && UnsafeFaultLabel(sensitive, encoding)
 		if fixed {
 			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", ruleName)
 		} else {

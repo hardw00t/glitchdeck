@@ -550,7 +550,8 @@ func (r *recorder) request(req proxy.Record) {
 			if omitRecordedHeader(name) {
 				continue
 			}
-			if name == "location" || name == "content-location" {
+			switch name {
+			case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri":
 				v = sanitizeRedirects(v)
 				if len(v) == 0 {
 					continue
@@ -614,7 +615,7 @@ func sanitizeRedirects(values []string) []string {
 	return clean
 }
 
-// RedactQuery removes sensitive query parameter values from a recorded URL or path.
+// RedactQuery removes sensitive parameter values from a recorded URL or path.
 func RedactQuery(raw string) string {
 	return signing.RedactQuery(raw)
 }
