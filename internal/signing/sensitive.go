@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -154,6 +155,9 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 			return false
 		}
 		remaining -= len(value)
+		if strings.ContainsRune(value, '&') && html.UnescapeString(value) != value {
+			return false
+		}
 		retain(value)
 		var scratch [256]byte
 		buf := scratch[:]

@@ -380,6 +380,15 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		for rest := body; rest != ""; {
 			part, next, _ := strings.Cut(rest, "&")
 			key, value, hasValue := strings.Cut(part, "=")
+			if hasValue {
+				decoded, err := url.QueryUnescape(value)
+				if err != nil {
+					return "", false, unsupportedBody(field)
+				}
+				if err := checkJSONCredentialNames(decoded, field, redact, false, budget); err != nil {
+					return "", false, err
+				}
+			}
 			if decoded, err := url.QueryUnescape(key); err == nil && hasValue && value != "" &&
 				!(budget.generatedMarkers && value == "REDACTED") && signing.SensitiveQueryName(decoded) {
 				if redact {
@@ -796,6 +805,24 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	clean, c, err := scanTextDepth(body, field, redact, 0, budget)
 	if err != nil {
 		return "", false, err
+	}
+	if media == "text/plain" || media == "" {
+		if len(body) > budget.remaining {
+			return "", false, unsupportedBody(field)
+		}
+		budget.remaining -= len(body)
+		signing.SocketIOPollingPackets(body, func(packet string) bool {
+			payload, private := signing.SocketIOJSONPayload(packet)
+			if private {
+				err = &ExportBlockedError{Kind: "credential_form", Field: field}
+			} else if payload != "" {
+				err = checkJSONCredentialNames(payload, field, false, false, budget)
+			}
+			return err != nil
+		})
+		if err != nil {
+			return "", false, err
+		}
 	}
 	separator := ""
 	switch media {

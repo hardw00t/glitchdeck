@@ -3,7 +3,56 @@ package signing
 import (
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
+
+// SocketIOPollingPackets visits individual Engine.IO polling packets.
+func SocketIOPollingPackets(text string, visit func(string) bool) bool {
+	if digits := socketIODigits(text); digits > 0 && digits < len(text) && text[digits] == ':' &&
+		socketIOLengthPackets(text, visit) {
+		return true
+	}
+	for packet := range strings.SplitSeq(text, "\x1e") {
+		if visit(packet) {
+			return true
+		}
+	}
+	return false
+}
+
+func socketIOLengthPackets(text string, visit func(string) bool) bool {
+	for text != "" {
+		digits := socketIODigits(text)
+		if digits == 0 || digits == len(text) || text[digits] != ':' {
+			return false
+		}
+		n := 0
+		for _, c := range text[:digits] {
+			if n > len(text) {
+				return false
+			}
+			n = n*10 + int(c-'0')
+		}
+		rest := text[digits+1:]
+		end, units := 0, 0
+		for end < len(rest) && units < n {
+			r, size := utf8.DecodeRuneInString(rest[end:])
+			units++
+			if r > 0xffff {
+				units++
+			}
+			end += size
+		}
+		if units != n {
+			return false
+		}
+		if visit(rest[:end]) {
+			return true
+		}
+		text = rest[end:]
+	}
+	return false
+}
 
 // SocketIOJSONPayload returns an object or array candidate and whether the
 // packet's namespace contains a credential query. The caller validates JSON.

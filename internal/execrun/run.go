@@ -901,14 +901,19 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	e.Exec.StdoutTruncated = stdout.total > int64(limit) || stdout.clipped || signingEnabled && stdout.total != 0
 	e.Exec.StderrTruncated = stderr.total > int64(limit) || stderr.clipped || signingEnabled && stderr.total != 0
 	if opts.ProxyAuth != "" {
-		e.Exec.StdoutTail = strings.ReplaceAll(e.Exec.StdoutTail, proxyURL, publicURL)
-		e.Exec.StderrTail = strings.ReplaceAll(e.Exec.StderrTail, proxyURL, publicURL)
-		e.Exec.StdoutTail = strings.ReplaceAll(e.Exec.StdoutTail, opts.ProxyAuth, "[redacted]")
-		e.Exec.StderrTail = strings.ReplaceAll(e.Exec.StderrTail, opts.ProxyAuth, "[redacted]")
+		mask := func(text string) string {
+			text = strings.ReplaceAll(text, proxyURL, publicURL)
+			return strings.ReplaceAll(text, opts.ProxyAuth, "[redacted]")
+		}
+		e.Exec.StdoutTail, e.Exec.StderrTail = mask(e.Exec.StdoutTail), mask(e.Exec.StderrTail)
 		if !o.JSON && !o.DetachStdio && recording == nil {
-			e.Exec.screenSigningTails(liveReportSigning())
-			fmt.Fprintln(os.Stdout, e.Exec.StdoutTail)
-			fmt.Fprintln(os.Stderr, e.Exec.StderrTail)
+			terminal := *e.Exec
+			terminal.StdoutTail, terminal.StderrTail = mask(stdout.render(false)), mask(stderr.render(false))
+			sensitive := liveReportSigning()
+			terminal.screenSigningTails(sensitive)
+			e.Exec.screenSigningTails(sensitive)
+			fmt.Fprintln(os.Stdout, terminal.StdoutTail)
+			fmt.Fprintln(os.Stderr, terminal.StderrTail)
 		}
 	}
 	e.Exec.stdoutBoundaryVerified = e.Exec.StdoutTruncated && stdout.boundaryVerified()
@@ -1181,10 +1186,10 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 		e.Tape = "[redacted]"
 	}
 	if e.Exec != nil {
-		if e.Exec.StdoutTruncated && !e.Exec.stdoutBoundaryVerified || signing.MatchesCredential(e.Exec.StdoutTail) {
+		if e.Exec.StdoutTruncated && !e.Exec.stdoutBoundaryVerified || unsafeReportTail(e.Exec.StdoutTail) {
 			e.Exec.StdoutTail, e.Exec.StdoutTruncated = "", e.Exec.StdoutBytes != 0
 		}
-		if e.Exec.StderrTruncated && !e.Exec.stderrBoundaryVerified || signing.MatchesCredential(e.Exec.StderrTail) {
+		if e.Exec.StderrTruncated && !e.Exec.stderrBoundaryVerified || unsafeReportTail(e.Exec.StderrTail) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
 	}
@@ -1364,11 +1369,13 @@ func (p tailPEM) overlaps(prefix, retained []byte) bool {
 	return p.label != "" || p.unsafe
 }
 
-// Track the Basic header prefix across evicted chunks, including unbounded whitespace.
+// Track authorization header prefixes across evicted chunks, including unbounded whitespace.
 type tailAuth struct {
-	word  string
-	stage uint8
-	token bool
+	word      string
+	stage     uint8
+	token     bool
+	bearer    bool
+	sawBearer bool
 }
 
 func (a *tailAuth) advance(p []byte) {
@@ -1383,10 +1390,13 @@ func (a *tailAuth) advance(p []byte) {
 			return
 		case a.stage == 2:
 			if c == ' ' || c == '\t' {
-				a.stage = 3
-				return
+				if !a.bearer {
+					a.stage = 3
+					return
+				}
+				a.sawBearer = true
 			}
-			a.stage = 0
+			a.stage, a.bearer = 0, false
 		case a.word != "":
 			if lower == a.word[0] {
 				a.word = a.word[1:]
@@ -1395,7 +1405,12 @@ func (a *tailAuth) advance(p []byte) {
 				}
 				goto next
 			}
-			a.word, a.stage = "", 0
+			if a.stage == 1 && a.word == "asic" && lower == 'e' {
+				a.word = "arer"
+				a.bearer = true
+				goto next
+			}
+			a.word, a.stage, a.bearer = "", 0, false
 		case a.stage == 1:
 			if c == ' ' || c == '\t' {
 				goto next
@@ -1450,21 +1465,29 @@ func (t *tail) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func unsafeReportTail(text string) bool {
+	return signing.MatchesCredential(text) || signing.MatchesBearerHeader(text)
+}
+
 func (t *tail) boundaryVerified() bool {
 	return (len(t.b)-t.limit >= 512 || int64(len(t.b)) == t.total) &&
-		!signing.MatchesCredential(string(t.b))
+		!unsafeReportTail(string(t.b))
 }
 
 func (t *tail) String() string {
+	return t.render(true)
+}
+
+func (t *tail) render(screenBearer bool) string {
 	start := max(0, len(t.b)-t.limit)
 	if start > 0 && t.evictedPEM.overlaps(t.b[:start], t.b[start:]) {
 		return ""
 	}
 	b := t.b
-	if auth := t.evictedAuth; auth.stage != 0 || auth.word != "" {
+	if auth := t.evictedAuth; auth.stage != 0 || auth.word != "" || auth.sawBearer {
 		first, rest, _ := bytes.Cut(b, []byte{'\n'})
 		auth.advance(first)
-		if auth.stage == 3 {
+		if auth.stage == 3 || screenBearer && auth.sawBearer {
 			b = rest
 		}
 	}

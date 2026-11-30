@@ -261,14 +261,16 @@ func reportCommand(command []string) []string {
 			uncertainCurl = true
 		}
 		proxyShort := curl && strings.HasPrefix(option, "-x")
-		proxyAttached := strings.HasPrefix(option, "--proxy=") || proxyShort && option != "-x"
+		proxyName, _, proxyHasValue := strings.Cut(option, "=")
+		proxyLong := proxyName == "--proxy" || curl && (proxyName == "--preproxy" || proxyName == "--socks4" || proxyName == "--socks4a" || proxyName == "--socks5" || proxyName == "--socks5-hostname")
+		proxyAttached := proxyLong && proxyHasValue || proxyShort && option != "-x"
 		redact := proxyAttached && strings.Contains(option, "@")
 		separate, attached := credentialOption(option)
 		// Unknown curl options can take operands. An ambiguous parse must not reveal credentials.
 		if curl && separate && i+1 < len(out) {
 			out[i+1] = "[redacted]"
 		}
-		proxySeparate := option == "--proxy" || proxyShort && option == "-x"
+		proxySeparate := proxyLong && !proxyHasValue || proxyShort && option == "-x"
 		if proxySeparate && i+1 < len(out) && strings.Contains(command[i+1], "@") {
 			out[i+1] = "[redacted]"
 		}

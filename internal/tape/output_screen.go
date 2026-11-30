@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
+	"github.com/hardw00t/glitchdeck/internal/proxy"
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
@@ -29,7 +30,7 @@ func ObserveConfiguredSigning(t Tape, registry *signing.Sensitive) {
 }
 
 func SensitiveLabel(registry *signing.Sensitive, value string) bool {
-	return registry != nil && registry.Matches(value) || signing.MatchesCredential(value)
+	return proxy.UnsafeFaultLabel(registry, value)
 }
 
 func SensitiveError(registry *signing.Sensitive, message string) bool {

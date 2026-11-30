@@ -279,12 +279,14 @@ func (s *Server) Serve() error {
 							}
 						default:
 							var initial tapeRegistrySnapshot
-							if p.Name == "wire_events" {
+							if p.Name == "wire_events" || p.Name == "tape_export" {
 								initial = s.tapeRegistry()
 							}
 							value, params = s.call(p.Name, p.Arguments)
 							if p.Name == "wire_events" && params == nil && value["error"] == nil {
 								result = wirePublication{value: value, initial: initial, current: s.tapeRegistry, safe: &safe}
+							} else if p.Name == "tape_export" && params == nil && value["yaml"] != nil {
+								result = exportPublication{value: value, initial: initial, current: s.tapeRegistry, safe: &safe}
 							} else if (p.Name == "fault_set" || p.Name == "fault_clear") && params == nil && value["error"] == nil {
 								result = faultPublication{name: p.Name, value: value, initial: s.tapeRegistry(), current: s.tapeRegistry, safe: &safe}
 							}
@@ -316,7 +318,7 @@ func (s *Server) Serve() error {
 				return rpcError(id, code, message, nil)
 			}
 			switch result.(type) {
-			case wirePublication, faultPublication:
+			case wirePublication, faultPublication, exportPublication:
 				hasWireEvents = true
 			}
 			return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
@@ -396,6 +398,24 @@ func toolResult(name string, value map[string]any) map[string]any {
 		isErr = true
 	}
 	return map[string]any{"content": []any{map[string]string{"type": "text", "text": string(b)}}, "structuredContent": value, "isError": isErr}
+}
+
+type exportPublication struct {
+	value   map[string]any
+	initial tapeRegistrySnapshot
+	current func() tapeRegistrySnapshot
+	safe    *bool
+}
+
+func (p exportPublication) MarshalJSON() ([]byte, error) {
+	if p.current() != p.initial || p.safe != nil && *p.safe {
+		return json.Marshal(toolResult("tape_export", fail("EXPORT_BLOCKED", "export changed before publication")))
+	}
+	data, err := json.Marshal(toolResult("tape_export", p.value))
+	if err == nil && p.current() != p.initial {
+		return json.Marshal(toolResult("tape_export", fail("EXPORT_BLOCKED", "export changed before publication")))
+	}
+	return data, err
 }
 
 type wirePublication struct {

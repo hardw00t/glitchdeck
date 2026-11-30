@@ -277,7 +277,13 @@ func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bo
 }
 
 func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText, declaredJSON bool) bool {
-	if len(preview) >= bodyPreviewLimit || plainText && signing.HasPlainFormCredential(preview) {
+	if len(preview) >= bodyPreviewLimit || (plainText || !form && !declaredJSON) && signing.HasPlainFormCredential(preview) {
+		return false
+	}
+	if !form && !declaredJSON && signing.SocketIOPollingPackets(preview, func(packet string) bool {
+		payload, private := signing.SocketIOJSONPayload(packet)
+		return private || streamHasJSONCredential(payload)
+	}) {
 		return false
 	}
 	if !form {
@@ -287,9 +293,17 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 				return false
 			}
 		}
+		if plainText {
+			for line := range strings.FieldsFuncSeq(text, func(r rune) bool { return r == '\r' || r == '\n' }) {
+				line = strings.TrimLeft(line, "\ufeff \t")
+				if line != "" && (line[0] == '{' || line[0] == '[') && streamHasJSONCredential(line) {
+					return false
+				}
+			}
+		}
 	}
 	unsafe := previewScreen(sensitive, bodyPreviewLimit, true)
-	return (!form || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
+	return (!(form || !plainText && !declaredJSON && strings.Contains(preview, "=")) || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
 }
 
 func streamHasJSONCredential(text string) bool {
