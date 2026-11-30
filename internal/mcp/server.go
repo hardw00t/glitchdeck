@@ -812,9 +812,13 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if a.OutPath == "" {
 			res["yaml"] = b
 		} else {
+			registry := s.p.SigningSensitive()
+			if tape.SensitiveLabel(registry, a.OutPath) {
+				return fail("INVALID_PATH", "invalid output path"), nil
+			}
 			path, e := s.outputPath(a.OutPath)
 			if e != nil {
-				return fail("INVALID_PATH", e.Error()), nil
+				return fail("INVALID_PATH", "invalid output path"), nil
 			}
 			base := s.opts.Workdir
 			if base == "" {
@@ -829,10 +833,13 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 				relative, e = filepath.Rel(base, path)
 			}
 			if e != nil {
-				return fail("INVALID_PATH", e.Error()), nil
+				return fail("INVALID_PATH", "invalid output path"), nil
+			}
+			if tape.SensitiveLabel(registry, path) || tape.SensitiveLabel(registry, relative) {
+				return fail("INVALID_PATH", "invalid output path"), nil
 			}
 			if e = s.writeTape(path, []byte(b)); e != nil {
-				return fail("INVALID_PATH", e.Error()), nil
+				return fail("INVALID_PATH", "invalid output path"), nil
 			}
 			res["out_path"] = path
 			res["tape_path"] = relative

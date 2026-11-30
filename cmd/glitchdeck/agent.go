@@ -312,14 +312,17 @@ func execCommand(args []string) int {
 
 func mcpCommand(args []string) int {
 	f := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
 	workdir := f.String("workdir", ".", "working directory")
 	allowExec := f.Bool("allow-exec", false, "permit the MCP client to execute commands as the server user")
 	var allow listFlag
 	f.Var(&allow, "upstream-allow", "allow upstream for exec_run")
-	if showCommandHelp(f, args, "usage: glitchdeck mcp [flags]") {
+	const mcpUsage = "usage: glitchdeck mcp [flags]"
+	if showCommandHelp(f, args, mcpUsage) {
 		return 0
 	}
 	if f.Parse(args) != nil || f.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, mcpUsage)
 		return 2
 	}
 	if err := closeInheritedOnExec(); err != nil {
@@ -342,6 +345,7 @@ func mcpCommand(args []string) int {
 func caCommand(args []string) int {
 	flags, pos := cli.SplitArgs(args, "ca-dir")
 	f := flag.NewFlagSet("ca", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
 	dir := f.String("ca-dir", tlsmitm.DefaultDir(), "CA directory")
 	force := f.Bool("force", false, "replace CA")
 	asJSON := f.Bool("json", false, "JSON output")
@@ -350,9 +354,6 @@ func caCommand(args []string) int {
 		return 0
 	}
 	wantJSON := cli.JSONRequested(flags)
-	if wantJSON {
-		f.SetOutput(io.Discard)
-	}
 	fail := func(code string, err error, exit int) int {
 		if wantJSON {
 			cli.Error(os.Stderr, code, err, exit)
@@ -362,7 +363,7 @@ func caCommand(args []string) int {
 		return exit
 	}
 	if err := f.Parse(flags); err != nil {
-		return fail("usage", err, 2)
+		return fail("usage", errors.New(caUsage), 2)
 	}
 	if len(pos) != 1 {
 		return fail("usage", errors.New(caUsage), 2)
@@ -377,7 +378,7 @@ func caCommand(args []string) int {
 	case "print":
 		ca, err = store.Load()
 	default:
-		return fail("usage", errors.New("unknown CA operation"), 2)
+		return fail("usage", errors.New(caUsage), 2)
 	}
 	if err != nil {
 		code := "ca_missing"
@@ -436,11 +437,14 @@ func buildMetadata() (v, rev, date string) {
 
 func versionCommand(args []string) int {
 	f := flag.NewFlagSet("version", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
 	asJSON := f.Bool("json", false, "JSON output")
-	if showCommandHelp(f, args, "usage: glitchdeck version [--json]") {
+	const versionUsage = "usage: glitchdeck version [--json]"
+	if showCommandHelp(f, args, versionUsage) {
 		return 0
 	}
 	if f.Parse(args) != nil || f.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, versionUsage)
 		return 2
 	}
 	v, rev, date := buildMetadata()
@@ -461,13 +465,16 @@ func versionCommand(args []string) int {
 func reportCommand(args []string) int {
 	flags, pos := cli.SplitArgs(args)
 	f := flag.NewFlagSet("report", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
 	github := f.Bool("github", false, "GitHub annotations")
 	asJSON := f.Bool("json", false, "JSON output")
 	junit := f.Bool("junit", false, "JUnit XML output")
-	if showCommandHelp(f, args, "usage: glitchdeck report [--github|--json|--junit] report.json") {
+	const reportUsage = "usage: glitchdeck report [--github|--json|--junit] report.json"
+	if showCommandHelp(f, args, reportUsage) {
 		return 0
 	}
 	if f.Parse(flags) != nil || len(pos) != 1 || *github && *asJSON || *junit && (*github || *asJSON) {
+		fmt.Fprintln(os.Stderr, reportUsage)
 		return 2
 	}
 	data, err := os.ReadFile(pos[0])

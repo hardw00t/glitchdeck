@@ -37,6 +37,9 @@ func validateCommand(args []string) int {
 	}
 	flags, files := cli.SplitArgs(args)
 	parseErr := f.Parse(flags)
+	if parseErr != nil {
+		parseErr = errors.New(validateUsage)
+	}
 	if parseErr == nil {
 		if len(files) == 0 {
 			parseErr = errors.New(validateUsage)

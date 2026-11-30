@@ -66,7 +66,8 @@ func reportCommand(command []string) []string {
 		program = strings.ToLower(filepath.Base(command[programIndex]))
 	}
 	curl := program == "curl" || program == "curl.exe"
-	shell := program == "sh" || program == "bash"
+	shellName := strings.TrimSuffix(program, ".exe")
+	shell := shellName == "sh" || shellName == "bash" || shellName == "dash" || shellName == "zsh" || shellName == "ksh" || shellName == "ash"
 	shellCommand := -1
 	if shell {
 		commandMode := false
@@ -98,7 +99,7 @@ func reportCommand(command []string) []string {
 					}
 					i++
 				}
-			} else if arg == "--rcfile" || arg == "--init-file" {
+			} else if arg == "--rcfile" || arg == "--init-file" || shellName == "zsh" && arg == "--emulate" {
 				i++
 			}
 		}
@@ -193,7 +194,7 @@ func reportCommand(command []string) []string {
 			nameContains(name, "token", "key", "secret", "password", "auth") {
 			redact = true
 		}
-		if signing.RedactQuery(arg) != arg || signing.MatchesCredential(arg) {
+		if signing.RedactURL(arg) != arg || signing.MatchesCredential(arg) {
 			redact = true
 		}
 		var authority string

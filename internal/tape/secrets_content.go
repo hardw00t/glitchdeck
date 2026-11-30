@@ -330,6 +330,66 @@ func scanBodyText(body, contentType, field string, redact bool) (string, bool, e
 	return scanBody(body, false, "", contentType, "", field, redact)
 }
 
+func checkJSONCredentialNames(body, field string, redact, generatedMarker bool, budget *scanBudget) error {
+	body = strings.TrimLeft(body, "\ufeff \t\r\n")
+	if body == "" || body[0] != '{' && body[0] != '[' {
+		return nil
+	}
+	if len(body) > budget.remaining/4 {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= 4 * len(body)
+	if !json.Valid([]byte(body)) {
+		return nil
+	}
+	// Read tokens rather than a map so earlier duplicate members are checked too.
+	d := json.NewDecoder(strings.NewReader(body))
+	d.UseNumber()
+	var walk func(bool) error
+	walk = func(credential bool) error {
+		value, err := d.Token()
+		if err != nil {
+			return unsupportedBody(field)
+		}
+		delim, composite := value.(json.Delim)
+		if credential && value != nil && !(composite && !d.More()) {
+			if text, ok := value.(string); ok {
+				if text == "" || (budget.generatedMarkers || generatedMarker) && text == "REDACTED" {
+					return nil
+				}
+				if redact {
+					clean, changed, err := scanTextDepth(text, field, true, 1, budget)
+					if err == nil && changed && clean == "REDACTED" {
+						return nil
+					}
+				}
+			}
+			return &ExportBlockedError{Kind: "credential_form", Field: field}
+		}
+		if !composite {
+			return nil
+		}
+		for d.More() {
+			sensitiveName := false
+			if delim == '{' {
+				name, err := d.Token()
+				if err != nil {
+					return unsupportedBody(field)
+				}
+				sensitiveName = signing.SensitiveQueryName(name.(string))
+			}
+			if err := walk(sensitiveName); err != nil {
+				return err
+			}
+		}
+		if _, err := d.Token(); err != nil {
+			return unsupportedBody(field)
+		}
+		return nil
+	}
+	return walk(false)
+}
+
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
 	switch media {
@@ -675,6 +735,17 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			data = data[:0]
 		}
 		changed, first := false, true
+		eventChanged := false
+		checkEvent := func() error {
+			if len(data) == 0 {
+				return nil
+			}
+			text := string(data)
+			if _, _, err := scanTextDepth(text, field, false, 0, budget); err != nil {
+				return err
+			}
+			return checkJSONCredentialNames(text, field, false, eventChanged, budget)
+		}
 		for rest := body; rest != ""; {
 			i := strings.IndexAny(rest, "\r\n")
 			line, ending := rest, ""
@@ -692,12 +763,10 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			}
 			first = false
 			if line == "" {
-				if len(data) > 0 {
-					if _, _, err := scanTextDepth(string(data), field, false, 0, budget); err != nil {
-						return "", false, err
-					}
-					data = data[:0]
+				if err := checkEvent(); err != nil {
+					return "", false, err
 				}
+				data, eventChanged = data[:0], false
 				output.WriteString(bom)
 				output.WriteString(ending)
 				continue
@@ -715,14 +784,13 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			output.WriteString(ending)
 			name, value, _ := strings.Cut(clean, ":")
 			if name == "data" {
+				eventChanged = eventChanged || replaced
 				data = append(data, strings.TrimPrefix(value, " ")...)
 				data = append(data, '\n')
 			}
 		}
-		if len(data) > 0 {
-			if _, _, err := scanTextDepth(string(data), field, false, 0, budget); err != nil {
-				return "", false, err
-			}
+		if err := checkEvent(); err != nil {
+			return "", false, err
 		}
 		if changed {
 			return output.String(), true, nil
@@ -730,5 +798,30 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		return body, false, nil
 	}
 	clean, c, err := scanTextDepth(body, field, redact, 0, budget)
-	return clean, c || body != class.text, err
+	if err != nil {
+		return "", false, err
+	}
+	separator := ""
+	switch media {
+	case "application/x-ndjson":
+		separator = "\n"
+	case "application/json-seq":
+		separator = "\x1e"
+	}
+	checkRecord := func(record string) error {
+		return checkJSONCredentialNames(record, field, redact && c, false, budget)
+	}
+	if separator == "" {
+		err = checkRecord(body)
+	} else {
+		for record := range strings.SplitSeq(body, separator) {
+			if err = checkRecord(record); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return clean, c || body != class.text, nil
 }

@@ -2,8 +2,6 @@ package mcp
 
 import (
 	"fmt"
-	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -13,27 +11,13 @@ type paramError struct {
 	Reason    string   `json:"reason"`
 	Fields    []string `json:"fields,omitempty"`
 	Expected  string   `json:"expected,omitempty"`
-	Allowed   []string `json:"allowed,omitempty"`
+	Allowed   []string `json:"allowed,omitzero"`
 	Minimum   *int     `json:"minimum,omitempty"`
 	Maximum   *int     `json:"maximum,omitempty"`
 	MinLength *int     `json:"minLength,omitempty"`
 	MaxLength *int     `json:"maxLength,omitempty"`
 	MinItems  *int     `json:"minItems,omitempty"`
 	MaxItems  *int     `json:"maxItems,omitempty"`
-}
-
-func safeName(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsControl(r) || r == utf8.RuneError {
-			continue
-		}
-		if b.Len()+utf8.RuneLen(r) > 64 {
-			break
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
 }
 
 func (e *paramError) message() string {

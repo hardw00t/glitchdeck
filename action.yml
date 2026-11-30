@@ -68,7 +68,7 @@ runs:
           : > "$candidates"
           while :; do
             response="$RUNNER_TEMP/glitchdeck-release-page.json"
-            curl -fsSL -H @- -H 'Accept: application/vnd.github+json' \
+            curl -q -fsSL -H @- -H 'Accept: application/vnd.github+json' \
               "https://api.github.com/repos/hardw00t/glitchdeck/releases?per_page=100&page=$page" -o "$response" <<< "Authorization: Bearer $GH_TOKEN"
             count=$(python3 -I -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data,list); sys.stdout.write(str(len(data)))' "$response")
             python3 -I -c 'import json,sys; [print(json.dumps(r)) for r in json.load(open(sys.argv[1], encoding="utf-8"))]' "$response" >> "$candidates"
@@ -90,7 +90,7 @@ runs:
           fi
         elif [[ "$ref" == latest ]]; then
           response="$RUNNER_TEMP/glitchdeck-latest.json"
-          status=$(curl -sSL -o "$response" -w '%{http_code}' -H @- -H 'Accept: application/vnd.github+json' \
+          status=$(curl -q -sSL -o "$response" -w '%{http_code}' -H @- -H 'Accept: application/vnd.github+json' \
             https://api.github.com/repos/hardw00t/glitchdeck/releases/latest <<< "Authorization: Bearer $GH_TOKEN")
           if [[ "$status" == 200 ]]; then
             tag=$(python3 -I -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["tag_name"])' "$response")

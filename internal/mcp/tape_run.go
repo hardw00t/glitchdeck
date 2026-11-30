@@ -81,6 +81,15 @@ func (s *Server) prepareTapeRun(raw []byte) (jobRun, map[string]any, *paramError
 				}
 			}
 		}
+		if faults, ok := result["faults_triggered"].([]any); ok {
+			for _, entry := range faults {
+				if item, ok := entry.(map[string]any); ok {
+					if label, ok := item["rule_id"].(string); ok && label != "[redacted]" && unsafeLabel(label) {
+						item["rule_id"] = "[redacted]"
+					}
+				}
+			}
+		}
 		if target, ok := result["target"].(string); ok && target != "" && target != "demo" &&
 			unsafeLabel(target) {
 			result["target"] = "[redacted]"

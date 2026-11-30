@@ -160,6 +160,9 @@ func (p *Proxy) publishPreview(gen uint64, event map[string]any, scannable, form
 	if snippet, ok := event["body_snippet"].(string); ok && (!utf8.ValidString(snippet) || strings.IndexByte(snippet, 0) >= 0) {
 		delete(event, "body_snippet")
 	}
+	if run, ok := event["run_id"].(string); ok && (signing.MatchesCredential(run) || p.SigningSensitive().Matches(run)) {
+		delete(event, "run_id")
+	}
 	if scannable {
 		metadata |= previewMetadataScannable
 	}
@@ -264,15 +267,16 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	if len(preview) >= bodyPreviewLimit || plainText && signing.HasPlainFormCredential(preview) {
 		return false
 	}
-	unsafe := previewScreen(sensitive, false)
+	unsafe := previewScreen(sensitive, bodyPreviewLimit)
 	return (!form || safeFormComponents(preview, true, unsafe)) && safePreview(preview, unsafe, plainText)
 }
 
-func previewScreen(sensitive *signing.Sensitive, stream bool) func(string) bool {
-	remaining := 8 * bodyPreviewLimit
+func previewScreen(sensitive *signing.Sensitive, limit int) func(string) bool {
+	remaining := 8 * limit
 	// Folded runs and standalone words each get one bounded lexical pass.
-	standalone := 5 * bodyPreviewLimit
-	var decoded [8 * bodyPreviewLimit]byte
+	standalone := 5 * limit
+	var scratch [8 * bodyPreviewLimit]byte
+	decoded := scratch[:0]
 	var inflate boundedinflate.Decoder
 	var screen func(string, int) bool
 	scanInflated := func(text string, depth int) bool {
@@ -300,12 +304,13 @@ func previewScreen(sensitive *signing.Sensitive, stream bool) func(string) bool 
 				if *work < 0 {
 					return true
 				}
-				n, err := base64.RawStdEncoding.Decode(decoded[:], []byte(part))
+				var err error
+				decoded, err = base64.RawStdEncoding.AppendDecode(decoded[:0], []byte(part))
 				if err != nil {
 					continue
 				}
-				data := string(decoded[:n])
-				if stream && (strings.HasPrefix(data, "\xff\xfe") || strings.HasPrefix(data, "\xfe\xff")) {
+				data := string(decoded)
+				if strings.HasPrefix(data, "\xff\xfe") || strings.HasPrefix(data, "\xfe\xff") {
 					return true
 				}
 				if sensitive.Matches(data) || signing.MatchesCredential(data) {
@@ -353,7 +358,7 @@ func safeStreamPreview(sensitive *signing.Sensitive, preview string) bool {
 	if len(preview) > bodyPreviewLimit {
 		return false
 	}
-	unsafe := previewScreen(sensitive, true)
+	unsafe := previewScreen(sensitive, bodyPreviewLimit)
 	return safePreview(preview, func(text string) bool {
 		if strings.ContainsRune(text, '%') {
 			if decoded, err := url.PathUnescape(text); err != nil || decoded != text && unsafe(decoded) {
@@ -432,7 +437,7 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 	faultState := metadata&previewMetadataFaultState != 0
 	protected := faultState || sensitive.Active() || metadata&previewMetadataProtected != 0
 	if !protected && metadata&(previewMetadataSSE|previewMetadataWS|previewMetadataGRPC) == 0 &&
-		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) {
+		!bytes.Contains(data, []byte(`"path":`)) && !bytes.Contains(data, []byte(`"body_snippet":`)) && !bytes.Contains(data, []byte(`"run_id":`)) {
 		return data
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -472,10 +477,11 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 		}
 	}
 	var scrub func(any) any
+	faultUnsafe := func(value string) bool { return previewScreen(sensitive, max(bodyPreviewLimit, len(value)))(value) }
 	scrub = func(value any) any {
 		switch v := value.(type) {
 		case string:
-			if sensitive.Matches(v) || faultState && signing.MatchesCredential(v) {
+			if sensitive.Matches(v) || faultState && faultUnsafe(v) {
 				changed = true
 				return nil
 			}
@@ -486,7 +492,10 @@ func safeSigningEvent(sensitive *signing.Sensitive, data json.RawMessage, metada
 			}
 		case map[string]any:
 			for key, item := range v {
-				if protected && (sensitive.Matches(key) || faultState && signing.MatchesCredential(key)) {
+				if protected && (sensitive.Matches(key) || faultState && faultUnsafe(key)) {
+					changed = true
+					delete(v, key)
+				} else if text, ok := item.(string); key == "run_id" && ok && (signing.MatchesCredential(text) || sensitive.Matches(text)) {
 					changed = true
 					delete(v, key)
 				} else if text, ok := item.(string); key == "body_snippet" && ok {

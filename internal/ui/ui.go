@@ -272,7 +272,7 @@ func (c *control) events(w http.ResponseWriter, r *http.Request) {
 
 func (c *control) changed(cfg fault.Config) map[string]any {
 	state := map[string]any{"rules": rules(cfg), "seed": cfg.Seed, "seq": c.p.Seq()}
-	c.bus.Publish("fault_state", state)
+	c.bus.Publish("fault_state", c.p.PublicFaultState(state))
 	return state
 }
 

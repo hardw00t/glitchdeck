@@ -103,13 +103,12 @@ func (p *Proxy) CassetteFailure() error {
 }
 
 func (p *Proxy) screenCassetteRequest(method, path string) (string, string) {
-	if sensitive := p.SigningSensitive(); sensitive.Active() {
-		if sensitive.Matches(method) {
-			method = ""
-		}
-		if sensitive.Matches(path) {
-			path = ""
-		}
+	sensitive := p.SigningSensitive()
+	if sensitive.UnsafeRequestURI(path) {
+		path = ""
+	}
+	if sensitive.Active() && sensitive.Matches(method) {
+		method = ""
 	}
 	return method, path
 }

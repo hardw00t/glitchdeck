@@ -86,7 +86,7 @@ func validArgs(name string, raw json.RawMessage) *paramError {
 		names = append(names, tool["name"].(string))
 	}
 	sort.Strings(names)
-	return &paramError{Field: safeName(name), Reason: "unknown_tool", Allowed: names}
+	return &paramError{Field: "name", Reason: "unknown_tool", Allowed: names}
 }
 
 func validateSchema(s schema, v any, path string) *paramError {
@@ -123,7 +123,7 @@ func validateSchema(s schema, v any, path string) *paramError {
 						allowed = append(allowed, k)
 					}
 					sort.Strings(allowed)
-					return &paramError{Field: path + "." + safeName(k), Reason: "unknown_field", Allowed: allowed}
+					return &paramError{Field: path, Reason: "unknown_field", Allowed: allowed}
 				}
 				continue
 			}

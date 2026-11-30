@@ -66,8 +66,26 @@ func redactQueryParams(query string) string {
 
 // SensitiveQueryName reports whether a decoded query or form field name is credential-bearing.
 func SensitiveQueryName(name string) bool {
+	base, rest, bracket := strings.Cut(name, "[")
+	if sensitiveQueryComponent(base) {
+		return true
+	}
+	for bracket {
+		component, tail, closed := strings.Cut(rest, "]")
+		if !closed {
+			break
+		}
+		if sensitiveQueryComponent(component) {
+			return true
+		}
+		_, rest, bracket = strings.Cut(tail, "[")
+	}
+	return false
+}
+
+func sensitiveQueryComponent(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "apikey", "key", "code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
+	case "api_key", "apikey", "key", "code", "device_code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
 		return true
 	}
 	return false

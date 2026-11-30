@@ -14,8 +14,8 @@ func TestInvalidParamsDetails(t *testing.T) {
 		name, arguments, reason, field string
 		batch                          bool
 	}{
-		{"shell_exec", `{"command":"` + secret + `"}`, "unknown_tool", "shell_exec", false},
-		{"proxy_stop", `{"unexpected":"` + secret + `"}`, "unknown_field", "arguments.unexpected", false},
+		{"shell_exec", `{"command":"` + secret + `"}`, "unknown_tool", "name", false},
+		{"proxy_stop", `{"unexpected":"` + secret + `"}`, "unknown_field", "arguments", false},
 		{"fault_set", `{}`, "required", "arguments.rules", false},
 		{"exec_run", `{"command":"` + secret + `"}`, "type_mismatch", "arguments.command", false},
 		{"tape_run", `{"timeout_ms":5}`, "out_of_range", "arguments.timeout_ms", false},
