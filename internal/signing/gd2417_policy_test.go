@@ -18,6 +18,8 @@ func TestGD2417SessionPathParameter(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
 		{"/path;JSESSIONID=" + session + ";view=1/other;jsessionid=" + session + "?x=1", "/path;JSESSIONID=REDACTED;view=1/other;jsessionid=REDACTED?x=1"},
 		{"http://127.0.0.1/path;jsessionid=" + session, "http://127.0.0.1/path;jsessionid=REDACTED"},
+		{"/path;%6Asessionid=" + session + "%2Ftail;view=yes/next;jse%73sion%69d=" + session + "?x=1", "/path;%6Asessionid=REDACTED;view=yes/next;jse%73sion%69d=REDACTED?x=1"},
+		{"/path;other%6Asessionid=ordinary;%6Asessionid=;bad%ZZ=ok", "/path;other%6Asessionid=ordinary;%6Asessionid=;bad%ZZ=ok"},
 		{"/path;otherjsessionid=ordinary?x=;jsessionid=ordinary", "/path;otherjsessionid=ordinary?x=;jsessionid=ordinary"},
 	} {
 		if got := RedactQuery(tc.raw); got != tc.want {

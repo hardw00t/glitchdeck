@@ -166,9 +166,7 @@ func publicTargetAuthority(u *url.URL, includeDefaultPort bool) string {
 
 func (e *Envelope) SetResults(results []tape.Result) {
 	for _, r := range results {
-		if proxy.UnsafeFaultLabel(nil, r.Name) {
-			r.Name = "[redacted]"
-		}
+		r.Name = tape.ScreenAssertionName(r.Name)
 		if r.Failures == nil {
 			r.Failures = []string{}
 		}
@@ -1181,6 +1179,47 @@ func unsafeTapePath(path string, sensitive *signing.Sensitive) bool {
 	return false
 }
 
+func (e *Envelope) screenAssertionNames() {
+	var unsafeNames map[int]map[string]struct{}
+	maxName := 0
+	for i := range e.Assertions {
+		a := &e.Assertions[i]
+		if name := tape.ScreenAssertionName(a.Name); name != a.Name {
+			n := len(a.Name)
+			if unsafeNames == nil {
+				unsafeNames = make(map[int]map[string]struct{})
+			}
+			if unsafeNames[n] == nil {
+				unsafeNames[n] = make(map[string]struct{})
+			}
+			unsafeNames[n][a.Name] = struct{}{}
+			maxName = max(maxName, n)
+			a.Name = name
+		}
+	}
+	if len(unsafeNames) == 0 {
+		return
+	}
+	for i, line := range e.Diff {
+		match := -1
+		prefix := line[:min(len(line), maxName+2)]
+		for start := 0; start < len(prefix); {
+			next := strings.Index(prefix[start:], ": ")
+			if next < 0 {
+				break
+			}
+			end := start + next
+			if _, ok := unsafeNames[end][line[:end]]; ok {
+				match = end
+			}
+			start = end + 2
+		}
+		if match >= 0 {
+			e.Diff[i] = "[redacted]" + line[match:]
+		}
+	}
+}
+
 func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 	if unsafeTapePath(e.Tape, sensitive) {
 		e.Tape = "[redacted]"
@@ -1193,6 +1232,7 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
 	}
+	e.screenAssertionNames()
 	if !sensitive.Active() {
 		return
 	}

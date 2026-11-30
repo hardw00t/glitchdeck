@@ -2,7 +2,6 @@ package signing
 
 import (
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -34,13 +33,11 @@ func RedactQuery(raw string) string {
 	return path + "?" + clean
 }
 
-var sessionPathParameter = regexp.MustCompile(`(?i)(;jsessionid=)[^;/]+`)
-
 func redactSessionPath(target string) string {
 	if !strings.ContainsRune(target, ';') {
 		return target
 	}
-	path, fragment, hasFragment := strings.Cut(target, "#")
+	path, _, _ := strings.Cut(target, "#")
 	start := 0
 	if slash := strings.IndexByte(path, '/'); slash > 0 && path[slash-1] == ':' && strings.HasPrefix(path[slash:], "//") {
 		next := strings.IndexByte(path[slash+2:], '/')
@@ -49,14 +46,33 @@ func redactSessionPath(target string) string {
 		}
 		start = slash + 2 + next
 	}
-	if !sessionPathParameter.MatchString(path[start:]) {
+	var clean strings.Builder
+	written := 0
+	for start < len(path) {
+		semi := strings.IndexByte(path[start:], ';')
+		if semi < 0 {
+			break
+		}
+		start += semi + 1
+		end := len(path)
+		if next := strings.IndexAny(path[start:], ";/"); next >= 0 {
+			end = start + next
+		}
+		name, value, _ := strings.Cut(path[start:end], "=")
+		if value != "" {
+			if decoded, err := url.PathUnescape(name); err == nil && strings.EqualFold(decoded, "jsessionid") {
+				clean.WriteString(path[written : end-len(value)])
+				clean.WriteString("REDACTED")
+				written = end
+			}
+		}
+		start = end
+	}
+	if written == 0 {
 		return target
 	}
-	clean := sessionPathParameter.ReplaceAllString(path[start:], "${1}REDACTED")
-	if hasFragment {
-		return path[:start] + clean + "#" + fragment
-	}
-	return path[:start] + clean
+	clean.WriteString(target[written:])
+	return clean.String()
 }
 
 func redactQueryParams(query string) string {

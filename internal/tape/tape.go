@@ -705,8 +705,9 @@ type redactedRunError struct{ error }
 func (redactedRunError) Error() string   { return "REDACTED" }
 func (e redactedRunError) Unwrap() error { return e.error }
 
-func screenAssertionName(name string) string {
-	if proxy.UnsafeFaultLabel(nil, name) {
+// ScreenAssertionName redacts labels unsafe to publish in assertion results.
+func ScreenAssertionName(name string) string {
+	if !utf8.ValidString(name) || signing.MatchesCredential(name) || proxy.UnsafeFaultLabel(nil, name) {
 		return "[redacted]"
 	}
 	return name
@@ -946,7 +947,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			} else if active && sensitive.Matches(r.Name) {
 				r.Name = "REDACTED"
 			} else {
-				r.Name = screenAssertionName(r.Name)
+				r.Name = ScreenAssertionName(r.Name)
 			}
 			if active {
 				for j, failure := range r.Failures {
@@ -1435,7 +1436,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		diagnostics.onPreview = func(index int) { recordPreviews(index, index+1) }
 	}
 	for _, a := range t.Assertions {
-		result := Result{Name: screenAssertionName(a.Name), Failures: []string{}}
+		result := Result{Name: ScreenAssertionName(a.Name), Failures: []string{}}
 		if a.StreamStep != "" {
 			e, ok := sseResults[a.StreamStep]
 			if !ok {
@@ -1472,11 +1473,11 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		resp, e := client.Do(req)
 		if e != nil {
-			return nil, fmt.Errorf("assertion %s: %w", screenAssertionName(a.Name), transportError(e))
+			return nil, fmt.Errorf("assertion %s: %w", result.Name, transportError(e))
 		}
 		if !a.Direct && resp.Header.Get(proxy.TransportErrorHeader) != "" {
 			resp.Body.Close()
-			return nil, fmt.Errorf("assertion %s: proxy transport failure", screenAssertionName(a.Name))
+			return nil, fmt.Errorf("assertion %s: proxy transport failure", result.Name)
 		}
 		var body []byte
 		if len(a.JSONEq) > 0 {
@@ -1493,7 +1494,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		}
 		if !a.Direct {
 			if o := getOutcome(seq); o.Err != nil {
-				return nil, fmt.Errorf("assertion %s: %w", screenAssertionName(a.Name), o.Err)
+				return nil, fmt.Errorf("assertion %s: %w", result.Name, o.Err)
 			}
 		}
 		elapsed := time.Since(start)

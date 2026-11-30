@@ -3,8 +3,10 @@ package proxy
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"mime"
 	"net/http"
@@ -382,15 +384,48 @@ func matchesPreviewBearer(text string) bool {
 		if signing.MatchesBearerHeader(text) {
 			return true
 		}
-		if depth == 8 || !strings.ContainsRune(text, '%') {
+		if !strings.ContainsAny(text, "%&") {
 			return false
 		}
-		decoded, err := url.PathUnescape(text)
-		if err != nil || decoded == text {
+		decoded := decodePreviewPercent(text)
+		if decoded != text && signing.MatchesBearerHeader(decoded) {
+			return true
+		}
+		decoded = html.UnescapeString(decoded)
+		if decoded == text {
 			return false
+		}
+		if depth == 8 {
+			return true
 		}
 		text = decoded
 	}
+}
+
+func decodePreviewPercent(text string) string {
+	var out strings.Builder
+	var byteValue [1]byte
+	last := 0
+	for i := 0; i+2 < len(text); i++ {
+		if text[i] != '%' {
+			continue
+		}
+		if _, err := hex.Decode(byteValue[:], []byte(text[i+1:i+3])); err != nil {
+			continue
+		}
+		if last == 0 {
+			out.Grow(len(text) - 2)
+		}
+		out.WriteString(text[last:i])
+		out.WriteByte(byteValue[0])
+		i += 2
+		last = i + 1
+	}
+	if last == 0 {
+		return text
+	}
+	out.WriteString(text[last:])
+	return out.String()
 }
 
 func screenPreview(sensitive *signing.Sensitive, limit int, jsonMembers, speculative, compression, bearerHeaders bool) func(string) bool {

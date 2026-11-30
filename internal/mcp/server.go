@@ -279,7 +279,7 @@ func (s *Server) Serve() error {
 							}
 						default:
 							var initial tapeRegistrySnapshot
-							if p.Name == "wire_events" || p.Name == "tape_export" {
+							if p.Name == "wire_events" || p.Name == "tape_export" || p.Name == "tape_validate" {
 								initial = s.tapeRegistry()
 							}
 							value, params = s.call(p.Name, p.Arguments)
@@ -291,7 +291,7 @@ func (s *Server) Serve() error {
 								result = faultPublication{name: p.Name, value: value, initial: s.tapeRegistry(), current: s.tapeRegistry, safe: &safe}
 							}
 							if params == nil && (p.Name == "tape_validate" || p.Name == "tape_export" && value["out_path"] != nil) {
-								result = labelPublication{name: p.Name, value: value, current: s.tapeRegistryState, safe: &safe}
+								result = labelPublication{name: p.Name, value: value, initial: initial, current: s.tapeRegistryState, safe: &safe}
 							}
 						}
 						if params != nil {
@@ -406,12 +406,14 @@ func toolResult(name string, value map[string]any) map[string]any {
 type labelPublication struct {
 	name    string
 	value   map[string]any
+	initial tapeRegistrySnapshot
 	current func() (tapeRegistrySnapshot, bool)
 	safe    *bool
 }
 
 func (p labelPublication) MarshalJSON() ([]byte, error) {
 	before, enabled := p.current()
+	originActive, originRevision := p.initial.registry.State()
 	value := p.value
 	copied := false
 	screen := func(all bool) {
@@ -444,14 +446,15 @@ func (p labelPublication) MarshalJSON() ([]byte, error) {
 			}
 		}
 	}
-	if p.safe != nil && *p.safe {
+	if p.safe != nil && *p.safe || originActive && (before.generation != p.initial.generation || before.registry != p.initial.registry) {
 		screen(true)
 	} else if enabled {
 		screen(false)
 	}
 	data, err := json.Marshal(toolResult(p.name, value))
 	after, nowEnabled := p.current()
-	if err == nil && (enabled || nowEnabled) && after != before {
+	originNowActive, originNowRevision := p.initial.registry.State()
+	if err == nil && ((enabled || nowEnabled) && after != before || (originActive || originNowActive) && originNowRevision != originRevision) {
 		screen(true)
 		return json.Marshal(toolResult(p.name, value))
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -65,8 +66,12 @@ func unsafeGRPCMessage(sensitive *signing.Sensitive, message string) bool {
 func (p *Proxy) grpcEvent(gen, seq uint64, r *http.Request, httpStatus int, code *int, source, message, kind, action, h2Error, ruleID string, applied bool, reqCount, respCount int, start time.Time, metadata uint32) {
 	var service, method string
 	sensitive := p.SigningSensitive()
-	if !sensitive.UnsafeRequestURI(signing.RedactQuery(r.URL.RequestURI())) {
-		service, method, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	uri := signing.RedactQuery(r.URL.RequestURI())
+	if !sensitive.UnsafeRequestURI(uri) {
+		path, _, _ := strings.Cut(uri, "?")
+		if decoded, err := url.PathUnescape(path); err == nil {
+			service, method, _ = strings.Cut(strings.TrimPrefix(decoded, "/"), "/")
+		}
 	}
 	deadline, _ := grpcwire.ParseTimeout(r.Header.Get("Grpc-Timeout"))
 	name := ""

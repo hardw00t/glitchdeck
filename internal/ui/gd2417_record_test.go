@@ -21,15 +21,15 @@ func TestGD2417RecordedCredentialHeadersAndPaths(t *testing.T) {
 	for _, name := range urlHeaders {
 		headers[name] = []string{callback}
 	}
-	path := "/callback;JSESSIONID=" + "synthetic-session" + "?view=1"
+	path := "/callback;%4ASESSIONID=" + "synthetic-session" + "?view=1"
 	r.request(proxy.Record{Seq: 1, Method: "GET", Path: path, Header: headers})
 	r.response(proxy.ResponseRecord{Seq: 1, Status: http.StatusOK})
 	doc := r.tape(fault.Config{})
-	if len(doc.Cassettes) != 1 || doc.Cassettes[0].Request.Path != "/callback;JSESSIONID=REDACTED" {
+	if len(doc.Cassettes) != 1 || doc.Cassettes[0].Request.Path != "/callback;%4ASESSIONID=REDACTED" {
 		t.Errorf("cassette path was not sanitized: %+v", doc.Cassettes)
 	}
 	step := doc.Script[0].HTTP
-	if step.Path != "/callback;JSESSIONID=REDACTED?view=1" {
+	if step.Path != "/callback;%4ASESSIONID=REDACTED?view=1" {
 		t.Errorf("recorded request path = %q", step.Path)
 	}
 	for _, name := range urlHeaders {

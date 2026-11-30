@@ -256,7 +256,7 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			if omitRecordedHeader(name) || name == "link" || name == "refresh" {
 				continue
 			}
-			if name == "location" || name == "content-location" {
+			if recordedURLHeader(name) {
 				v = sanitizeRedirects(v)
 				if len(v) == 0 {
 					continue
@@ -550,8 +550,7 @@ func (r *recorder) request(req proxy.Record) {
 			if omitRecordedHeader(name) {
 				continue
 			}
-			switch name {
-			case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri":
+			if recordedURLHeader(name) {
 				v = sanitizeRedirects(v)
 				if len(v) == 0 {
 					continue
@@ -576,6 +575,14 @@ func omitRecordedHeader(name string) bool {
 		return true
 	}
 	return signing.SensitiveHeader(name)
+}
+
+func recordedURLHeader(name string) bool {
+	switch name {
+	case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-envoy-original-path":
+		return true
+	}
+	return false
 }
 
 func sanitizeRedirects(values []string) []string {

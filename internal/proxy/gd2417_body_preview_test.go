@@ -33,7 +33,7 @@ func TestGD2417HTTPBodyPreviewOpaqueBearer(t *testing.T) {
 }
 
 func TestGD2417SessionPathHistoryDoesNotChangeWire(t *testing.T) {
-	requestURI := "/path;JSESSIONID=" + "fixture-session" + "?view=1"
+	requestURI := "/path;%6Asessionid=" + "fixture-session" + "?view=1"
 	received := make(chan string, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- r.RequestURI
@@ -70,7 +70,7 @@ func TestGD2417SessionPathHistoryDoesNotChangeWire(t *testing.T) {
 	}
 	events := bus.History(0)
 	var event struct{ Path string }
-	if len(events) != 1 || json.Unmarshal(events[0].Data, &event) != nil || event.Path != "/path;JSESSIONID=REDACTED?view=1" {
+	if len(events) != 1 || json.Unmarshal(events[0].Data, &event) != nil || event.Path != "/path;%6Asessionid=REDACTED?view=1" {
 		t.Fatalf("displayed request URI = %q", event.Path)
 	}
 }

@@ -677,8 +677,9 @@ func (p *Proxy) skipUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEn
 
 func (p *Proxy) deferUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawEncoding string) (string, func(bool)) {
 	sensitive := p.SigningSensitive()
-	fixed := p.signingEnabled() || sensitive.Active() &&
-		(sensitive.Matches(rawEncoding) || encoding != rawEncoding && sensitive.Matches(encoding))
+	_, revision := sensitive.State()
+	fixed := p.signingEnabled() || UnsafeFaultLabel(sensitive, rawEncoding) ||
+		encoding != rawEncoding && UnsafeFaultLabel(sensitive, encoding)
 	reason := unsupportedSSEEncoding
 	if !fixed {
 		reason += ":" + encoding
@@ -711,14 +712,15 @@ func (p *Proxy) deferUnsupportedSSE(gen uint64, rule *fault.Rule, encoding, rawE
 		if !report {
 			return
 		}
-		sensitive := p.SigningSensitive()
-		protectedIncomplete := incomplete && (p.signingEnabled() || sensitive.Active())
+		current := p.SigningSensitive()
+		active, currentRevision := current.State()
+		protectedIncomplete := incomplete && (p.signingEnabled() || active)
 		ruleName := rule.ID
-		if protectedIncomplete || UnsafeFaultLabel(sensitive, ruleName) {
+		if protectedIncomplete || UnsafeFaultLabel(current, ruleName) {
 			ruleName = "[redacted]"
 		}
-		fixed := fixed || protectedIncomplete || UnsafeFaultLabel(sensitive, rawEncoding) ||
-			encoding != rawEncoding && UnsafeFaultLabel(sensitive, encoding)
+		fixed := fixed || protectedIncomplete || (current != sensitive || currentRevision != revision) &&
+			(UnsafeFaultLabel(current, rawEncoding) || encoding != rawEncoding && UnsafeFaultLabel(current, encoding))
 		if fixed {
 			fmt.Fprintf(os.Stderr, "rule %s: SSE fault skipped, upstream Content-Encoding is not decodable (stdlib supports gzip/deflate)\n", ruleName)
 		} else {
@@ -1935,7 +1937,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if isSSE && p.signingEnabled() {
+	if isSSE && (p.signingEnabled() || skip == unsupportedSSEEncoding) {
 		switch encoding {
 		case "", "identity", "gzip", "x-gzip", "deflate":
 		default:
