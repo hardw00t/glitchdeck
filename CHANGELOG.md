@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.4.12
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.11.
+
+### Fixed
+- **GitHub Action:** the release API requests read the `Authorization` header from standard input, so the token no longer appears in the `curl` command line.
+- **Exports and previews:**
+  - form fields with credential names (`password`, `client_secret`, `client_assertion`, `subject_token` and similar) are blocked in URL-encoded, multipart and `text/plain` form bodies, and their body previews are omitted
+  - URL-encoded bodies containing a literal `;` are treated as ambiguous in exports, as previews already were
+- **Recording and history:**
+  - `X-Goog-Signature` and `X-Amz-Signature` query parameters are redacted
+  - the `DD-APPLICATION-KEY` header is not recorded
+  - gRPC status messages that contain credentials, including encoded ones, are dropped from `grpc_call` events and history; the status code and the client's response are unchanged
+- **Diagnostics:** `exec`, `proxy` and `demo` flag errors print a fixed usage line instead of the raw value; `exec` tape decode and validation errors no longer quote tape content.
+
+### Compatibility
+go.mod is unchanged. Without signing, the visible changes are additional redacted query parameters, a dropped header, blocked exports of credential-bearing forms, dropped credential-bearing gRPC messages in history and shorter `exec`, `proxy` and `demo` errors. Live child output is unchanged.
+
 ## v2.4.11
 
 *Signing and export hardening*
