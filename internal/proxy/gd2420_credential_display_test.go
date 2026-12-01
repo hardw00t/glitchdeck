@@ -63,12 +63,21 @@ func TestGD2420MultipartSigningBoundaryOmittedFromInspector(t *testing.T) {
 	_, live, unsubscribe := bus.Subscribe()
 	defer unsubscribe()
 
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(key))
 	for _, tc := range []struct {
+		name     string
 		boundary string
+		params   string
 		omit     bool
 	}{
-		{base64.RawURLEncoding.EncodeToString([]byte(key)), true},
-		{"ordinary-boundary", false},
+		{"XX1 encoded boundary", encoded, "", true},
+		{"ordinary boundary and charset", "ordinary-boundary", "; charset=UTF-8", false},
+		{"YY1 language", "ordinary-boundary", "; note*=utf-8'" + encoded + "'hello", true},
+		{"YY1 continuation language", "ordinary-boundary", "; note*0*=utf-8'" + encoded + "'hel; note*1*=lo", true},
+		{"ordinary language", "ordinary-boundary", "; note*=utf-8'en-US'hello", false},
+		{"YY2 invalid UTF-8", "ordinary-boundary", "; note*=utf-8''%FF" + encoded, true},
+		{"valid UTF-8 split across continuations", "ordinary-boundary", "; note*0*=utf-8''%C3; note*1*=%A9", false},
+		{"YY3 mixed-case parameter name", "ordinary-boundary", "; " + encoded + "=hello", true},
 	} {
 		var body strings.Builder
 		form := multipart.NewWriter(&body)
@@ -81,7 +90,7 @@ func TestGD2420MultipartSigningBoundaryOmittedFromInspector(t *testing.T) {
 		if err := form.Close(); err != nil {
 			t.Fatal(err)
 		}
-		contentType := form.FormDataContentType()
+		contentType := form.FormDataContentType() + tc.params
 		req := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader(body.String()))
 		req.Header.Set("Content-Type", contentType)
 		gd2420Send(t, p, req)
@@ -101,7 +110,7 @@ func TestGD2420MultipartSigningBoundaryOmittedFromInspector(t *testing.T) {
 			}
 			got, present := event.RequestHeaders["Content-Type"]
 			if tc.omit && present || !tc.omit && got != contentType {
-				t.Errorf("%s: incorrect Content-Type retention (want omission: %t)", where, tc.omit)
+				t.Errorf("%s, %s: incorrect Content-Type retention (want omission: %t)", tc.name, where, tc.omit)
 			}
 		}
 		select {

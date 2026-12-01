@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/grpcwire"
@@ -2243,8 +2244,12 @@ func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
 		var segment string
 		segment, rest, _ = cutUnquoted(rest, ';')
 		name, raw, ok := strings.Cut(segment, "=")
-		name = strings.ToLower(strings.TrimSpace(name))
-		if !ok || name == "" || seen[name] || signing.MatchesCredential(name) || sensitive != nil && sensitive.Matches(name) {
+		name = strings.TrimSpace(name)
+		if !ok || name == "" || UnsafeFaultLabel(sensitive, name) {
+			return false
+		}
+		name = strings.ToLower(name)
+		if seen[name] || signing.MatchesCredential(name) || sensitive != nil && sensitive.Matches(name) {
 			return false
 		}
 		seen[name] = true
@@ -2271,22 +2276,8 @@ func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
 			}
 			group.indices[index] = true
 		}
-		if suffix == "" || strings.HasSuffix(suffix, "*") {
-			_, single, err := mime.ParseMediaType("x; v=" + strings.TrimSpace(raw))
-			if err != nil {
-				return false
-			}
-			if suffix == "" || suffix == "0*" {
-				_, decoded, err := mime.ParseMediaType("x; v*=" + strings.TrimSpace(raw))
-				if err != nil {
-					return false
-				}
-				if _, ok := decoded["v"]; !ok {
-					return false
-				}
-			} else if _, err := url.PathUnescape(single["v"]); err != nil {
-				return false
-			}
+		if (suffix == "" || strings.HasSuffix(suffix, "*")) && !safeInspectorExtendedParam(sensitive, suffix, raw) {
+			return false
 		}
 	}
 	for _, group := range groups {
@@ -2300,12 +2291,33 @@ func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
 		}
 	}
 	for name, param := range params {
-		if signing.MatchesCredential(name) || signing.MatchesCredential(param) || sensitive != nil && sensitive.Matches(name) || UnsafeFaultLabel(sensitive, param) {
+		if !utf8.ValidString(param) || signing.MatchesCredential(name) || signing.MatchesCredential(param) || sensitive != nil && sensitive.Matches(name) || UnsafeFaultLabel(sensitive, param) {
 			return false
 		}
 	}
 	return true
 }
+
+func safeInspectorExtendedParam(sensitive *signing.Sensitive, suffix, raw string) bool {
+	raw = strings.TrimSpace(raw)
+	_, single, err := mime.ParseMediaType("x; v=" + raw)
+	if err != nil {
+		return false
+	}
+	if suffix != "" && suffix != "0*" {
+		_, err := url.PathUnescape(single["v"])
+		return err == nil
+	}
+	_, decoded, err := mime.ParseMediaType("x; v*=" + raw)
+	if _, ok := decoded["v"]; err != nil || !ok {
+		return false
+	}
+	// Go validates the charset and value but discards the language field.
+	_, tail, _ := strings.Cut(single["v"], "'")
+	language, _, _ := strings.Cut(tail, "'")
+	return utf8.ValidString(language) && !UnsafeFaultLabel(sensitive, language)
+}
+
 func unscannableEncoding(h http.Header, transfer []string) bool {
 	encoding := strings.ToLower(strings.TrimSpace(strings.Join(h.Values("Content-Encoding"), ", ")))
 	if encoding != "" && encoding != "identity" && encoding != "gzip" && encoding != "x-gzip" && encoding != "deflate" {
