@@ -181,6 +181,7 @@ func (f *front) accept() {
 		}
 		c, err := f.Listener.Accept()
 		if err != nil {
+			//lint:ignore SA1019 Preserve the same accept retry condition as net/http.Server.
 			if e, ok := err.(net.Error); ok && e.Temporary() {
 				time.Sleep(5 * time.Millisecond)
 				<-slots

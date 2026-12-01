@@ -35,11 +35,11 @@ func TestGD2410FileTapeAndAssertionLabels(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(map[string]string{"tape_path": name})
-		run, result, problem := s.prepareTapeRun(raw)
+		run, _, problem := s.prepareTapeRun(raw)
 		if problem != nil || run == nil {
 			t.Fatal("could not prepare tape fixture")
 		}
-		result = run(context.Background())
+		result := run(context.Background())
 		assertions, ok := result["assertions"].([]any)
 		if result["tape"] != "[redacted]" || !ok || len(assertions) != 1 {
 			t.Fatal("tape label not screened or assertion result missing")

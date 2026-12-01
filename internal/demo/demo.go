@@ -84,7 +84,7 @@ func (s *service) charge(e entry) {
 }
 func (s *service) checkout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var v struct {
@@ -115,7 +115,7 @@ func (s *service) checkout(w http.ResponseWriter, r *http.Request) {
 }
 func (s *service) payment(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var e entry
@@ -140,7 +140,7 @@ func (s *service) bindLedgerSigning() {
 
 func (s *service) state(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	s.mu.Lock()
@@ -208,7 +208,7 @@ func (s *service) state(w http.ResponseWriter, r *http.Request) {
 
 func (s *service) summary(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	s.mu.Lock()
@@ -225,7 +225,7 @@ func (s *service) summary(w http.ResponseWriter, r *http.Request) {
 }
 func (s *service) reset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	s.mu.Lock()

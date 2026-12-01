@@ -570,7 +570,7 @@ func localEndpoint(addr string) (string, error) {
 func (c *control) trigger(w http.ResponseWriter, r *http.Request) {
 	base, err := localEndpoint(c.Listen)
 	if err != nil {
-		http.Error(w, "proxy listen address unavailable", 502)
+		http.Error(w, "proxy listen address unavailable", http.StatusBadGateway)
 		return
 	}
 	rule := fault.MatchRule(c.p.Config(), http.MethodPost, "/checkout", c.p.Seq()+1, false)

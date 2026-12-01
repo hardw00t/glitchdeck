@@ -47,6 +47,7 @@ func TestGD249V9ReplaySignatureTrailers(t *testing.T) {
 			if deliveries.Load() != 1 {
 				t.Error("expected one replay delivery")
 			}
+			//lint:ignore SA1008 the non-canonical trailer key is deliberate
 			if len(req.Trailer) != 3 || strings.Join(req.Trailer["Stripe-Signature"], "") != "old-trailer" || strings.Join(req.Trailer["stripe-signature"], "") != "other-trailer" || req.Trailer.Get("X-Checksum") != "unchanged" {
 				t.Error("replay mutated the source trailers")
 			}

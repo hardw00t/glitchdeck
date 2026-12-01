@@ -22,7 +22,7 @@ func Protocols() *http.Protocols {
 }
 func (s *service) stream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var v struct {
@@ -178,7 +178,7 @@ func (s *service) stream(w http.ResponseWriter, r *http.Request) {
 }
 func (s *service) streamResult(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		http.Error(w, "method not allowed", 405)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var v struct {
