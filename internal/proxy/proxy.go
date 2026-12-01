@@ -2300,7 +2300,7 @@ func safeInspectorMedia(sensitive *signing.Sensitive, value string) bool {
 		}
 	}
 	for name, param := range params {
-		if signing.MatchesCredential(name) || signing.MatchesCredential(param) || sensitive != nil && (sensitive.Matches(name) || sensitive.Matches(param)) {
+		if signing.MatchesCredential(name) || signing.MatchesCredential(param) || sensitive != nil && sensitive.Matches(name) || UnsafeFaultLabel(sensitive, param) {
 			return false
 		}
 	}
