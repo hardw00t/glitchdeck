@@ -1712,6 +1712,7 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 	for _, k := range keys {
 		var got any = data
 		present := true
+		sensitiveMember := false
 		for part := range strings.SplitSeq(k, ".") {
 			m, ok := got.(map[string]any)
 			if !ok {
@@ -1722,6 +1723,7 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			if !present {
 				break
 			}
+			sensitiveMember = sensitiveMember || signing.SensitiveJSONMember(part, got)
 		}
 		eb, _ := json.Marshal(expected[k])
 		var en any
@@ -1765,15 +1767,18 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 		credential := func(value []byte) bool {
 			return len(value) != 0 && (value[0] == '{' || value[0] == '[') && signing.HasJSONCredential(string(value), nil)
 		}
-		if credential(eb) || credential(gb) {
-			hideActual, hideExpected = true, true
-		} else {
+		if !present && !sensitiveMember {
+			// Keep screening path names when there is no actual member to classify.
 			for part := range strings.SplitSeq(k, ".") {
-				if present && signing.SensitiveJSONMember(part, got) || signing.SensitiveJSONMember(part, en) {
-					hideActual, hideExpected = true, true
+				if signing.SensitiveJSONMember(part, en) {
+					sensitiveMember = true
 					break
 				}
 			}
+		}
+		leaf := k[strings.LastIndexByte(k, '.')+1:]
+		if sensitiveMember || signing.SensitiveJSONMember(leaf, en) || credential(eb) || credential(gb) {
+			hideActual, hideExpected = true, true
 		}
 		if hideActual && present {
 			gb = []byte(marker)

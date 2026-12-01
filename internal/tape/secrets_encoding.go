@@ -100,6 +100,12 @@ var scriptURLWhitespace = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 
 var refreshContent = regexp.MustCompile(`(?i)^[\t\r\n\f ]*[0-9]+(?:\.[0-9]+)?[\t\r\n\f ]*(?:[;,][\t\r\n\f ]*(?:url[\t\r\n\f ]*=[\t\r\n\f ]*)?(?:"([^"]*)"|'([^']*)'|([^"']*)))?[\t\r\n\f ]*$`)
 
+func markupURLHasCredential(value string) bool {
+	// Browsers strip leading and trailing C0 controls and space before URL parsing.
+	value = strings.TrimFunc(value, func(c rune) bool { return c <= ' ' })
+	return signing.URLHasCredential(scriptURLWhitespace.Replace(value))
+}
+
 func unsafeHTMLURLAttribute(name, value string) bool {
 	switch name {
 	case "srcset", "imagesrcset":
@@ -110,8 +116,7 @@ func unsafeHTMLURLAttribute(name, value string) bool {
 				end = len(rest)
 			}
 			candidate := strings.TrimRight(rest[:end], ",")
-			view := scriptURLWhitespace.Replace(candidate)
-			if signing.RedactURL(view) != view {
+			if markupURLHasCredential(candidate) {
 				return true
 			}
 			if len(candidate) != end {
@@ -124,13 +129,12 @@ func unsafeHTMLURLAttribute(name, value string) bool {
 		}
 	case "ping":
 		for candidate := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\f' }) {
-			if signing.RedactURL(candidate) != candidate {
+			if markupURLHasCredential(candidate) {
 				return true
 			}
 		}
 	case "href", "xlink:href", "src", "action", "formaction", "poster", "cite", "data":
-		view := scriptURLWhitespace.Replace(value)
-		return signing.URLHasCredential(view)
+		return markupURLHasCredential(value)
 	}
 	return false
 }
@@ -141,8 +145,7 @@ func unsafeHTMLRefresh(value string) bool {
 		return true
 	}
 	for _, destination := range match[1:] {
-		view := scriptURLWhitespace.Replace(strings.TrimSpace(destination))
-		if signing.URLHasCredential(view) {
+		if markupURLHasCredential(strings.TrimSpace(destination)) {
 			return true
 		}
 	}

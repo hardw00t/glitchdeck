@@ -45,9 +45,9 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		return blocked()
 	}
 	type part struct {
-		body, raw, contentType string
-		headers                textproto.MIMEHeader
-		charsetField           bool
+		body, raw, contentType  string
+		headers                 textproto.MIMEHeader
+		charsetField, formValue bool
 	}
 	var parts []part
 	var charset string
@@ -134,7 +134,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			budget.remaining -= len(data)
 		}
 		ct := p.Header.Get("Content-Type")
-		isCharset := false
+		var isCharset, formValue bool
 		if disposition := p.Header.Get("Content-Disposition"); disposition != "" {
 			kind, params, err := mime.ParseMediaType(disposition)
 			if err != nil {
@@ -143,6 +143,8 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			if media == "multipart/form-data" && kind == "form-data" && len(data) != 0 && signing.SensitiveQueryName(params["name"]) {
 				return &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
+			_, file := params["filename"]
+			formValue = media == "multipart/form-data" && kind == "form-data" && params["name"] != "" && !file
 			if media == "multipart/form-data" && kind == "form-data" && params["name"] == "_charset_" {
 				if charsetSeen {
 					return blocked()
@@ -162,7 +164,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if transfer == "quoted-printable" {
 			decoded = string(data)
 		}
-		parts = append(parts, part{decoded, rawBody, ct, p.Header, isCharset})
+		parts = append(parts, part{decoded, rawBody, ct, p.Header, isCharset, formValue})
 	}
 	changed := headersChanged
 	for i := range parts {
@@ -171,7 +173,10 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if p.charsetField {
 			inherited = ""
 		}
+		previousFormValue := budget.multipartFormValue
+		budget.multipartFormValue = p.formValue && !p.charsetField
 		clean, c, err := scanExportBodyBytes(p.body, p.contentType, p.headers.Get("Content-Encoding"), "", inherited, field, redact, depth+1, budget)
+		budget.multipartFormValue = previousFormValue
 		if err != nil {
 			return err
 		}

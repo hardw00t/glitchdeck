@@ -87,14 +87,14 @@ func reportCommand(command []string) []string {
 	if programIndex < len(command) {
 		program = strings.ToLower(base(command[programIndex]))
 	}
-	if strings.TrimSuffix(program, ".exe") == "timeout" ||
-		strings.TrimSuffix(program, ".exe") == "busybox" && programIndex+1 < len(command) && command[programIndex+1] == "timeout" {
+	shellName := strings.TrimSuffix(program, ".exe")
+	if shellName == "timeout" || shellName == "gtimeout" ||
+		shellName == "busybox" && programIndex+1 < len(command) && command[programIndex+1] == "timeout" {
 		for i := programIndex + 1; i < len(out); i++ {
 			out[i] = "[redacted]"
 		}
 	}
 	curl := program == "curl" || program == "curl.exe"
-	shellName := strings.TrimSuffix(program, ".exe")
 	if shellName == "busybox" && programIndex+1 < len(command) {
 		applet := strings.ToLower(command[programIndex+1])
 		if applet == "sh" || applet == "ash" {

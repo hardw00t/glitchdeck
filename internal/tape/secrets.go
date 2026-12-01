@@ -28,15 +28,16 @@ func (e *ExportBlockedError) Error() string {
 }
 
 type scanBudget struct {
-	remaining        int
-	sensitive        *signing.Sensitive
-	protectSigning   bool
-	generatedMarkers bool
-	polling          bool
-	httpBody         bool
-	recordedMessage  bool
-	inflater         boundedinflate.Decoder
-	minDepth         int
+	remaining          int
+	sensitive          *signing.Sensitive
+	protectSigning     bool
+	generatedMarkers   bool
+	polling            bool
+	httpBody           bool
+	multipartFormValue bool
+	recordedMessage    bool
+	inflater           boundedinflate.Decoder
+	minDepth           int
 }
 
 func base64Byte(c byte) bool {

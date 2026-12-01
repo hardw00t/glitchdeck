@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"runtime"
@@ -558,21 +559,10 @@ func decodeImportedReport(data []byte, e *execrun.Envelope) error {
 	}
 	if e.Exec != nil {
 		e.Exec.Cmd = execrun.RedactCommand(e.Exec.Cmd)
-		u, err := url.Parse(e.Exec.ProxyURL)
-		if err != nil || u.Scheme == "" || u.Hostname() == "" || u.Opaque != "" || strings.HasSuffix(u.Host, ":") {
-			e.Exec.ProxyURL = ""
-		} else if port := u.Port(); port != "" {
-			n, err := strconv.ParseUint(port, 10, 16)
-			if err != nil || n == 0 {
-				e.Exec.ProxyURL = ""
-			}
-		}
-		if e.Exec.ProxyURL != "" {
-			e.Exec.ProxyURL = (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
-		}
+		e.Exec.ProxyURL = importedProxyURL(e.Exec.ProxyURL)
 	}
 	for key, count := range e.SigningSecretMissing {
-		if signing.MatchesCredential(key) || signing.MatchesBearerHeader(key) {
+		if importedCredential(key) {
 			delete(e.SigningSecretMissing, key)
 			e.SigningSecretMissing["[redacted]"] += count
 		}
@@ -595,11 +585,68 @@ func decodeImportedReport(data []byte, e *execrun.Envelope) error {
 	return json.Unmarshal(data, e)
 }
 
+func importedProxyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	_, authority, _ := strings.Cut(raw, "://")
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		authority = authority[:end]
+	}
+	rawHost := authority[strings.LastIndexByte(authority, '@')+1:]
+	decodedHost, err := url.PathUnescape(rawHost)
+	if err != nil || decodedHost != u.Host {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" || strings.ContainsAny(host, "[]") {
+		return ""
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || strings.ContainsRune(ip.Zone(), ':') {
+			return ""
+		}
+	} else if strings.ContainsRune(host, ':') {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return ""
+		}
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+func importedCredential(value string) bool {
+	if signing.MatchesCredential(value) || signing.MatchesBearerHeader(value) {
+		return true
+	}
+	for line := range strings.SplitSeq(value, "\n") {
+		if len(line) > 0 && (line[0] == '+' || line[0] == '-') && signing.MatchesBearerHeader(line[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactImportedHeader(value any) any {
+	if items, ok := value.([]any); ok {
+		for i, item := range items {
+			items[i] = redactImportedHeader(item)
+		}
+		return items
+	}
+	return "[redacted]"
+}
+
 func screenImportedReport(value any) any {
 	const redacted = "[redacted]"
 	switch value := value.(type) {
 	case string:
-		if signing.MatchesCredential(value) || signing.MatchesBearerHeader(value) {
+		if importedCredential(value) {
 			return redacted
 		}
 	case []any:
@@ -610,8 +657,14 @@ func screenImportedReport(value any) any {
 		var hidden any
 		var hiddenCount int
 		for key, item := range value {
+			// Header values are text; leave numeric report counts intact.
+			if _, count := item.(json.Number); !count &&
+				(strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Proxy-Authorization")) {
+				value[key] = redactImportedHeader(item)
+				continue
+			}
 			screened := screenImportedReport(item)
-			if signing.MatchesCredential(key) || signing.MatchesBearerHeader(key) {
+			if importedCredential(key) {
 				delete(value, key)
 				hidden, hiddenCount = screened, hiddenCount+1
 			} else {

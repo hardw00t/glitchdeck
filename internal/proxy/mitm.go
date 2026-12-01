@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
@@ -140,14 +141,17 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 			p.tlsRejected.Add(1)
 			rejected = true
 			authority, message := r.Host, err.Error()
-			if sensitive := p.SigningSensitive(); signing.MatchesCredential(authority) || signing.MatchesCredential(name) || signing.MatchesCredential(message) ||
-				sensitive.Active() && (sensitive.Matches(authority) || sensitive.Matches(name) || sensitive.Matches(message)) {
+			sensitive := p.SigningSensitive()
+			_, revision := sensitive.State()
+			if !utf8.ValidString(authority) || !utf8.ValidString(name) ||
+				UnsafeFaultLabel(sensitive, authority) || UnsafeFaultLabel(sensitive, name) ||
+				signing.MatchesCredential(message) || sensitive.Matches(message) {
 				authority, name, message = "", "", "tls_handshake_failed"
 			}
 			if !p.options.SuppressStderr {
-				fmt.Fprintf(os.Stderr, "tls_handshake_failed: host=%q sni=%q: %q\n", authority, name, message)
+				p.logTLSHandshakeFailure(sensitive, revision, authority, name, message)
 			}
-			p.publish(gen, "tls_handshake_failed", map[string]any{"host": authority, "sni": name, "error": message, "ts_ms": start.UnixMilli()})
+			p.publishWithMetadata(gen, "tls_handshake_failed", map[string]any{"host": authority, "sni": name, "error": message, "ts_ms": start.UnixMilli()}, previewMetadataFaultState)
 		}); ok {
 			seen := new(atomic.Bool)
 			spec.innerSeen = seen
@@ -189,6 +193,21 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		p.blindOK.Add(1)
 	}
 	p.tunnelEvent(r, start, seq, gen, 200, tunnel, pattern, "", sent, fromUp)
+}
+
+func (p *Proxy) logTLSHandshakeFailure(registry *signing.Sensitive, revision uint64, authority, name, message string) {
+	written := false
+	_, _ = p.WithSigningRegistry(registry, func() error {
+		var err error
+		written, err = registry.WithRevision(revision, func() error {
+			_, err := fmt.Fprintf(os.Stderr, "tls_handshake_failed: host=%q sni=%q: %q\n", authority, name, message)
+			return err
+		})
+		return err
+	})
+	if !written {
+		fmt.Fprintln(os.Stderr, "tls_handshake_failed: TLS handshake failed")
+	}
 }
 
 func (f *front) intercept(c net.Conn, br *bufio.Reader, authority, host, alpn string, failed func(string, error)) (net.Conn, ConnMeta, bool) {

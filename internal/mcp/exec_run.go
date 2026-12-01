@@ -243,7 +243,7 @@ func execReplyContainsSigningMaterial(reply map[string]any, registries ...*signi
 			}
 		case json.Number:
 			for _, registry := range registries {
-				if registry.Matches(string(value)) {
+				if registry != nil && registry.Matches(string(value)) {
 					return true
 				}
 			}

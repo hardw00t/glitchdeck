@@ -419,6 +419,9 @@ func checkUntypedFormCredentials(body, field string, budget *scanBudget, semicol
 				return &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
 			if decoded, err := url.QueryUnescape(value); err == nil {
+				if budget.httpBody && signing.FormURLHasCredential(decoded) {
+					return &ExportBlockedError{Kind: "credential_form", Field: field}
+				}
 				if budget.httpBody && signing.MatchesBearerHeader(decoded) {
 					return &ExportBlockedError{Kind: "bearer_auth", Field: field}
 				}
@@ -476,7 +479,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		}
 	}
 	untypedHTTP := budget.httpBody && media == ""
-	if (media == "text/plain" || untypedHTTP) && signing.HasPlainFormCredential(body) {
+	if (media == "text/plain" || untypedHTTP) && signing.HasPlainFormCredential(body) ||
+		budget.multipartFormValue && (media == "" || strings.HasPrefix(media, "text/")) &&
+			signing.FormURLHasCredential(strings.TrimPrefix(body, "\ufeff")) {
 		return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
 	}
 	if untypedHTTP && strings.ContainsRune(body, ';') {

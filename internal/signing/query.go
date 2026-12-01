@@ -1,8 +1,10 @@
 package signing
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 const nestedURLDepth = 3
@@ -17,14 +19,44 @@ func URLHasCredential(raw string) bool {
 	return urlHasUserinfo(raw) || RedactURL(raw) != raw
 }
 
-// FormURLHasCredential screens explicit URL references, not arbitrary form text.
+// FormURLHasCredential screens URL references, not arbitrary form text.
 func FormURLHasCredential(value string) bool {
 	value = strings.TrimSpace(value)
-	if !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "./") &&
-		!strings.HasPrefix(value, "../") && !strings.Contains(value, "://") {
+	if !strings.ContainsAny(value, "?#;@") {
 		return false
 	}
-	return strings.ContainsAny(value, "?#;@") && (len(value) > 8<<10 || URLHasCredential(value))
+	const maxFormURL = 8 << 10
+	// A Socket.IO namespace packet can look like a relative URL in a non-polling form.
+	if len(value) <= maxFormURL && value[0] == '4' {
+		if comma := strings.IndexByte(value, ','); comma >= 0 {
+			payload, _ := SocketIOJSONPayload(value)
+			if json.Valid([]byte(payload)) || comma == len(value)-1 &&
+				(strings.HasPrefix(value, "40/") || strings.HasPrefix(value, "41/")) {
+				return false
+			}
+		}
+	}
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") ||
+		strings.HasPrefix(value, "../") || strings.Contains(value, "://") {
+		return len(value) > maxFormURL || URLHasCredential(value)
+	}
+	if !strings.ContainsAny(value, "?#;") || strings.IndexFunc(value, unicode.IsSpace) >= 0 ||
+		strings.ContainsAny(value, "\"<>\\`{}|^") {
+		return false
+	}
+	if len(value) > maxFormURL {
+		return true
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.IsAbs() {
+		return false
+	}
+	if strings.ContainsRune(u.RawQuery, '%') {
+		if _, err := url.QueryUnescape(u.RawQuery); err != nil {
+			return false
+		}
+	}
+	return RedactURL(value) != value
 }
 
 func urlHasUserinfo(raw string) bool {
@@ -195,7 +227,7 @@ func sensitiveQueryComponent(name string) bool {
 	return false
 }
 
-// HasPlainFormCredential detects nonempty credential fields in text/plain form data.
+// HasPlainFormCredential detects credential names and URL values in text/plain form data.
 func HasPlainFormCredential(body string) bool {
 	body = strings.TrimPrefix(body, "\ufeff")
 	for body != "" {
@@ -204,7 +236,7 @@ func HasPlainFormCredential(body string) bool {
 			end = len(body)
 		}
 		name, value, _ := strings.Cut(body[:end], "=")
-		if value != "" && SensitiveQueryName(name) {
+		if value != "" && (SensitiveQueryName(name) || FormURLHasCredential(value)) {
 			return true
 		}
 		body = body[min(end+1, len(body)):]
