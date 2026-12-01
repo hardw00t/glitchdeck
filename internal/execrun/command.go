@@ -204,6 +204,9 @@ func reportCommand(command []string) []string {
 			out[i] = "[redacted]"
 			continue
 		}
+		if shellName == "kubectl" && i > programIndex && arg == "--token" && i+1 < len(out) {
+			out[i+1] = "[redacted]"
+		}
 		option := arg
 		if curl && len(option) > 2 && option[0] == '-' && option[1] != '-' {
 			// A short option that takes a value ends the cluster; any suffix is its operand.

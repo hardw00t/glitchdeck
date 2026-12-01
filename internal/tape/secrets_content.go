@@ -455,6 +455,25 @@ func hasXHTMLInputCredential(element xml.StartElement) bool {
 	return credential && nonempty
 }
 
+func isWSSecurityPassword(element xml.StartElement) bool {
+	if element.Name.Local != "Password" {
+		return false
+	}
+	const namespace = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+	digest := false
+	for _, attr := range element.Attr {
+		if attr.Name.Local != "Type" || (attr.Name.Space != "" && attr.Name.Space != namespace) {
+			continue
+		}
+		value := strings.TrimSpace(attr.Value)
+		if value == "PasswordText" || strings.HasSuffix(value, "#PasswordText") {
+			return true
+		}
+		digest = digest || value == "PasswordDigest" || strings.HasSuffix(value, "#PasswordDigest")
+	}
+	return element.Name.Space == namespace && !digest
+}
+
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
 	if budget.polling && class.kind == exportCleanText {
@@ -590,6 +609,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				var scriptText strings.Builder
 				scriptDepth := 0
 				textareaDepth := 0
+				passwordDepth := 0
 				seenRoot := false
 				for {
 					token, err := d.Token()
@@ -643,6 +663,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						if budget.httpBody && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
+						if passwordDepth == 0 && budget.httpBody && !mode.visible && mode.separator == "" && isWSSecurityPassword(token) {
+							passwordDepth = depth + 1
+						}
 						if mode.visible && depth == 0 && seenRoot {
 							return "", nil
 						}
@@ -660,6 +683,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 							}
 						}
 					case xml.EndElement:
+						if passwordDepth == depth {
+							passwordDepth = 0
+						}
 						if textareaDepth == depth {
 							textareaDepth = 0
 						}
@@ -674,7 +700,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						}
 						depth--
 					case xml.CharData:
-						if textareaDepth != 0 && len(token) != 0 {
+						if (textareaDepth != 0 || passwordDepth != 0) && len(token) != 0 {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
 						if scriptDepth != 0 {
