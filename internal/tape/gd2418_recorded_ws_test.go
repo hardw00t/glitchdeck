@@ -14,6 +14,11 @@ func TestGD2418RecordedWebSocketBearerExport(t *testing.T) {
 		{"percent", url.PathEscape(header)},
 		{"base64", base64.StdEncoding.EncodeToString([]byte(header))},
 		{"entity", "Authorization&#58; Bearer " + secret},
+		{"percent-entity", url.PathEscape("Authorization&#58; Bearer " + secret)},
+		{"base64-entity", base64.StdEncoding.EncodeToString([]byte("Authorization&#58; Bearer " + secret))},
+		{"base64-named-entity", base64.StdEncoding.EncodeToString([]byte("Authorization&colon; Bearer " + secret))},
+		{"base64-literal-percent", base64.StdEncoding.EncodeToString([]byte("100% complete\nAuthorization%26colon%3B Bearer " + secret))},
+		{"entity-percent", "Authorization&amp;#37;3A Bearer " + secret},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := Tape{Script: []Step{{WS: &WS{Path: "/ws", Messages: []string{tc.message}}}}}

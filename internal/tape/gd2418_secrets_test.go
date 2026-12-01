@@ -6,6 +6,7 @@ import (
 )
 
 func TestGD2418BodyCredentialScreening(t *testing.T) {
+	secret := "op" + "aque"
 	cases := []struct {
 		id, media, body string
 		blocked         bool
@@ -27,6 +28,18 @@ func TestGD2418BodyCredentialScreening(t *testing.T) {
 		{"SS5", "text/html", `<script type="application/ld+json">{"token":"opaque"}</script>`, true},
 		{"SS5-clean", "text/html", `<script type="application/json">{"message":"hello"}</script>`, false},
 		{"SS6", "", "{\"message\":\"hello\"}\n{\"token\":\"opaque\"}\n", true},
+		{"UU5-json", "", `user=alice;data=%7B%22token%22%3A%22` + secret + `%22%7D`, true},
+		{"UU5-bearer", "", `user=alice;data=Authorization%3A+Bearer+` + secret, true},
+		{"UU5-prose", "", `first=one; ordinary prose`, false},
+		{"UU6", "text/html", `<a ping="/clean&#9;/path?token=` + secret + `">link</a>`, true},
+		{"UU6-clean", "text/html", `<a ping="/clean&#9;/path?page=2">link</a>`, false},
+		{"UU7", "text/html", `<a href="/path?t&#9;o&#13;k&#10;en=` + secret + `">link</a>`, true},
+		{"UU7-srcset", "text/html", `<img srcset="/clean 1x, /path?token=` + secret + ` 2x">`, true},
+		{"UU8", "", base64.StdEncoding.EncodeToString([]byte(`hello <input name="account" type="password" value="` + secret + `">`)), true},
+		{"UU10", "", "\x1e{\"message\":\"hello\"}\x1e{\"token\":\"" + secret + "\"}\n", true},
+		{"UU13", "application/xhtml+xml", `<html xmlns="http://www.w3.org/1999/xhtml"><script type="application/json">{"token":"` + secret + `"}</script></html>`, true},
+		{"UU13-cdata", "application/xhtml+xml", `<html xmlns="http://www.w3.org/1999/xhtml"><script type="application/ld+json"><![CDATA[{"to]]>ken":"` + secret + `"}</script></html>`, true},
+		{"UU13-clean", "application/xhtml+xml", `<html xmlns="http://www.w3.org/1999/xhtml"><script type="application/json"><![CDATA[{"message":]]>"hello"}</script></html>`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {

@@ -504,23 +504,39 @@ type guardedTapePublication struct {
 
 func (p guardedTapePublication) MarshalJSON() ([]byte, error) {
 	if p.safe != nil && *p.safe {
-		value := p.publication.value
-		for _, key := range []string{"tape", "target"} {
-			if _, ok := value[key].(string); ok {
-				value[key] = "[redacted]"
+		original := p.publication.value
+		value := make(map[string]any)
+		for _, key := range []string{"ok", "exit_code"} {
+			switch v := original[key].(type) {
+			case bool, int:
+				value[key] = v
 			}
 		}
-		for _, field := range []struct{ list, label string }{{"assertions", "name"}, {"faults_triggered", "rule_id"}} {
-			if entries, ok := value[field.list].([]any); ok {
-				for _, entry := range entries {
-					if item, ok := entry.(map[string]any); ok {
-						if _, ok := item[field.label].(string); ok {
-							item[field.label] = "[redacted]"
-						}
+		if summary, ok := original["summary"].(map[string]any); ok {
+			counts := make(map[string]any)
+			for _, key := range []string{"assertions_total", "assertions_failed", "assertions_passed", "requests_total", "faults_triggered"} {
+				switch count := summary[key].(type) {
+				case int, uint64:
+					counts[key] = count
+				}
+			}
+			value["summary"] = counts
+		}
+		if entries, ok := original["assertions"].([]any); ok {
+			assertions := make([]any, 0, len(entries))
+			for _, entry := range entries {
+				if item, ok := entry.(map[string]any); ok {
+					if passed, ok := item["passed"].(bool); ok {
+						assertions = append(assertions, map[string]any{"passed": passed})
 					}
 				}
 			}
+			value["assertions"] = assertions
 		}
+		if _, ok := original["error"].(map[string]string); ok {
+			value["error"] = map[string]string{"code": "TAPE_RUN_FAILED", "message": "tape run failed"}
+		}
+		return json.Marshal(toolResult("tape_run", value))
 	}
 	return p.publication.MarshalJSON()
 }

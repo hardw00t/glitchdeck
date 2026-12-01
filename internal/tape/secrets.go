@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"reflect"
@@ -143,7 +144,7 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 						return err
 					}
 					if b.httpBody {
-						if htmlMarkup("", decoded) {
+						if strings.ContainsRune(decoded, '<') {
 							previousDepth := b.minDepth
 							b.minDepth = depth + 1
 							script, err := hasHTMLScriptMarkup(decoded, field, b, false)
@@ -454,6 +455,23 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	}
 	if (budget.httpBody || budget.recordedMessage) && signing.MatchesBearerHeader(s) {
 		return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
+	}
+	if budget.recordedMessage && strings.ContainsAny(s, "&%") {
+		view := s
+		for n := 0; ; n++ {
+			if n >= 8 || len(view) > budget.remaining/2 {
+				return "", false, unsupportedBody(field)
+			}
+			budget.remaining -= 2 * len(view)
+			next := decodeSSEPercent(html.UnescapeString(view))
+			if signing.MatchesBearerHeader(next) {
+				return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
+			}
+			if next == view {
+				break
+			}
+			view = next
+		}
 	}
 	if budget.sensitive != nil {
 		if budget.sensitive.Matches(s) {

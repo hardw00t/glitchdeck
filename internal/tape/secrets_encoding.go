@@ -261,7 +261,8 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 							end = len(rest)
 						}
 						candidate := strings.TrimRight(rest[:end], ",")
-						if signing.RedactURL(candidate) != candidate {
+						view := scriptURLWhitespace.Replace(candidate)
+						if signing.RedactURL(view) != view {
 							return false, &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
 						if len(candidate) != end {
@@ -273,8 +274,18 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 						}
 					}
 				}
-				if budget.httpBody && (attrName == "href" || attrName == "xlink:href" || attrName == "src" || attrName == "action" || attrName == "formaction" || attrName == "poster" || attrName == "cite" || attrName == "data") && signing.RedactURL(string(value)) != string(value) {
-					return false, &ExportBlockedError{Kind: "credential_form", Field: field}
+				if budget.httpBody && attrName == "ping" {
+					for candidate := range strings.FieldsFuncSeq(string(value), func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\f' }) {
+						if signing.RedactURL(candidate) != candidate {
+							return false, &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
+					}
+				}
+				if budget.httpBody && (attrName == "href" || attrName == "xlink:href" || attrName == "src" || attrName == "action" || attrName == "formaction" || attrName == "poster" || attrName == "cite" || attrName == "data") {
+					view := scriptURLWhitespace.Replace(string(value))
+					if signing.RedactURL(view) != view {
+						return false, &ExportBlockedError{Kind: "credential_form", Field: field}
+					}
 				}
 				if budget.protectSigning && unsafeScriptAttribute(attrName[strings.LastIndexByte(attrName, ':')+1:], string(value)) {
 					return true, nil

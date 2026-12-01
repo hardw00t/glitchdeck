@@ -35,7 +35,7 @@ func TestGD2418NestedCredentialURLs(t *testing.T) {
 		{"https://192.0.2.1/return;jsessionid=" + "op" + "aque", true},
 		{"https://192.0.2.1/return;view=two", false},
 		{"/return?page=two", false},
-		{"/return?page=" + strings.Repeat("a", 9000), false},
+		{"/return?page=" + strings.Repeat("a", 9000), true},
 		{"token=opaque", false},
 	} {
 		raw := "/login?return_to=" + url.QueryEscape(tc.value) + "&page=two"
@@ -45,6 +45,33 @@ func TestGD2418NestedCredentialURLs(t *testing.T) {
 		}
 		if got := RedactURL(raw); got != want {
 			t.Errorf("nested URL of length %d: want redaction %v", len(tc.value), tc.redact)
+		}
+	}
+}
+
+func TestGD2418NestedURLLimitsAndRelativeReferences(t *testing.T) {
+	secret := "opaque-" + "fixture"
+	deep := "/callback?access_token=" + secret
+	for range 3 {
+		deep = "/redirect?next=" + url.QueryEscape(deep)
+	}
+	for _, value := range []string{
+		deep,
+		"/" + strings.Repeat("a", 8192) + "?access_token=" + secret,
+		"?access_token=" + secret,
+		"#access_token=" + secret,
+		"callback#access_token=" + secret,
+		"callback;jsessionid=" + secret,
+	} {
+		raw := "/start?next=" + url.QueryEscape(value) + "&keep=yes"
+		if got := RedactQuery(raw); got != "/start?next=REDACTED&keep=yes" {
+			t.Errorf("nested reference of length %d was not redacted", len(value))
+		}
+	}
+	for _, value := range []string{"note+with+spaces", "", url.QueryEscape("#page=2"), url.QueryEscape("?page=2")} {
+		raw := "/start?next=" + value
+		if got := RedactURL(raw); got != raw {
+			t.Errorf("ordinary value changed: %q", got)
 		}
 	}
 }

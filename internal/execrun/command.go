@@ -96,7 +96,7 @@ func reportCommand(command []string) []string {
 			programIndex++
 		}
 	}
-	shell := shellName == "sh" || shellName == "bash" || shellName == "dash" || shellName == "zsh" || shellName == "ksh" || shellName == "ash"
+	shell := shellName == "sh" || shellName == "bash" || shellName == "dash" || shellName == "zsh" || shellName == "ksh" || shellName == "ksh93" || shellName == "ash"
 	shellCommand := -1
 	if shell {
 		commandMode := false

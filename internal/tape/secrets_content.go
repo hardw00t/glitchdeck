@@ -418,11 +418,12 @@ func checkUntypedFormCredentials(body, field string, budget *scanBudget, semicol
 			if err == nil && signing.SensitiveQueryName(key) && !(budget.generatedMarkers && value == "REDACTED") {
 				return &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
-			if !semicolonOnly {
-				if decoded, err := url.QueryUnescape(value); err == nil {
-					if err := checkJSONCredentialNames(decoded, field, false, false, budget); err != nil {
-						return err
-					}
+			if decoded, err := url.QueryUnescape(value); err == nil {
+				if budget.httpBody && signing.MatchesBearerHeader(decoded) {
+					return &ExportBlockedError{Kind: "bearer_auth", Field: field}
+				}
+				if err := checkJSONCredentialNames(decoded, field, false, false, budget); err != nil {
+					return err
 				}
 			}
 		}
@@ -578,6 +579,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
 				var text strings.Builder
 				depth, hidden := 0, 0
+				var scriptText strings.Builder
+				scriptDepth := 0
 				seenRoot := false
 				for {
 					token, err := d.Token()
@@ -592,6 +595,18 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
+						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && token.Name.Local == "script" {
+							for _, attr := range token.Attr {
+								if attr.Name.Space == "" && attr.Name.Local == "type" {
+									scriptMedia, _, err := mime.ParseMediaType(attr.Value)
+									if err == nil && (scriptMedia == "application/json" || strings.HasSuffix(scriptMedia, "+json")) {
+										scriptDepth = depth + 1
+										scriptText.Reset()
+									}
+									break
+								}
+							}
+						}
 						if budget.httpBody && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
@@ -612,11 +627,20 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 							}
 						}
 					case xml.EndElement:
+						if scriptDepth == depth {
+							if err := checkJSONCredentialNames(scriptText.String(), field, redact, false, budget); err != nil {
+								return "", err
+							}
+							scriptDepth = 0
+						}
 						if hidden == depth {
 							hidden = 0
 						}
 						depth--
 					case xml.CharData:
+						if scriptDepth != 0 {
+							scriptText.Write(token)
+						}
 						if mode.visible && depth == 0 && strings.Trim(string(token), " \t\r\n") != "" {
 							return "", nil
 						}
@@ -944,6 +968,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	case "application/x-ndjson", "text/x-ndjson", "application/jsonl", "application/x-jsonlines":
 		separator = "\n"
 	case "application/json-seq":
+		separator = "\x1e"
+	}
+	if untypedHTTP && strings.HasPrefix(strings.TrimLeft(body, "\ufeff \t\r\n"), "\x1e") {
 		separator = "\x1e"
 	}
 	checkRecord := func(record string) error {

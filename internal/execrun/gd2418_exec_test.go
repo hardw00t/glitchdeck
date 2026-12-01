@@ -8,7 +8,7 @@ import (
 )
 
 func TestGD2418ShellReportArguments(t *testing.T) {
-	for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "ash", "busybox sh", "busybox ash"} {
+	for _, shell := range []string{"sh", "bash", "dash", "zsh", "ksh", "ksh93", "ash", "busybox sh", "busybox ash"} {
 		for _, attached := range []bool{false, true} {
 			prefix := strings.Fields(shell)
 			args := append(append([]string(nil), prefix...), "-c", "private script", "private zero", "private argument")

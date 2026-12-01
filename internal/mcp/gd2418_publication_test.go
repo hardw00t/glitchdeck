@@ -56,11 +56,11 @@ func TestGD2418ProxyStartBatchLateTargetSecret(t *testing.T) {
 func TestGD2418TapeBatchUnfenceableWriter(t *testing.T) {
 	secret := "fixture-" + "late-tape-label"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
+		_, _ = w.Write([]byte(`{"value":"different"}`))
 	}))
 	defer upstream.Close()
 	w := &gd2415BlockedWriter{started: make(chan struct{}), release: make(chan struct{})}
-	batch, _ := json.Marshal([]any{gd2414ToolCall(1, "tape_run", map[string]any{"tape_yaml": "version: 2\nname: " + secret + "\ntarget: " + upstream.URL + "\nassertions: [{name: ordinary, http_get: /, expect_status: 204}]\n"})})
+	batch, _ := json.Marshal([]any{gd2414ToolCall(1, "tape_run", map[string]any{"tape_yaml": "version: 2\nname: " + secret + "\ntarget: " + upstream.URL + "\nassertions: [{name: ordinary, http_get: /, json_eq: {value: " + secret + "}}]\n"})})
 	s := NewServer(bytes.NewReader(batch), w, Options{})
 	s.bus = telemetry.New()
 	s.setProxy(proxy.New(nil, fault.Config{}, s.bus))
@@ -74,8 +74,80 @@ func TestGD2418TapeBatchUnfenceableWriter(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(w.out.String(), secret) || !strings.Contains(w.out.String(), "[redacted]") {
-		t.Fatalf("tape label disclosed or missing: %s", w.out.String())
+	if strings.Contains(w.out.String(), secret) || strings.Contains(w.out.String(), upstream.URL) {
+		t.Fatalf("tape input disclosed: %s", w.out.String())
+	}
+	var replies []struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			StructuredContent map[string]any `json:"structuredContent"`
+			IsError           bool           `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(w.out.Bytes(), &replies); err != nil || len(replies) != 1 {
+		t.Fatalf("invalid response: %s (%v)", w.out.String(), err)
+	}
+	result := replies[0].Result
+	var content map[string]any
+	if len(result.Content) != 1 || json.Unmarshal([]byte(result.Content[0].Text), &content) != nil {
+		t.Fatalf("invalid content: %s", w.out.String())
+	}
+	for _, value := range []map[string]any{content, result.StructuredContent} {
+		summary, ok := value["summary"].(map[string]any)
+		if !ok || summary["assertions_failed"] != float64(1) || value["ok"] != false {
+			t.Fatalf("missing failure status: %#v", value)
+		}
+	}
+	if result.IsError {
+		t.Fatalf("assertion mismatch unexpectedly marked tool error: %s", w.out.String())
+	}
+}
+
+func TestGD2418GuardedTapePublicationDoesNotMutate(t *testing.T) {
+	secret := "fixture-" + "private-value"
+	original := map[string]any{
+		"tape": secret, "target": secret, "ok": false, "exit_code": 1,
+		"assertions": []any{map[string]any{"name": secret, "passed": false, "failures": []string{secret}}},
+		"summary":    map[string]any{"assertions_failed": 1, "faults_triggered": uint64(2)},
+		"error":      map[string]string{"code": secret, "message": secret},
+	}
+	before, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safe := true
+	data, err := json.Marshal(guardedTapePublication{publication: tapePublication{value: original}, safe: &safe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(original)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("original changed: %s (%v)", after, err)
+	}
+	if bytes.Contains(data, []byte(secret)) {
+		t.Fatalf("input disclosed: %s", data)
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		StructuredContent map[string]any `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil || !result.IsError || len(result.Content) != 1 {
+		t.Fatalf("invalid error result: %s (%v)", data, err)
+	}
+	var content map[string]any
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &content); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []map[string]any{content, result.StructuredContent} {
+		summary, ok := value["summary"].(map[string]any)
+		if !ok || summary["faults_triggered"] != float64(2) || value["ok"] != false {
+			t.Fatalf("missing status: %#v", value)
+		}
 	}
 }
 

@@ -42,8 +42,8 @@ var CredentialPatterns = []credentialPattern{
 	{"github", regexp.MustCompile(`(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[A-Za-z0-9_]+`), []string{"gh", "github_pat_"}},
 	{"bearer_jwt", regexp.MustCompile(`(?i:Bearer)\s+eyJ[A-Za-z0-9_.-]*`), []string{"eyJ"}},
 	{"npm", regexp.MustCompile(`npm_[A-Za-z0-9]{36}`), []string{"npm_"}},
-	{"gitlab", regexp.MustCompile(`glpat-[A-Za-z0-9_-]{20,}`), []string{"glpat-"}},
-	{"slack", regexp.MustCompile(`(?:xox[bpas]|xapp)-[A-Za-z0-9-]{10,}`), []string{"xox", "xapp-"}},
+	{"gitlab", regexp.MustCompile(`(?:glpat|gldt)-[A-Za-z0-9_-]{20,}`), []string{"glpat-", "gldt-"}},
+	{"slack", regexp.MustCompile(`(?:xox[bpas]|xapp|xoxe(?:\.xox[bp])?)-[A-Za-z0-9-]{10,}`), []string{"xox", "xapp-"}},
 	{"aws", regexp.MustCompile(`ASIA[A-Z0-9]{16}`), []string{"ASIA"}},
 	{"basic_auth", regexp.MustCompile(`(?im)(?:^|\r|[^!#$%&'*+.^_\x60|~A-Za-z0-9\r\n-])(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?|[A-Za-z0-9+/]{4})(?:$|[^A-Za-z0-9+/=_-])`), []string{":"}},
 }

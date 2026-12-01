@@ -118,17 +118,21 @@ func redactQueryParams(query string, depth int) string {
 }
 
 func sensitiveNestedURL(value string, depth int) bool {
-	// shortcut: limits recursive URL screening to three 8 KiB values per nesting path.
-	if depth == 0 || len(value) > 8<<10 || !strings.ContainsAny(value, "?#%") {
+	if !strings.ContainsAny(value, "?#%") {
 		return false
+	}
+	if len(value) > 8<<10 {
+		// A possible URL that exceeds the decode budget cannot be cleared for publication.
+		return true
 	}
 	decoded, err := url.QueryUnescape(value)
 	if err != nil || !strings.ContainsAny(decoded, "?#;") {
 		return false
 	}
-	u, err := url.Parse(decoded)
-	return err == nil && (u.IsAbs() || u.Path != "" && (u.RawQuery != "" || u.ForceQuery)) &&
-		redactURL(decoded, depth-1) != decoded
+	if _, err := url.Parse(decoded); err != nil {
+		return false
+	}
+	return depth == 0 || redactURL(decoded, depth-1) != decoded
 }
 
 // SensitiveQueryName reports whether a decoded query or form field name is credential-bearing.

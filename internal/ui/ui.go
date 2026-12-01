@@ -465,7 +465,7 @@ func (c *control) publishExport(registry *signing.Sensitive, revision uint64, ca
 
 func (c *control) export(w http.ResponseWriter, r *http.Request) {
 	registry := c.p.SigningSensitive()
-	_, revision := registry.State()
+	active, revision := registry.State()
 	c.cfgMu.Lock()
 	c.rec.mu.Lock()
 	originalCapture := c.rec.signingCapture
@@ -488,10 +488,18 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 			doc.Assertions = []tape.Assertion{{Name: "demo invariants", HTTPGet: "/api/state", Direct: true, ExpectStatus: 200, JSONEq: map[string]any{"duplicate_charges": 0, "ws_broken": false}}}
 		}
 	}
-	doc, err := tape.PrepareExport(doc, r.URL.Query().Get("redact_secrets") == "true")
+	redact := r.URL.Query().Get("redact_secrets") == "true"
+	doc, err := tape.PrepareExport(doc, redact)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if active && capture != registry {
+		doc, err = tape.PrepareExport(doc.WithSigningProtection(registry), redact)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	var data bytes.Buffer
 	if err := tape.Encode(&data, doc); err != nil {
