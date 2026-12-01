@@ -499,6 +499,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					return "", false, unsupportedBody(field)
 				}
 				if err == nil {
+					if budget.httpBody && signing.FormURLHasCredential(decoded) {
+						return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+					}
 					if budget.httpBody && signing.MatchesBearerHeader(decoded) {
 						return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
 					}
@@ -581,6 +584,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				depth, hidden := 0, 0
 				var scriptText strings.Builder
 				scriptDepth := 0
+				textareaDepth := 0
 				seenRoot := false
 				for {
 					token, err := d.Token()
@@ -595,6 +599,30 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
+						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") {
+							var equiv, content string
+							for _, attr := range token.Attr {
+								name := attr.Name.Local
+								if attr.Name.Space == "http://www.w3.org/1999/xlink" {
+									name = "xlink:" + name
+								} else if attr.Name.Space != "" {
+									continue
+								}
+								if unsafeHTMLURLAttribute(name, attr.Value) {
+									return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+								}
+								if name == "http-equiv" {
+									equiv = attr.Value
+								} else if name == "content" {
+									content = attr.Value
+								} else if token.Name.Local == "textarea" && name == "name" && signing.SensitiveQueryName(attr.Value) {
+									textareaDepth = depth + 1
+								}
+							}
+							if token.Name.Local == "meta" && strings.EqualFold(strings.TrimSpace(equiv), "refresh") && unsafeHTMLRefresh(content) {
+								return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+							}
+						}
 						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && token.Name.Local == "script" {
 							for _, attr := range token.Attr {
 								if attr.Name.Space == "" && attr.Name.Local == "type" {
@@ -627,6 +655,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 							}
 						}
 					case xml.EndElement:
+						if textareaDepth == depth {
+							textareaDepth = 0
+						}
 						if scriptDepth == depth {
 							if err := checkJSONCredentialNames(scriptText.String(), field, redact, false, budget); err != nil {
 								return "", err
@@ -638,6 +669,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						}
 						depth--
 					case xml.CharData:
+						if textareaDepth != 0 && len(token) != 0 {
+							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
 						if scriptDepth != 0 {
 							scriptText.Write(token)
 						}

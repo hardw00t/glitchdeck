@@ -716,7 +716,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		e.Exec.NoProxy, e.Exec.NoProxyDropped = reportNoProxy(noProxy), dropped
 		for _, entry := range dropped {
 			sensitive := liveReportSigning()
-			if sensitive.Matches(entry) || sensitive.Matches(safeTarget) || parsed != nil && sensitive.Matches(parsed.Host) {
+			if signing.MatchesCredential(safeTarget) || sensitive.Matches(entry) || sensitive.Matches(safeTarget) || parsed != nil && (signing.MatchesCredential(parsed.Host) || sensitive.Matches(parsed.Host)) {
 				warn("no_proxy: dropped inherited bypass entry for target")
 			} else {
 				warn(fmt.Sprintf("no_proxy: dropped %q from inherited NO_PROXY; it would bypass glitchdeck for target %s (pass --no-proxy %s to keep it)", entry, safeTarget, entry))
@@ -963,7 +963,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	if recording != nil {
 		recording.Stop()
-		if err := writeRecording(recording, t, o); err != nil {
+		if err := writeRecording(recording, p, t, o); err != nil {
 			var blocked *tape.ExportBlockedError
 			if errors.As(err, &blocked) {
 				safeRecordMessage = blocked.Error()
@@ -1179,12 +1179,16 @@ func unsafeTapePath(path string, sensitive *signing.Sensitive) bool {
 	return false
 }
 
-func (e *Envelope) screenAssertionNames() {
+func (e *Envelope) screenAssertionNames(sensitive *signing.Sensitive) {
 	var unsafeNames map[int]map[string]struct{}
 	maxName := 0
 	for i := range e.Assertions {
 		a := &e.Assertions[i]
-		if name := tape.ScreenAssertionName(a.Name); name != a.Name {
+		name := tape.ScreenAssertionName(a.Name)
+		if name == a.Name && sensitive.Active() && proxy.UnsafeFaultLabel(sensitive, name) {
+			name = "[redacted]"
+		}
+		if name != a.Name {
 			n := len(a.Name)
 			if unsafeNames == nil {
 				unsafeNames = make(map[int]map[string]struct{})
@@ -1232,7 +1236,7 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
 	}
-	e.screenAssertionNames()
+	e.screenAssertionNames(sensitive)
 	if !sensitive.Active() {
 		return
 	}

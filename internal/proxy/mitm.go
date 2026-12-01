@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func (p *Proxy) admitTunnel(record, active bool) (context.Context, uint64, uint64) {
@@ -138,7 +140,8 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 			p.tlsRejected.Add(1)
 			rejected = true
 			authority, message := r.Host, err.Error()
-			if sensitive := p.SigningSensitive(); sensitive.Active() && (sensitive.Matches(authority) || sensitive.Matches(name) || sensitive.Matches(message)) {
+			if sensitive := p.SigningSensitive(); signing.MatchesCredential(authority) || signing.MatchesCredential(name) || signing.MatchesCredential(message) ||
+				sensitive.Active() && (sensitive.Matches(authority) || sensitive.Matches(name) || sensitive.Matches(message)) {
 				authority, name, message = "", "", "tls_handshake_failed"
 			}
 			if !p.options.SuppressStderr {

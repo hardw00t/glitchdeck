@@ -73,6 +73,8 @@ func New(p *proxy.Proxy, bus *telemetry.Bus, opts Options) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		registry := c.p.SigningSensitive()
+		_, revision := registry.State()
 		cfg := c.p.Config()
 		tls, fingerprint := c.p.TLSInfo()
 		var ca any
@@ -83,11 +85,11 @@ func New(p *proxy.Proxy, bus *telemetry.Bus, opts Options) http.Handler {
 		if u, err := url.Parse(c.Target); err == nil && u.Scheme != "" && u.Host != "" {
 			target = u.Scheme + "://" + u.Host
 		}
-		respond(w, c.p.PublicFaultState(map[string]any{
+		c.respondFaultState(w, registry, revision, map[string]any{
 			"target": target, "listen": c.Listen, "ui": c.UI, "demo_mode": c.DemoURL != "",
 			"seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg), "tls_mitm": tls,
 			"capabilities": map[string]any{"sse": true, "h2": true, "grpc": true, "tls_mitm": tls, "ca_fingerprint": ca},
-		}))
+		})
 	})
 	mux.HandleFunc("GET /api/history", c.history)
 	mux.HandleFunc("GET /api/events", c.events)
@@ -184,6 +186,27 @@ func respondStatus(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (c *control) respondFaultState(w http.ResponseWriter, registry *signing.Sensitive, revision uint64, state map[string]any) {
+	data, err := json.Marshal(c.p.PublicFaultState(state))
+	if err != nil {
+		http.Error(w, "unable to encode fault state", http.StatusInternalServerError)
+		return
+	}
+	written, _ := c.publishScreened(registry, revision, nil, 0, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if _, err := w.Write(append(data, '\n')); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
+	}
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, dest any) error {

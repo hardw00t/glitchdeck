@@ -590,7 +590,7 @@ func serve(args []string, isDemo bool) int {
 		eventsDone = make(chan struct{})
 		go func() {
 			defer close(eventsDone)
-			writeJSONEvents(os.Stdout, bus, events)
+			writeJSONEvents(os.Stdout, bus, events, p)
 		}()
 	} else {
 		fmt.Printf("Proxy: http://%s\nUI: http://%s\n", pl.Addr(), ul.Addr())
@@ -636,15 +636,48 @@ func serve(args []string, isDemo bool) int {
 	return code
 }
 
-func writeJSONEvents(w io.Writer, bus *telemetry.Bus, events <-chan telemetry.Event) {
+func writeJSONEvents(w io.Writer, bus *telemetry.Bus, events <-chan telemetry.Event, proxies ...*proxy.Proxy) {
 	encoder := json.NewEncoder(w)
-	var lastID uint64
+	var lastID, lastSeen uint64
+	gap := func(end uint64) error {
+		return encoder.Encode(map[string]any{"type": "event_gap", "first_id": lastID + 1, "last_id": end})
+	}
 	for event := range events {
-		if event.ID > lastID+1 {
-			_ = encoder.Encode(map[string]any{"type": "event_gap", "first_id": lastID + 1, "last_id": event.ID - 1})
+		lastSeen = event.ID
+		var registry *signing.Sensitive
+		if len(proxies) != 0 {
+			registry = proxies[0].SigningSensitive()
 		}
-		_ = encoder.Encode(map[string]any{"type": "event", "event": bus.Filter(event)})
-		lastID = event.ID
+		_, revision := registry.State()
+		event = bus.Filter(event)
+		write := func() error {
+			if event.ID > lastID+1 {
+				if err := gap(event.ID - 1); err != nil {
+					return err
+				}
+			}
+			lastID = event.ID
+			return encoder.Encode(map[string]any{"type": "event", "event": event})
+		}
+		if registry == nil {
+			_ = write()
+			continue
+		}
+		_, err := proxies[0].WithSigningRegistry(registry, func() error {
+			_, err := registry.WithRevision(revision, func() error {
+				if output, ok := w.(*os.File); ok && output.SetWriteDeadline(time.Now().Add(5*time.Second)) == nil {
+					defer output.SetWriteDeadline(time.Time{})
+				}
+				return write()
+			})
+			return err
+		})
+		if err != nil {
+			return
+		}
+	}
+	if lastSeen > lastID {
+		_ = gap(lastSeen)
 	}
 }
 

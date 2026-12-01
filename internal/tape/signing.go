@@ -283,6 +283,9 @@ func (t Tape) WithSigningProtection(sensitive *signing.Sensitive) Tape {
 	return t
 }
 
+// ExportSigningRegistry returns the registry attached to this tape snapshot.
+func (t Tape) ExportSigningRegistry() *signing.Sensitive { return t.signingSensitive }
+
 // WithUnprotectedClippedBodies prevents a snapshot from outliving its unsigned status.
 func (t Tape) WithUnprotectedClippedBodies() Tape {
 	t.unprotectedClippedBodies = true

@@ -11,10 +11,12 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net/url"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -556,9 +558,21 @@ func decodeImportedReport(data []byte, e *execrun.Envelope) error {
 	}
 	if e.Exec != nil {
 		e.Exec.Cmd = execrun.RedactCommand(e.Exec.Cmd)
+		u, err := url.Parse(e.Exec.ProxyURL)
+		if err != nil || u.Scheme == "" || u.Hostname() == "" || u.Opaque != "" || strings.HasSuffix(u.Host, ":") {
+			e.Exec.ProxyURL = ""
+		} else if port := u.Port(); port != "" {
+			n, err := strconv.ParseUint(port, 10, 16)
+			if err != nil || n == 0 {
+				e.Exec.ProxyURL = ""
+			}
+		}
+		if e.Exec.ProxyURL != "" {
+			e.Exec.ProxyURL = (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+		}
 	}
 	for key, count := range e.SigningSecretMissing {
-		if signing.MatchesCredential(key) {
+		if signing.MatchesCredential(key) || signing.MatchesBearerHeader(key) {
 			delete(e.SigningSecretMissing, key)
 			e.SigningSecretMissing["[redacted]"] += count
 		}
@@ -585,7 +599,7 @@ func screenImportedReport(value any) any {
 	const redacted = "[redacted]"
 	switch value := value.(type) {
 	case string:
-		if signing.MatchesCredential(value) {
+		if signing.MatchesCredential(value) || signing.MatchesBearerHeader(value) {
 			return redacted
 		}
 	case []any:
@@ -597,7 +611,7 @@ func screenImportedReport(value any) any {
 		var hiddenCount int
 		for key, item := range value {
 			screened := screenImportedReport(item)
-			if signing.MatchesCredential(key) {
+			if signing.MatchesCredential(key) || signing.MatchesBearerHeader(key) {
 				delete(value, key)
 				hidden, hiddenCount = screened, hiddenCount+1
 			} else {

@@ -110,47 +110,65 @@ func (s *Server) Serve() error {
 		}
 	}()
 	enc := json.NewEncoder(s.out)
-	write := func(response any, safe *bool) error {
+	write := func(response any, safe *bool, exec *tapePublication) error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 		if safe == nil {
 			return enc.Encode(response)
 		}
 		before, signingEnabled := s.tapeRegistryState()
+		var origin *signing.Sensitive
+		if exec != nil {
+			origin = exec.origin
+		}
 		attemptedFence := false
 		switch s.out.(type) {
 		case *bytes.Buffer, *os.File:
-			if before.registry == nil {
+			if before.registry == nil && exec == nil {
 				break
 			}
 			attemptedFence = true
 			*safe = false
+			_, originRevision := origin.State()
 			data, err := json.Marshal(response)
 			if err != nil {
 				return err
 			}
-			// Keep the registry stable until the line is written. An internal
-			// deadline could cut the line in the middle of a slow pipe write.
-			written, err := s.writeFenced(before, append(data, '\n'))
+			// No deadline: a slow pipe write must not cut the JSON line.
+			var written bool
+			publish := func() error {
+				var err error
+				written, err = s.writeFenced(before, append(data, '\n'))
+				return err
+			}
+			if origin != nil && origin != before.registry {
+				_, err = origin.WithRevision(originRevision, publish)
+			} else {
+				err = publish()
+			}
 			if written || err != nil {
 				return err
 			}
 		}
 		// Unknown writers may call back into the registry during Write.
-		*safe = signingEnabled || attemptedFence
+		*safe = signingEnabled || attemptedFence || origin.Active()
 		return enc.Encode(response)
 	}
 	writeErrors := make(chan error, 1)
 	writeAsync := func(response any) {
 		var safe bool
 		var guard *bool
+		var exec *tapePublication
 		if reply, ok := response.(map[string]any); ok {
 			if publication, ok := reply["result"].(tapePublication); ok {
 				reply["result"] = guardedTapePublication{publication: publication, safe: &safe}
 				guard = &safe
+				if publication.name == "exec_run" {
+					exec = &publication
+				}
 			}
 		}
-		if err := write(response, guard); err != nil {
+		if err := write(response, guard, exec); err != nil {
 			select {
 			case writeErrors <- err:
 			default:
@@ -371,7 +389,7 @@ func (s *Server) Serve() error {
 			if hasWireEvents {
 				guard = &safe
 			}
-			if err := write(response, guard); err != nil {
+			if err := write(response, guard, nil); err != nil {
 				return err
 			}
 		}
@@ -381,19 +399,29 @@ func (s *Server) Serve() error {
 func (s *Server) writeFenced(snapshot tapeRegistrySnapshot, data []byte) (bool, error) {
 	s.proxyMu.RLock()
 	defer s.proxyMu.RUnlock()
-	if s.proxyGeneration != snapshot.generation || s.p == nil || snapshot.registry == nil {
+	if s.proxyGeneration != snapshot.generation {
+		return false, nil
+	}
+	write := func() error {
+		n, err := s.out.Write(data)
+		if err == nil && n != len(data) {
+			err = io.ErrShortWrite
+		}
+		return err
+	}
+	if snapshot.registry == nil {
+		if s.p != nil {
+			return false, nil
+		}
+		return true, write()
+	}
+	if s.p == nil {
 		return false, nil
 	}
 	written := false
 	_, err := s.p.WithSigningRegistry(snapshot.registry, func() error {
 		var err error
-		written, err = snapshot.registry.WithRevision(snapshot.revision, func() error {
-			n, err := s.out.Write(data)
-			if err == nil && n != len(data) {
-				err = io.ErrShortWrite
-			}
-			return err
-		})
+		written, err = snapshot.registry.WithRevision(snapshot.revision, write)
 		return err
 	})
 	return written, err
@@ -533,10 +561,18 @@ func (p guardedTapePublication) MarshalJSON() ([]byte, error) {
 			}
 			value["assertions"] = assertions
 		}
-		if _, ok := original["error"].(map[string]string); ok {
-			value["error"] = map[string]string{"code": "TAPE_RUN_FAILED", "message": "tape run failed"}
+		name := p.publication.name
+		if name == "" {
+			name = "tape_run"
 		}
-		return json.Marshal(toolResult("tape_run", value))
+		if _, ok := original["error"].(map[string]string); ok {
+			if name == "exec_run" {
+				value["error"] = map[string]string{"code": "EXEC_RUN_FAILED", "message": "exec run failed"}
+			} else {
+				value["error"] = map[string]string{"code": "TAPE_RUN_FAILED", "message": "tape run failed"}
+			}
+		}
+		return json.Marshal(toolResult(name, value))
 	}
 	return p.publication.MarshalJSON()
 }

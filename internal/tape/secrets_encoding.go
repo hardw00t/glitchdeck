@@ -98,6 +98,57 @@ func exportCompressionMedia(media string) string {
 
 var scriptURLWhitespace = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 
+var refreshContent = regexp.MustCompile(`(?i)^[\t\r\n\f ]*[0-9]+(?:\.[0-9]+)?[\t\r\n\f ]*(?:[;,][\t\r\n\f ]*(?:url[\t\r\n\f ]*=[\t\r\n\f ]*)?(?:"([^"]*)"|'([^']*)'|([^"']*)))?[\t\r\n\f ]*$`)
+
+func unsafeHTMLURLAttribute(name, value string) bool {
+	switch name {
+	case "srcset", "imagesrcset":
+		for rest := value; rest != ""; {
+			rest = strings.TrimLeft(rest, " \t\r\n\f,")
+			end := strings.IndexAny(rest, " \t\r\n\f")
+			if end < 0 {
+				end = len(rest)
+			}
+			candidate := strings.TrimRight(rest[:end], ",")
+			view := scriptURLWhitespace.Replace(candidate)
+			if signing.RedactURL(view) != view {
+				return true
+			}
+			if len(candidate) != end {
+				rest = rest[end:]
+			} else if comma := strings.IndexByte(rest[end:], ','); comma >= 0 {
+				rest = rest[end+comma+1:]
+			} else {
+				break
+			}
+		}
+	case "ping":
+		for candidate := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\f' }) {
+			if signing.RedactURL(candidate) != candidate {
+				return true
+			}
+		}
+	case "href", "xlink:href", "src", "action", "formaction", "poster", "cite", "data":
+		view := scriptURLWhitespace.Replace(value)
+		return signing.URLHasCredential(view)
+	}
+	return false
+}
+
+func unsafeHTMLRefresh(value string) bool {
+	match := refreshContent.FindStringSubmatch(value)
+	if match == nil {
+		return true
+	}
+	for _, destination := range match[1:] {
+		view := scriptURLWhitespace.Replace(strings.TrimSpace(destination))
+		if signing.URLHasCredential(view) {
+			return true
+		}
+	}
+	return false
+}
+
 func unsafeScriptAttribute(name, value string) bool {
 	name = strings.ToLower(name)
 	if name == "srcdoc" || len(name) > 2 && strings.HasPrefix(name, "on") {
@@ -165,6 +216,7 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 	foreign := nesting[:0]
 	var joined, separated strings.Builder
 	jsonScript := false
+	textarea := false
 	for {
 		kind := z.Next()
 		switch kind {
@@ -180,6 +232,9 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 			return false, io.EOF
 		case html.TextToken:
 			text := string(z.Text())
+			if textarea && text != "" {
+				return false, &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
 			if jsonScript {
 				if err := checkJSONCredentialNames(text, field, redact, false, budget); err != nil {
 					return false, err
@@ -199,6 +254,9 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 			}
 		case html.EndTagToken:
 			tag, _ := z.TagName()
+			if string(tag) == "textarea" {
+				textarea = false
+			}
 			if string(tag) == "script" {
 				jsonScript = false
 			}
@@ -223,9 +281,9 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 				raw = string(z.Raw())
 			}
 			index := 0
-			input := budget.httpBody && name == "input"
-			var inputName string
-			var hasName, hasValue, hasType, nonemptyValue, password, scriptType bool
+			input := budget.httpBody && (name == "input" || name == "textarea")
+			var inputName, equiv, content string
+			var hasName, hasValue, hasType, nonemptyValue, password, scriptType, hasEquiv, hasContent bool
 			for more {
 				var attr, value []byte
 				attr, value, more = z.TagAttr()
@@ -247,45 +305,20 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 						}
 					}
 				}
+				if budget.httpBody && name == "meta" {
+					if attrName == "http-equiv" && !hasEquiv {
+						equiv, hasEquiv = string(value), true
+					} else if attrName == "content" && !hasContent {
+						content, hasContent = string(value), true
+					}
+				}
 				if name == "script" && attrName == "type" && !scriptType {
 					scriptType = true
 					media, _, err := mime.ParseMediaType(string(value))
 					jsonScript = err == nil && (media == "application/json" || strings.HasSuffix(media, "+json"))
 				}
-				if budget.httpBody && (attrName == "srcset" || attrName == "imagesrcset") {
-					rest := string(value)
-					for rest != "" {
-						rest = strings.TrimLeft(rest, " \t\r\n\f,")
-						end := strings.IndexAny(rest, " \t\r\n\f")
-						if end < 0 {
-							end = len(rest)
-						}
-						candidate := strings.TrimRight(rest[:end], ",")
-						view := scriptURLWhitespace.Replace(candidate)
-						if signing.RedactURL(view) != view {
-							return false, &ExportBlockedError{Kind: "credential_form", Field: field}
-						}
-						if len(candidate) != end {
-							rest = rest[end:]
-						} else if comma := strings.IndexByte(rest[end:], ','); comma >= 0 {
-							rest = rest[end+comma+1:]
-						} else {
-							break
-						}
-					}
-				}
-				if budget.httpBody && attrName == "ping" {
-					for candidate := range strings.FieldsFuncSeq(string(value), func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\f' }) {
-						if signing.RedactURL(candidate) != candidate {
-							return false, &ExportBlockedError{Kind: "credential_form", Field: field}
-						}
-					}
-				}
-				if budget.httpBody && (attrName == "href" || attrName == "xlink:href" || attrName == "src" || attrName == "action" || attrName == "formaction" || attrName == "poster" || attrName == "cite" || attrName == "data") {
-					view := scriptURLWhitespace.Replace(string(value))
-					if signing.RedactURL(view) != view {
-						return false, &ExportBlockedError{Kind: "credential_form", Field: field}
-					}
+				if budget.httpBody && unsafeHTMLURLAttribute(attrName, string(value)) {
+					return false, &ExportBlockedError{Kind: "credential_form", Field: field}
 				}
 				if budget.protectSigning && unsafeScriptAttribute(attrName[strings.LastIndexByte(attrName, ':')+1:], string(value)) {
 					return true, nil
@@ -309,7 +342,13 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 					return false, err
 				}
 			}
-			if nonemptyValue && (password || signing.SensitiveQueryName(inputName)) {
+			if input && name == "textarea" && signing.SensitiveQueryName(inputName) && (kind == html.StartTagToken || len(foreign) == 0) {
+				textarea = true
+			}
+			if budget.httpBody && name == "meta" && strings.EqualFold(strings.TrimSpace(equiv), "refresh") && unsafeHTMLRefresh(content) {
+				return false, &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
+			if name == "input" && nonemptyValue && (password || signing.SensitiveQueryName(inputName)) {
 				return false, &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
 		}

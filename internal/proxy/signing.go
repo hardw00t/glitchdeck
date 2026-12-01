@@ -307,7 +307,7 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	unsafe := screenPreview(sensitive, bodyPreviewLimit, true, true, true, true)
 	if form || !plainText && !declaredJSON && strings.Contains(preview, "=") {
 		if !safeFormComponents(preview, true, unsafe, func(name, value string) bool {
-			return streamHasJSONCredential(value) || polling && name == "d" && previewHasPollingFormCredential(value)
+			return signing.FormURLHasCredential(value) || streamHasJSONCredential(value) || polling && name == "d" && previewHasPollingFormCredential(value)
 		}) {
 			return false
 		}

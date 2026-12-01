@@ -108,6 +108,7 @@ func (s *Sensitive) MergeFrom(other *Sensitive) {
 var retainedBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
 var retainedBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 var retainedQuotedString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+var retainedMarkup = regexp.MustCompile(`<[A-Za-z/!?]`)
 
 // EmbeddedJSON identifies a decoded document that needs a recursive string scan.
 func EmbeddedJSON(text string) (string, bool) {
@@ -156,6 +157,9 @@ func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 		}
 		remaining -= len(value)
 		if strings.ContainsRune(value, '&') && html.UnescapeString(value) != value {
+			return false
+		}
+		if retainedMarkup.MatchString(value) {
 			return false
 		}
 		retain(value)

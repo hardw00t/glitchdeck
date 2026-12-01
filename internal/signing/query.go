@@ -12,6 +12,29 @@ func RedactURL(raw string) string {
 	return redactURL(raw, nestedURLDepth)
 }
 
+// URLHasCredential checks the URL's authority as well as its parameters.
+func URLHasCredential(raw string) bool {
+	return urlHasUserinfo(raw) || RedactURL(raw) != raw
+}
+
+// FormURLHasCredential screens explicit URL references, not arbitrary form text.
+func FormURLHasCredential(value string) bool {
+	value = strings.TrimSpace(value)
+	if !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "./") &&
+		!strings.HasPrefix(value, "../") && !strings.Contains(value, "://") {
+		return false
+	}
+	return strings.ContainsAny(value, "?#;@") && (len(value) > 8<<10 || URLHasCredential(value))
+}
+
+func urlHasUserinfo(raw string) bool {
+	if !strings.ContainsRune(raw, '@') {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.User != nil
+}
+
 func redactURL(raw string, depth int) string {
 	target, fragment, hasFragment := strings.Cut(raw, "#")
 	clean := redactQuery(target, depth)
@@ -118,18 +141,28 @@ func redactQueryParams(query string, depth int) string {
 }
 
 func sensitiveNestedURL(value string, depth int) bool {
-	if !strings.ContainsAny(value, "?#%") {
+	if !strings.ContainsAny(value, "?#%@") {
 		return false
 	}
 	if len(value) > 8<<10 {
 		// A possible URL that exceeds the decode budget cannot be cleared for publication.
 		return true
 	}
+	if urlHasUserinfo(value) {
+		return true
+	}
 	decoded, err := url.QueryUnescape(value)
-	if err != nil || !strings.ContainsAny(decoded, "?#;") {
+	if err != nil {
 		return false
 	}
-	if _, err := url.Parse(decoded); err != nil {
+	parsed, err := url.Parse(decoded)
+	if err != nil {
+		return false
+	}
+	if parsed.User != nil {
+		return true
+	}
+	if !strings.ContainsAny(decoded, "?#;") {
 		return false
 	}
 	return depth == 0 || redactURL(decoded, depth-1) != decoded
@@ -156,7 +189,7 @@ func SensitiveQueryName(name string) bool {
 
 func sensitiveQueryComponent(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "subscription-key", "x-goog-signature", "x-amz-signature":
+	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-goog-signature", "x-amz-signature", "x-amz-security-token":
 		return true
 	}
 	return false

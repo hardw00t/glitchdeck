@@ -944,7 +944,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				default:
 					r.Name = "fault " + id
 				}
-			} else if active && sensitive.Matches(r.Name) {
+			} else if active && proxy.UnsafeFaultLabel(sensitive, r.Name) {
 				r.Name = "REDACTED"
 			} else {
 				r.Name = ScreenAssertionName(r.Name)
@@ -1769,7 +1769,7 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 			hideActual, hideExpected = true, true
 		} else {
 			for part := range strings.SplitSeq(k, ".") {
-				if signing.SensitiveQueryName(part) {
+				if present && signing.SensitiveJSONMember(part, got) || signing.SensitiveJSONMember(part, en) {
 					hideActual, hideExpected = true, true
 					break
 				}

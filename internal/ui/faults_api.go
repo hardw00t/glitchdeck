@@ -14,8 +14,10 @@ import (
 )
 
 func (c *control) faults(w http.ResponseWriter, r *http.Request) {
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
 	cfg := c.p.Config()
-	respond(w, c.p.PublicFaultState(map[string]any{"schema_version": 2, "seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg)}))
+	c.respondFaultState(w, registry, revision, map[string]any{"schema_version": 2, "seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg)})
 }
 
 func faultSchema(w http.ResponseWriter, r *http.Request) {

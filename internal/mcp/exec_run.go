@@ -15,6 +15,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/execrun"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
@@ -167,6 +168,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		UpstreamAllow: s.opts.UpstreamAllow, RequireUpstreamAllow: requireAllow, TLS: a.TLS,
 		TLSPassthrough: a.TLSPassthrough, AllowZeroTraffic: a.AllowZeroTraffic, Seed: a.Seed,
 	}
+	initial := s.tapeRegistry()
 	return func(ctx context.Context) map[string]any {
 		if o.Mode == "record" {
 			root, err := os.OpenRoot(filepath.Clean(s.opts.Workdir))
@@ -187,8 +189,66 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			logger.SetOutput(io.Discard)
 			defer logger.SetOutput(previous)
 		}
-		return execResult(execrun.Run(ctx, t, o))
+		envelope := execrun.Run(ctx, t, o)
+		result := execResult(envelope)
+		screen := func() tapeRegistrySnapshot {
+			current := s.tapeRegistry()
+			envelope.ScreenSigningOutput(current.registry)
+			registries := []*signing.Sensitive{current.registry}
+			if initial.registry != current.registry {
+				envelope.ScreenSigningOutput(initial.registry)
+				registries = append(registries, initial.registry)
+			}
+			safe := execResult(envelope)
+			if (current.registry.Active() || initial.registry.Active()) && execReplyContainsSigningMaterial(safe, registries...) {
+				safe = map[string]any{"ok": envelope.OK, "exit_code": envelope.ExitCode}
+				if envelope.Error != nil {
+					safe["error"] = map[string]string{"code": "EXEC_RUN_FAILED", "message": "exec run failed"}
+				}
+			}
+			for key := range result {
+				if key != "\x00tapePublication" {
+					delete(result, key)
+				}
+			}
+			for key, value := range safe {
+				result[key] = value
+			}
+			return current
+		}
+		screen()
+		result["\x00tapePublication"] = tapePublication{screen: screen, origin: initial.registry}
+		return result
 	}, nil, nil
+}
+
+func execReplyContainsSigningMaterial(reply map[string]any, registries ...*signing.Sensitive) bool {
+	data, err := json.Marshal(reply)
+	if err != nil {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return err != io.EOF
+		}
+		switch value := token.(type) {
+		case string:
+			for _, registry := range registries {
+				if registry != nil && tape.SensitiveError(registry, value) {
+					return true
+				}
+			}
+		case json.Number:
+			for _, registry := range registries {
+				if registry.Matches(string(value)) {
+					return true
+				}
+			}
+		}
+	}
 }
 
 func execResult(e execrun.Envelope) map[string]any {
