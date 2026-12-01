@@ -579,7 +579,7 @@ func omitRecordedHeader(name string) bool {
 
 func recordedURLHeader(name string) bool {
 	switch name {
-	case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-envoy-original-path":
+	case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-envoy-original-path", "x-ms-copy-source":
 		return true
 	}
 	return false

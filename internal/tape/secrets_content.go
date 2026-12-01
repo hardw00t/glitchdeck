@@ -397,6 +397,38 @@ func checkPollingFormPackets(value, field string, budget *scanBudget) error {
 	budget.remaining -= len(value)
 	return checkPollingPackets(signing.DecodeSocketIOPollingNewlines(value), field, budget)
 }
+func checkUntypedFormCredentials(body, field string, budget *scanBudget, semicolonOnly bool) error {
+	if !strings.ContainsRune(body, '=') {
+		return nil
+	}
+	if len(body) > budget.remaining {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= len(body)
+	for section := range strings.SplitSeq(body, "&") {
+		if semicolonOnly {
+			_, section, _ = strings.Cut(section, ";")
+		}
+		for part := range strings.FieldsFuncSeq(section, func(r rune) bool { return r == ';' || r == '\r' || r == '\n' }) {
+			key, value, ok := strings.Cut(part, "=")
+			if !ok || value == "" {
+				continue
+			}
+			key, err := url.QueryUnescape(strings.TrimSpace(key))
+			if err == nil && signing.SensitiveQueryName(key) && !(budget.generatedMarkers && value == "REDACTED") {
+				return &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
+			if !semicolonOnly {
+				if decoded, err := url.QueryUnescape(value); err == nil {
+					if err := checkJSONCredentialNames(decoded, field, false, false, budget); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
 
 func hasXHTMLInputCredential(element xml.StartElement) bool {
 	if element.Name.Local != "input" || element.Name.Space != "" && element.Name.Space != "http://www.w3.org/1999/xhtml" {
@@ -410,6 +442,8 @@ func hasXHTMLInputCredential(element xml.StartElement) bool {
 		switch attr.Name.Local {
 		case "name":
 			credential = credential || signing.SensitiveQueryName(attr.Value)
+		case "type":
+			credential = credential || strings.EqualFold(strings.TrimSpace(attr.Value), "password")
 		case "value":
 			nonempty = nonempty || attr.Value != ""
 		}
@@ -443,6 +477,11 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	untypedHTTP := budget.httpBody && media == ""
 	if (media == "text/plain" || untypedHTTP) && signing.HasPlainFormCredential(body) {
 		return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
+	if untypedHTTP && strings.ContainsRune(body, ';') {
+		if err := checkUntypedFormCredentials(body, field, budget, true); err != nil {
+			return "", false, err
+		}
 	}
 	strictForm := media == "application/x-www-form-urlencoded"
 	if strictForm || untypedHTTP && strings.ContainsRune(body, '=') {
@@ -553,7 +592,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
-						if budget.httpBody && media == "application/xhtml+xml" && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
+						if budget.httpBody && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
 						if mode.visible && depth == 0 && seenRoot {
@@ -912,7 +951,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	}
 	if separator == "" {
 		err = checkRecord(body)
-		if err == nil && media == "text/plain" {
+		if err == nil && (media == "text/plain" || untypedHTTP) {
 			for rest := body; rest != ""; {
 				end := strings.IndexAny(rest, "\r\n")
 				if end < 0 {

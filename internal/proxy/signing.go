@@ -376,7 +376,7 @@ func UnsafeMismatchValue(sensitive *signing.Sensitive, value string) bool {
 }
 
 func previewScreen(sensitive *signing.Sensitive, limit int, jsonMembers bool) func(string) bool {
-	return screenPreview(sensitive, limit, jsonMembers, true, true, false)
+	return screenPreview(sensitive, limit, jsonMembers, true, true, true)
 }
 
 func matchesPreviewBearer(text string) bool {

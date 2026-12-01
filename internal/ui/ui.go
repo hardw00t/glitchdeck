@@ -21,6 +21,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/localweb"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
@@ -222,7 +223,25 @@ func (c *control) history(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	respond(w, c.bus.History(limit))
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
+	data, err := json.Marshal(c.bus.History(limit))
+	if err != nil {
+		http.Error(w, "unable to encode history", http.StatusInternalServerError)
+		return
+	}
+	written, _ := c.publishScreened(registry, revision, nil, 0, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(append(data, '\n')); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
+	}
 }
 
 func (c *control) events(w http.ResponseWriter, r *http.Request) {
@@ -237,10 +256,17 @@ func (c *control) events(w http.ResponseWriter, r *http.Request) {
 		return err == nil && rc.Flush() == nil
 	}
 	writeEvent := func(e telemetry.Event) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		registry := c.p.SigningSensitive()
+		_, revision := registry.State()
 		e = c.bus.Filter(e)
-		_, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
-		return err == nil && rc.Flush() == nil
+		written, err := c.publishScreened(registry, revision, nil, 0, func() error {
+			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data); err != nil {
+				return err
+			}
+			return rc.Flush()
+		})
+		return written && err == nil
 	}
 	if !write(": connected\n\n") {
 		return
@@ -407,9 +433,50 @@ func (c *control) reset(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]bool{"ok": true})
 }
 
+func (c *control) publishScreened(registry *signing.Sensitive, revision uint64, capture *signing.Sensitive, captureRevision uint64, publish func() error) (bool, error) {
+	written := false
+	_, err := c.p.WithSigningRegistry(registry, func() error {
+		writeCapture := func() error {
+			if capture == nil || capture == registry {
+				written = true
+				return publish()
+			}
+			var err error
+			written, err = capture.WithRevision(captureRevision, publish)
+			return err
+		}
+		if registry == nil {
+			return writeCapture()
+		}
+		_, err := registry.WithRevision(revision, writeCapture)
+		return err
+	})
+	return written, err
+}
+
+func (c *control) publishExport(registry *signing.Sensitive, revision uint64, capture *signing.Sensitive, captureRevision uint64, originalCapture *signing.Sensitive, started bool, publish func() error) (bool, error) {
+	c.rec.mu.Lock()
+	defer c.rec.mu.Unlock()
+	if c.rec.signingCapture != originalCapture || !c.rec.started.IsZero() != started {
+		return false, nil
+	}
+	return c.publishScreened(registry, revision, capture, captureRevision, publish)
+}
+
 func (c *control) export(w http.ResponseWriter, r *http.Request) {
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
 	c.cfgMu.Lock()
-	doc := c.rec.tape(c.p.Config())
+	c.rec.mu.Lock()
+	originalCapture := c.rec.signingCapture
+	capture := originalCapture
+	started := !c.rec.started.IsZero()
+	if !started {
+		capture = registry
+	}
+	_, captureRevision := capture.State()
+	doc := c.rec.tapeLocked(c.p.Config())
+	c.rec.mu.Unlock()
 	c.cfgMu.Unlock()
 	doc.Name, doc.Target = "glitchdeck-recording", c.Target
 	if doc.Version < 3 {
@@ -431,15 +498,25 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-yaml")
-	w.Header().Set("Content-Disposition", `attachment; filename="tape.yaml"`)
-	w.Header().Set("Cache-Control", "no-store")
-	if doc.Truncated {
-		w.Header().Set("X-Glitchdeck-Truncated", "true")
-		w.Header().Set("X-Glitchdeck-Dropped-Entries", strconv.Itoa(doc.DroppedEntries))
-		log.Printf("tape export truncated: dropped_entries=%d", doc.DroppedEntries)
+	written, _ := c.publishExport(registry, revision, capture, captureRevision, originalCapture, started, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/x-yaml")
+		w.Header().Set("Content-Disposition", `attachment; filename="tape.yaml"`)
+		w.Header().Set("Cache-Control", "no-store")
+		if doc.Truncated {
+			w.Header().Set("X-Glitchdeck-Truncated", "true")
+			w.Header().Set("X-Glitchdeck-Dropped-Entries", strconv.Itoa(doc.DroppedEntries))
+			log.Printf("tape export truncated: dropped_entries=%d", doc.DroppedEntries)
+		}
+		if _, err := data.WriteTo(w); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
 	}
-	_, _ = data.WriteTo(w)
 }
 
 func (c *control) importTape(w http.ResponseWriter, r *http.Request) {

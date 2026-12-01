@@ -5,14 +5,20 @@ import (
 	"strings"
 )
 
+const nestedURLDepth = 3
+
 // RedactURL removes credential parameters from a URL's path, query and fragment.
 func RedactURL(raw string) string {
+	return redactURL(raw, nestedURLDepth)
+}
+
+func redactURL(raw string, depth int) string {
 	target, fragment, hasFragment := strings.Cut(raw, "#")
-	clean := RedactQuery(target)
+	clean := redactQuery(target, depth)
 	if !hasFragment {
 		return clean
 	}
-	cleanFragment := RedactQuery(redactQueryParams(fragment))
+	cleanFragment := redactQuery(redactQueryParams(fragment, depth), depth)
 	if clean == target && cleanFragment == fragment {
 		return raw
 	}
@@ -21,12 +27,16 @@ func RedactURL(raw string) string {
 
 // RedactQuery removes credential parameters from a wire request target's path and query without normalizing it.
 func RedactQuery(raw string) string {
+	return redactQuery(raw, nestedURLDepth)
+}
+
+func redactQuery(raw string, depth int) string {
 	base, query, ok := strings.Cut(raw, "?")
 	path := redactSessionPath(base)
 	if !ok {
 		return path
 	}
-	clean := redactQueryParams(query)
+	clean := redactQueryParams(query, depth)
 	if path == base && clean == query {
 		return raw
 	}
@@ -75,7 +85,7 @@ func redactSessionPath(target string) string {
 	return clean.String()
 }
 
-func redactQueryParams(query string) string {
+func redactQueryParams(query string, depth int) string {
 	var out strings.Builder
 	for start := 0; start < len(query); {
 		end := strings.IndexAny(query[start:], "&;")
@@ -84,9 +94,9 @@ func redactQueryParams(query string) string {
 		} else {
 			end += start
 		}
-		key, _, hasValue := strings.Cut(query[start:end], "=")
+		key, value, hasValue := strings.Cut(query[start:end], "=")
 		decoded, _ := url.QueryUnescape(key)
-		if hasValue && SensitiveQueryName(decoded) {
+		if hasValue && (SensitiveQueryName(decoded) || sensitiveNestedURL(value, depth)) {
 			out.WriteString(query[:start])
 			out.WriteString(key)
 			out.WriteString("=REDACTED")
@@ -105,6 +115,20 @@ func redactQueryParams(query string) string {
 	}
 	out.WriteString(query)
 	return out.String()
+}
+
+func sensitiveNestedURL(value string, depth int) bool {
+	// shortcut: limits recursive URL screening to three 8 KiB values per nesting path.
+	if depth == 0 || len(value) > 8<<10 || !strings.ContainsAny(value, "?#%") {
+		return false
+	}
+	decoded, err := url.QueryUnescape(value)
+	if err != nil || !strings.ContainsAny(decoded, "?#;") {
+		return false
+	}
+	u, err := url.Parse(decoded)
+	return err == nil && (u.IsAbs() || u.Path != "" && (u.RawQuery != "" || u.ForceQuery)) &&
+		redactURL(decoded, depth-1) != decoded
 }
 
 // SensitiveQueryName reports whether a decoded query or form field name is credential-bearing.
@@ -128,7 +152,7 @@ func SensitiveQueryName(name string) bool {
 
 func sensitiveQueryComponent(name string) bool {
 	switch strings.ToLower(name) {
-	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "token", "access_token", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "subscription-key", "x-goog-signature", "x-amz-signature":
+	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "subscription-key", "x-goog-signature", "x-amz-signature":
 		return true
 	}
 	return false

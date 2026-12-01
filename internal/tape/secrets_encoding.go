@@ -164,6 +164,7 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 	var nesting [8]string
 	foreign := nesting[:0]
 	var joined, separated strings.Builder
+	jsonScript := false
 	for {
 		kind := z.Next()
 		switch kind {
@@ -179,6 +180,11 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 			return false, io.EOF
 		case html.TextToken:
 			text := string(z.Text())
+			if jsonScript {
+				if err := checkJSONCredentialNames(text, field, redact, false, budget); err != nil {
+					return false, err
+				}
+			}
 			if len(text) > (budget.remaining-1)/2 || budget.remaining < 1 {
 				return false, unsupportedBody(field)
 			}
@@ -193,6 +199,9 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 			}
 		case html.EndTagToken:
 			tag, _ := z.TagName()
+			if string(tag) == "script" {
+				jsonScript = false
+			}
 			if n := len(foreign); n != 0 && string(tag) == foreign[n-1] {
 				foreign = foreign[:n-1]
 			}
@@ -216,7 +225,7 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 			index := 0
 			input := budget.httpBody && name == "input"
 			var inputName string
-			var hasName, hasValue, nonemptyValue bool
+			var hasName, hasValue, hasType, nonemptyValue, password, scriptType bool
 			for more {
 				var attr, value []byte
 				attr, value, more = z.TagAttr()
@@ -231,7 +240,41 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 						if !hasValue {
 							hasValue, nonemptyValue = true, len(value) != 0
 						}
+					case "type":
+						if !hasType {
+							hasType = true
+							password = strings.EqualFold(strings.TrimSpace(string(value)), "password")
+						}
 					}
+				}
+				if name == "script" && attrName == "type" && !scriptType {
+					scriptType = true
+					media, _, err := mime.ParseMediaType(string(value))
+					jsonScript = err == nil && (media == "application/json" || strings.HasSuffix(media, "+json"))
+				}
+				if budget.httpBody && (attrName == "srcset" || attrName == "imagesrcset") {
+					rest := string(value)
+					for rest != "" {
+						rest = strings.TrimLeft(rest, " \t\r\n\f,")
+						end := strings.IndexAny(rest, " \t\r\n\f")
+						if end < 0 {
+							end = len(rest)
+						}
+						candidate := strings.TrimRight(rest[:end], ",")
+						if signing.RedactURL(candidate) != candidate {
+							return false, &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
+						if len(candidate) != end {
+							rest = rest[end:]
+						} else if comma := strings.IndexByte(rest[end:], ','); comma >= 0 {
+							rest = rest[end+comma+1:]
+						} else {
+							break
+						}
+					}
+				}
+				if budget.httpBody && (attrName == "href" || attrName == "xlink:href" || attrName == "src" || attrName == "action" || attrName == "formaction" || attrName == "poster" || attrName == "cite" || attrName == "data") && signing.RedactURL(string(value)) != string(value) {
+					return false, &ExportBlockedError{Kind: "credential_form", Field: field}
 				}
 				if budget.protectSigning && unsafeScriptAttribute(attrName[strings.LastIndexByte(attrName, ':')+1:], string(value)) {
 					return true, nil
@@ -255,7 +298,7 @@ func hasHTMLScriptMarkup(body, field string, budget *scanBudget, redact bool) (b
 					return false, err
 				}
 			}
-			if nonemptyValue && signing.SensitiveQueryName(inputName) {
+			if nonemptyValue && (password || signing.SensitiveQueryName(inputName)) {
 				return false, &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
 		}

@@ -116,8 +116,12 @@ func reportCommand(command []string) []string {
 			}
 			if !strings.HasPrefix(arg, "--") {
 				flags := arg[1:]
-				if arg[0] == '-' && strings.Contains(flags, "c") {
+				if pos := strings.IndexByte(flags, 'c'); arg[0] == '-' && pos >= 0 {
 					commandMode = true
+					if tail := flags[pos+1:]; tail != "" && tail != "o" && tail != "O" {
+						shellCommand = i
+						break
+					}
 				}
 				if pos := strings.IndexAny(flags, "oO"); pos >= 0 {
 					if pos != len(flags)-1 {
@@ -190,8 +194,7 @@ func reportCommand(command []string) []string {
 	uncertainCurl := false
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
-		if i == shellCommand {
-			// Shell syntax cannot be safely split into arguments without interpreting it.
+		if shellCommand >= 0 && i >= shellCommand {
 			out[i] = "[redacted]"
 			continue
 		}

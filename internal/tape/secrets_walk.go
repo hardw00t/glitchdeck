@@ -4,6 +4,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"fmt"
+	"html"
 	"maps"
 	"mime"
 	"reflect"
@@ -341,12 +342,32 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 }
 
 func scanExportMessages(v reflect.Value, field string, redact bool, budget *scanBudget) (reflect.Value, bool, error) {
+	previous := budget.recordedMessage
+	budget.recordedMessage = true
+	defer func() { budget.recordedMessage = previous }()
 	out, changed := v, false
 	for i := range v.Len() {
 		path := fmt.Sprintf("%s[%d]", field, i)
 		message := v.Index(i).String()
-		clean, c, err := scanExportScalar(message, path, false, redact, false, budget)
+		var entityErr error
+		if strings.Contains(message, "&") {
+			if len(message) > budget.remaining/2 {
+				entityErr = unsupportedBody(path)
+			} else {
+				budget.remaining -= 2 * len(message)
+				if signing.MatchesBearerHeader(html.UnescapeString(message)) {
+					entityErr = &ExportBlockedError{Kind: "bearer_auth", Field: path}
+				}
+			}
+		}
+		clean, c, err := "", false, entityErr
+		if err == nil {
+			clean, c, err = scanExportScalar(message, path, false, redact, false, budget)
+		}
 		if blocked, ok := err.(*ExportBlockedError); ok && redact {
+			if blocked.Kind == "bearer_auth" {
+				clean, c, err = "REDACTED", true, nil
+			}
 			for _, pattern := range signing.CredentialPatterns {
 				if blocked.Kind == pattern.Kind && blocked.Kind != "private_key" && blocked.Kind != "basic_auth" {
 					clean, c, err = "REDACTED", true, nil

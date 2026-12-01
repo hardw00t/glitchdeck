@@ -490,8 +490,8 @@ func reportCommand(args []string) int {
 		}
 		return 3
 	}
+	e.ScreenSigningOutput(nil)
 	if *asJSON {
-		e.ScreenSigningOutput(nil)
 		_ = json.NewEncoder(os.Stdout).Encode(e)
 		return 0
 	}

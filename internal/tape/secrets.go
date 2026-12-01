@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"reflect"
 	"regexp"
@@ -32,6 +33,7 @@ type scanBudget struct {
 	generatedMarkers bool
 	polling          bool
 	httpBody         bool
+	recordedMessage  bool
 	inflater         boundedinflate.Decoder
 	minDepth         int
 }
@@ -88,12 +90,17 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 			if b.sensitive != nil && b.sensitive.Matches(decoded) {
 				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
 			}
-			if b.httpBody && signing.MatchesBearerHeader(decoded) {
+			if (b.httpBody || b.recordedMessage) && signing.MatchesBearerHeader(decoded) {
 				return &ExportBlockedError{Kind: "bearer_auth", Field: field}
 			}
 			for _, pattern := range signing.CredentialPatterns {
 				if pattern.MatchString(decoded) {
 					return &ExportBlockedError{Kind: pattern.Kind, Field: field}
+				}
+			}
+			if short && b.httpBody && utf8.ValidString(decoded) {
+				if err := checkUntypedFormCredentials(decoded, field, b, false); err != nil {
+					return err
 				}
 			}
 			if strings.HasPrefix(decoded, "\xff\xfe") || strings.HasPrefix(decoded, "\xfe\xff") {
@@ -134,6 +141,23 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					}
 					if err := checkJSONCredentialNames(decoded, field, false, false, b); err != nil {
 						return err
+					}
+					if b.httpBody {
+						if htmlMarkup("", decoded) {
+							previousDepth := b.minDepth
+							b.minDepth = depth + 1
+							script, err := hasHTMLScriptMarkup(decoded, field, b, false)
+							b.minDepth = previousDepth
+							if script {
+								return &ExportBlockedError{Kind: "unscannable_script", Field: field}
+							}
+							if err != nil && err != io.EOF {
+								return err
+							}
+						}
+						if err := checkUntypedFormCredentials(decoded, field, b, false); err != nil {
+							return err
+						}
 					}
 				} else if err := b.checkSigningBase64(decoded, field, depth+1); err != nil {
 					return err
@@ -428,7 +452,7 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 	}
-	if budget.httpBody && signing.MatchesBearerHeader(s) {
+	if (budget.httpBody || budget.recordedMessage) && signing.MatchesBearerHeader(s) {
 		return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
 	}
 	if budget.sensitive != nil {
