@@ -1351,7 +1351,7 @@ type tail struct {
 }
 
 var (
-	privateKeyMarker   = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY)-----`)
+	privateKeyMarker   = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----`)
 	longPrivateKeyHead = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-{0,4}$`)
 )
 

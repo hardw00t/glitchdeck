@@ -8,7 +8,7 @@ import (
 
 // SensitiveJSONMember reports whether a member name and value denote a credential.
 func SensitiveJSONMember(name string, value any) bool {
-	if name == "" || !SensitiveQueryName(name) && !SensitiveHeader(name) {
+	if name == "" || !sensitiveQueryName(name, false) && !SensitiveHeader(name) {
 		return false
 	}
 	lower := strings.ToLower(strings.TrimSpace(name))
@@ -56,6 +56,11 @@ func jwkPrivateKinds(name string) int {
 // SensitiveJWKMember reports whether a member is private for the containing object's kty.
 func SensitiveJWKMember(keyType, name string) bool {
 	return jwkKeyKinds(keyType)&jwkPrivateKinds(name) != 0
+}
+
+// PossiblePrivateJWKMember reports whether any JWK type treats this member as private.
+func PossiblePrivateJWKMember(name string) bool {
+	return jwkPrivateKinds(name) != 0
 }
 
 // HasJSONCredential reports nonempty credential-named members and private JWKs in valid JSON.

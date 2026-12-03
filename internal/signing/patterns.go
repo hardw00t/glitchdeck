@@ -38,7 +38,7 @@ var CredentialPatterns = []credentialPattern{
 	{"stripe", regexp.MustCompile(`(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_-]+`), []string{"sk_", "rk_", "whsec_"}},
 	{"stripe_signature", regexp.MustCompile(`(?:t=[0-9]+,)?v[01]=[a-fA-F0-9]{64}`), []string{"v0=", "v1="}},
 	{"aws", regexp.MustCompile(`AKIA[A-Z0-9]{16}`), []string{"AKIA"}},
-	{"private_key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9 ]* )?PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9 ]* )?PRIVATE KEY-----|$)`), []string{"-----BEGIN "}},
+	{"private_key", regexp.MustCompile(`(?s)-----BEGIN (?:(?:[A-Z0-9 ]* )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----.*?(?:-----END (?:(?:[A-Z0-9 ]* )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|$)`), []string{"-----BEGIN "}},
 	{"github", regexp.MustCompile(`(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[A-Za-z0-9_]+`), []string{"gh", "github_pat_"}},
 	{"bearer_jwt", regexp.MustCompile(`(?i:Bearer)\s+eyJ[A-Za-z0-9_.-]*`), []string{"eyJ"}},
 	{"npm", regexp.MustCompile(`npm_[A-Za-z0-9]{36}`), []string{"npm_"}},

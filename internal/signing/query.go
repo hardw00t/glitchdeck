@@ -271,8 +271,16 @@ func sensitiveNestedURL(value string, depth int) bool {
 
 // SensitiveQueryName reports whether a decoded query or form field name is credential-bearing.
 func SensitiveQueryName(name string) bool {
+	return sensitiveQueryName(name, true)
+}
+
+func sensitiveQueryName(name string, dotted bool) bool {
+	sensitive := sensitiveQueryComponent
+	if dotted {
+		sensitive = sensitiveDottedQueryName
+	}
 	base, rest, bracket := strings.Cut(name, "[")
-	if sensitiveQueryComponent(base) {
+	if sensitive(base) {
 		return true
 	}
 	for bracket {
@@ -280,10 +288,24 @@ func SensitiveQueryName(name string) bool {
 		if !closed {
 			break
 		}
+		if sensitive(component) {
+			return true
+		}
+		base, rest, bracket = strings.Cut(tail, "[")
+		if dotted {
+			if _, suffix, ok := strings.Cut(base, "."); ok && sensitive(suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sensitiveDottedQueryName(name string) bool {
+	for component := range strings.SplitSeq(name, ".") {
 		if sensitiveQueryComponent(component) {
 			return true
 		}
-		_, rest, bracket = strings.Cut(tail, "[")
 	}
 	return false
 }

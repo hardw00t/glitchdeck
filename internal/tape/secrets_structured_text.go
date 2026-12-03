@@ -2,6 +2,8 @@ package tape
 
 import (
 	"encoding/base64"
+	"encoding/csv"
+	"io"
 	"strconv"
 	"strings"
 
@@ -10,7 +12,7 @@ import (
 
 func checkStructuredTextCredentials(media, text, field string, budget *scanBudget) error {
 	graphql := media == "application/graphql"
-	if !graphql && media != "application/yaml" && media != "application/x-yaml" &&
+	if !graphql && media != "text/csv" && media != "application/yaml" && media != "application/x-yaml" &&
 		media != "text/yaml" && media != "text/x-yaml" && !strings.HasSuffix(media, "+yaml") {
 		return nil
 	}
@@ -19,9 +21,12 @@ func checkStructuredTextCredentials(media, text, field string, budget *scanBudge
 	}
 	budget.remaining -= len(text)
 	var credential, complete bool
-	if graphql {
+	switch {
+	case graphql:
 		credential, complete = signing.GraphQLCredential(strings.TrimPrefix(text, "\ufeff"), &budget.remaining)
-	} else {
+	case media == "text/csv":
+		credential, complete = csvCredential(text)
+	default:
 		credential, complete = yamlCredential(text, budget)
 	}
 	if !complete {
@@ -31,6 +36,35 @@ func checkStructuredTextCredentials(media, text, field string, budget *scanBudge
 		return &ExportBlockedError{Kind: "credential_form", Field: field}
 	}
 	return nil
+}
+
+func csvCredential(text string) (credential, complete bool) {
+	r := csv.NewReader(strings.NewReader(strings.TrimPrefix(text, "\ufeff")))
+	r.ReuseRecord = true
+	header, err := r.Read()
+	if err != nil {
+		return false, err == io.EOF
+	}
+	var columns []int
+	for i, name := range header {
+		if signing.SensitiveQueryName(strings.TrimSpace(name)) {
+			columns = append(columns, i)
+		}
+	}
+	if len(columns) == 0 {
+		return false, true
+	}
+	for {
+		row, err := r.Read()
+		if err != nil {
+			return false, err == io.EOF
+		}
+		for _, i := range columns {
+			if row[i] != "" {
+				return true, true
+			}
+		}
+	}
 }
 
 type yamlScalar struct {

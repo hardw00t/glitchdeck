@@ -51,7 +51,7 @@ func unsafeTailJSON(record []byte) bool {
 	if json.Valid(record) {
 		return signing.HasJSONCredential(string(record), nil)
 	}
-	// A damaged record can still expose a complete value or a fragment of one.
+	// A damaged record can expose a private JWK member before its type is known.
 	for {
 		match := partialJSONMember.FindIndex(record)
 		if match == nil {
@@ -59,7 +59,7 @@ func unsafeTailJSON(record []byte) bool {
 		}
 		var name string
 		quoted := bytes.TrimRight(record[match[0]:match[1]-1], " \t\r\n")
-		if json.Unmarshal(quoted, &name) == nil && signing.SensitiveJSONMember(name, "") {
+		if json.Unmarshal(quoted, &name) == nil && (signing.SensitiveJSONMember(name, "") || signing.PossiblePrivateJWKMember(name)) {
 			return true
 		}
 		record = record[match[1]:]
