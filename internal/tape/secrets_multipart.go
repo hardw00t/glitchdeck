@@ -62,9 +62,13 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if err != nil {
 			return blocked()
 		}
+		ct := p.Header.Get("Content-Type")
+		if media == "multipart/byteranges" && ct == "" {
+			return blocked()
+		}
 		for k, values := range p.Header {
 			switch strings.ToLower(k) {
-			case "content-disposition", "content-type", "content-transfer-encoding", "content-encoding", "grpc-encoding", "transfer-encoding":
+			case "content-disposition", "content-type", "content-range", "content-transfer-encoding", "content-encoding", "grpc-encoding", "transfer-encoding":
 				if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
 					return blocked()
 				}
@@ -133,7 +137,6 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			}
 			budget.remaining -= len(data)
 		}
-		ct := p.Header.Get("Content-Type")
 		var isCharset, formValue bool
 		if disposition := p.Header.Get("Content-Disposition"); disposition != "" {
 			kind, params, err := mime.ParseMediaType(disposition)
@@ -176,7 +179,8 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		previousFormValue := budget.multipartFormValue
 		budget.multipartFormValue = p.formValue && !p.charsetField
 		previousPartial := budget.partialBody
-		budget.partialBody = previousPartial || media == "multipart/byteranges" || p.headers.Get("Content-Range") != ""
+		_, hasRange := p.headers["Content-Range"]
+		budget.partialBody = previousPartial || media == "multipart/byteranges" || hasRange
 		clean, c, err := scanExportBodyBytes(p.body, p.contentType, p.headers.Get("Content-Encoding"), "", inherited, field, redact, depth+1, budget)
 		budget.multipartFormValue = previousFormValue
 		budget.partialBody = previousPartial

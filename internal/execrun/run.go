@@ -1597,12 +1597,11 @@ func screenReportLines(h *tailHeader, a tailAssignment, b []byte) ([]byte, bool)
 			header = h.finishLine()
 		}
 		a.scan(line)
-		if header || a.sensitive {
+		if a.finishLine() || header {
 			screened = append(screened, keep[:len(keep)-len(b)]...)
 			keep = rest
 			clipped = true
 		}
-		a = tailAssignment{}
 		b = rest
 	}
 	if screened == nil {

@@ -111,7 +111,40 @@ var clientOperandFlags = map[string][2]string{
 	"wget":      {"--post-data", "--body-data"},
 	"redis-cli": {"-a", "--pass"},
 	"docker":    {"-p", "--password"},
-	"sshpass":   {"-p", ""},
+}
+
+func sshpassCommandIndex(args, report []string, start int) int {
+	for i := start; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return i + 1
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			return i
+		}
+		short := strings.TrimLeft(arg[1:], "v")
+		if suffix, ok := strings.CutPrefix(short, "e"); ok {
+			if legacy := strings.TrimLeft(suffix, "ev"); legacy != "" && strings.ContainsRune("pdfP", rune(legacy[0])) {
+				// Older sshpass treats the suffix as flags; newer versions accept an environment name.
+				for j := i; j < len(report); j++ {
+					report[j] = "[redacted]"
+				}
+				return len(args)
+			}
+		}
+		switch {
+		case short == "p":
+			if i+1 < len(args) {
+				i++
+				report[i] = "[redacted]"
+			}
+		case strings.HasPrefix(short, "p"):
+			report[i] = "[redacted]"
+		case short == "d" || short == "f" || short == "P":
+			i++
+		}
+	}
+	return len(args)
 }
 
 func redactClientOperands(program string, args, report []string) {
@@ -146,14 +179,6 @@ func redactClientOperands(program string, args, report []string) {
 	quotedInput := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if program == "sshpass" {
-			if !strings.HasPrefix(arg, "-") || arg == "-" {
-				break
-			}
-			if short, ok := strings.CutPrefix(arg, "-"); ok && !strings.HasPrefix(short, "-") {
-				arg = "-" + strings.TrimLeft(short, "v")
-			}
-		}
 		if redisClusterCall && !strings.HasPrefix(arg, "-") {
 			first, end := i+1, i+1 // Skip the cluster node operand.
 			for end < len(args) && !strings.HasPrefix(args[end], "-") {
@@ -191,10 +216,6 @@ func redactClientOperands(program string, args, report []string) {
 			report[i] = "[redacted]"
 		case !attached:
 			switch program {
-			case "sshpass":
-				if arg == "-d" || arg == "-f" || arg == "-P" {
-					i++
-				}
 			case "docker":
 				if arg == "-u" || arg == "--username" {
 					i++
@@ -241,10 +262,14 @@ func reportCommand(command []string) []string {
 		return ok && (signing.SensitiveHeader(name) ||
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
-	programIndex := 0
+	programIndex, curlAfter := 0, 0
 wrappers:
 	for programIndex < len(command) {
 		switch strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe") {
+		case "sshpass":
+			programIndex = sshpassCommandIndex(command, out, programIndex+1)
+			curlAfter = programIndex
+			continue
 		case "nice":
 			if next := niceCommandIndex(command, programIndex+1); next >= 0 {
 				programIndex = next
@@ -305,7 +330,7 @@ wrappers:
 			out[i] = "[redacted]"
 		}
 	}
-	curl := program == "curl" || program == "curl.exe"
+	curlProgram := program == "curl" || program == "curl.exe"
 	if shellName == "busybox" && programIndex+1 < len(command) {
 		applet := strings.ToLower(command[programIndex+1])
 		if applet == "sh" || applet == "ash" {
@@ -411,6 +436,7 @@ wrappers:
 	uncertainCurl := false
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
+		curl := curlProgram && i >= curlAfter
 		if shellCommand >= 0 && i >= shellCommand {
 			out[i] = "[redacted]"
 			continue

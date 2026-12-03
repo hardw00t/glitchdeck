@@ -15,6 +15,9 @@ func TestGD2426PasswdFormPreview(t *testing.T) {
 	ordinary := "passport=travel&compass=north&bypass=false&passenger=fixture"
 	for _, tc := range []struct{ body, want string }{
 		{"user=fixture&%70asswd=" + secret, ""},
+		{"db_passwd=" + secret, ""},
+		{"profile%5Buser-PASSWORD.label%5D=" + secret, ""},
+		{"profile%5Bpassword%5D_suffix=" + secret, ""},
 		{ordinary, ordinary},
 	} {
 		publishTestUpload(t, p, endpoint, "application/x-www-form-urlencoded", tc.body)

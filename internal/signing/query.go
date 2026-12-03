@@ -311,10 +311,19 @@ func sensitiveDottedQueryName(name string) bool {
 }
 
 func sensitiveQueryComponent(name string) bool {
-	switch strings.ToLower(name) {
+	name = strings.ToLower(name)
+	switch name {
+	case "password_hint":
+		// Password hints are metadata, not credential values.
+		return false
 	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "auth", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-goog-signature", "x-amz-signature", "x-amz-security-token",
 		"passwd", "pwd", "phpsessid", "x-plex-token", "old_password", "new_password1", "new_password2":
 		return true
+	}
+	for component := range strings.FieldsFuncSeq(name, func(r rune) bool { return r == '_' || r == '-' }) {
+		if component == "passwd" || component == "password" {
+			return true
+		}
 	}
 	return false
 }
