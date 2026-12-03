@@ -624,6 +624,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
+						if budget.httpBody && !mode.visible && mode.separator == "" && hasXMLCredentialAttribute(token) {
+							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
 						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") {
 							var equiv, content string
 							for _, attr := range token.Attr {
@@ -1092,4 +1095,13 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		return "", false, err
 	}
 	return clean, c || body != class.text, nil
+}
+
+func hasXMLCredentialAttribute(element xml.StartElement) bool {
+	for _, attr := range element.Attr {
+		if attr.Value != "" && attr.Name.Space != "xmlns" && signing.SensitiveQueryName(attr.Name.Local) {
+			return true
+		}
+	}
+	return false
 }

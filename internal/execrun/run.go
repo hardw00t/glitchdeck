@@ -767,6 +767,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		cmd.Stdout = io.MultiWriter(os.Stdout, &stdout)
 		cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	}
+	var stderrHeader tailHeader
+	stderr.evictedHeader = &stderrHeader
 	if err = setupProcess(cmd, o.Grace); err != nil {
 		return finish(3, "PROCESS_SETUP_FAILED", err)
 	}
@@ -1334,14 +1336,15 @@ func startAssertionProxy(p *proxy.Proxy, proxyPassword string) (addr, password s
 }
 
 type tail struct {
-	b           []byte
-	limit       int
-	boundUTF8   bool
-	countOnly   bool
-	total       int64
-	clipped     bool
-	evictedAuth tailAuth
-	evictedPEM  tailPEM
+	b             []byte
+	limit         int
+	boundUTF8     bool
+	countOnly     bool
+	total         int64
+	clipped       bool
+	evictedAuth   tailAuth
+	evictedPEM    tailPEM
+	evictedHeader *tailHeader
 }
 
 var (
@@ -1487,6 +1490,74 @@ func (a *tailAuth) advance(p []byte) {
 	}
 }
 
+// Keep the field name and sensitivity of the line crossing the eviction boundary.
+type tailHeader struct {
+	name      [128]byte
+	n         int
+	spaced    bool
+	sensitive bool
+}
+
+func (h *tailHeader) scan(p []byte) {
+	if h.sensitive {
+		return
+	}
+	for _, c := range p {
+		switch {
+		case c == ':':
+			// shortcut: withhold overlong field names rather than guessing their sensitivity.
+			if h.n > len(h.name) || h.n != 0 && signing.SensitiveHeader(string(h.name[:h.n])) {
+				h.sensitive = true
+				return
+			}
+			h.n = 0
+		case c == ' ' || c == '\t':
+			h.spaced = true
+		case c|0x20 >= 'a' && c|0x20 <= 'z' || c >= '0' && c <= '9' ||
+			strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)):
+			if h.spaced {
+				h.n, h.spaced = 0, false
+			}
+			if h.n < len(h.name) {
+				h.name[h.n] = c
+			}
+			h.n = min(h.n+1, len(h.name)+1)
+		default:
+			h.n = 0
+		}
+	}
+}
+
+func (h *tailHeader) advance(p []byte) {
+	if i := bytes.LastIndexByte(p, '\n'); i >= 0 {
+		*h = tailHeader{}
+		p = p[i+1:]
+	}
+	h.scan(p)
+}
+
+func (t *tail) screenStderr(b []byte) []byte {
+	h := *t.evictedHeader
+	h.advance(t.b[:len(t.b)-len(b)])
+	var screened []byte
+	keep := b
+	for len(b) != 0 {
+		line, rest, _ := bytes.Cut(b, []byte{'\n'})
+		h.scan(line)
+		if h.sensitive {
+			screened = append(screened, keep[:len(keep)-len(b)]...)
+			keep = rest
+			t.clipped = true
+		}
+		h = tailHeader{}
+		b = rest
+	}
+	if screened == nil {
+		return keep
+	}
+	return append(screened, keep...)
+}
+
 func (t *tail) Write(p []byte) (int, error) {
 	n := len(p)
 	t.total += int64(n)
@@ -1505,12 +1576,19 @@ func (t *tail) Write(p []byte) (int, error) {
 		t.evictedPEM.advance(t.b)
 		t.evictedPEM.advance(p[:len(p)-window])
 		t.evictedAuth.advance(p[:len(p)-window])
+		if t.evictedHeader != nil {
+			t.evictedHeader.advance(t.b)
+			t.evictedHeader.advance(p[:len(p)-window])
+		}
 		t.b = append(t.b[:0], p[len(p)-window:]...)
 		return n, nil
 	}
 	if drop := len(t.b) + len(p) - window; drop > 0 {
 		t.evictedAuth.advance(t.b[:drop])
 		t.evictedPEM.advance(t.b[:drop])
+		if t.evictedHeader != nil {
+			t.evictedHeader.advance(t.b[:drop])
+		}
 		t.b = t.b[:copy(t.b, t.b[drop:])]
 	}
 	t.b = append(t.b, p...)
@@ -1555,6 +1633,9 @@ func (t *tail) render(screenBearer bool) string {
 	}
 	if len(b) > t.limit {
 		b = b[len(b)-t.limit:]
+	}
+	if screenBearer && t.evictedHeader != nil {
+		b = t.screenStderr(b)
 	}
 	if !utf8.Valid(b) {
 		b = bytes.ToValidUTF8(b, []byte("�"))

@@ -60,6 +60,75 @@ func niceCommandIndex(args []string, start int) int {
 	return len(args)
 }
 
+func redactClientOperands(program string, args, report []string) {
+	var flags [2]string
+	switch program {
+	case "wget":
+		flags = [2]string{"--post-data", "--body-data"}
+	case "redis-cli":
+		flags = [2]string{"-a", "--pass"}
+	case "docker":
+		for len(args) != 0 && strings.HasPrefix(args[0], "-") {
+			name, _, attached := strings.Cut(args[0], "=")
+			args, report = args[1:], report[1:]
+			if name == "--" {
+				break
+			}
+			switch name {
+			case "--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey":
+				if !attached && len(args) != 0 {
+					args, report = args[1:], report[1:]
+				}
+			}
+		}
+		if len(args) == 0 || args[0] != "login" {
+			return
+		}
+		args, report = args[1:], report[1:]
+		flags = [2]string{"-p", "--password"}
+	default:
+		return
+	}
+	redisCluster := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || program == "redis-cli" && !redisCluster && !strings.HasPrefix(arg, "-") {
+			break
+		}
+		name, _, attached := strings.Cut(arg, "=")
+		switch {
+		case !attached && (arg == flags[0] || arg == flags[1]):
+			if i+1 < len(args) {
+				i++
+				report[i] = "[redacted]"
+			}
+		case name == flags[0] || name == flags[1] || len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0]):
+			report[i] = "[redacted]"
+		case !attached:
+			switch program {
+			case "docker":
+				if arg == "-u" || arg == "--username" {
+					i++
+				}
+			case "redis-cli":
+				switch arg {
+				case "--cluster":
+					redisCluster = true
+					i++
+				case "-h", "-p", "-t", "-s", "-u", "-r", "-i", "-n", "-d", "-D", "-X", "--user",
+					"--sni", "--cacert", "--cacertdir", "--cert", "--key", "--tls-ciphers", "--tls-ciphersuites",
+					"--lru-test", "--pattern", "--quoted-pattern", "--count", "--intrinsic-latency", "--rdb",
+					"--functions-rdb", "--pipe-timeout", "--memkeys-samples", "--keystats-samples", "--cursor", "--top", "--eval",
+					"--cluster-replicas", "--cluster-master-id", "--cluster-from", "--cluster-to", "--cluster-from-user",
+					"--cluster-from-pass", "--cluster-slots", "--cluster-timeout", "--cluster-pipeline", "--cluster-threshold",
+					"--test_hint", "--test_hint_file", "--show-pushes":
+					i++
+				}
+			}
+		}
+	}
+}
+
 func reportCommand(command []string) []string {
 	out := append([]string(nil), command...)
 	base := func(name string) string {
@@ -133,6 +202,9 @@ wrappers:
 		program = strings.ToLower(base(command[programIndex]))
 	}
 	shellName := strings.TrimSuffix(program, ".exe")
+	if programIndex < len(command) {
+		redactClientOperands(shellName, command[programIndex+1:], out[programIndex+1:])
+	}
 	if shellName == "timeout" || shellName == "gtimeout" ||
 		shellName == "busybox" && programIndex+1 < len(command) && command[programIndex+1] == "timeout" {
 		for i := programIndex + 1; i < len(out); i++ {

@@ -26,17 +26,13 @@ func SensitiveJSONMember(name string, value any) bool {
 	return kind < reflect.Int || kind > reflect.Float64
 }
 
-// HasJSONCredential reports nonempty credential-named members in valid JSON.
+// HasJSONCredential reports nonempty credential-named members and private JWKs in valid JSON.
 // The caller must validate and bound body before calling it.
 func HasJSONCredential(body string, allow func(string) bool) bool {
 	d := json.NewDecoder(strings.NewReader(body))
 	d.UseNumber()
-	var walk func(name string) bool
-	walk = func(name string) bool {
-		value, err := d.Token()
-		if err != nil {
-			return true
-		}
+	var walk func(name string, value any) bool
+	walk = func(name string, value any) bool {
 		delim, composite := value.(json.Delim)
 		if SensitiveJSONMember(name, value) && value != nil && !(composite && !d.More()) {
 			if text, ok := value.(string); ok && (text == "" || allow != nil && allow(text)) {
@@ -47,6 +43,7 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 		if !composite {
 			return false
 		}
+		var jwk, private bool
 		for d.More() {
 			member := ""
 			if delim == '{' {
@@ -56,12 +53,25 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 				}
 				member = name.(string)
 			}
-			if walk(member) {
+			child, err := d.Token()
+			if err != nil || walk(member, child) {
+				return true
+			}
+			switch member {
+			case "kty":
+				if keyType, ok := child.(string); ok && keyType != "" {
+					jwk = true
+				}
+			case "k", "d", "p", "q", "dp", "dq", "qi", "oth":
+				private = true
+			}
+			if jwk && private {
 				return true
 			}
 		}
-		_, err = d.Token()
+		_, err := d.Token()
 		return err != nil
 	}
-	return walk("")
+	root, err := d.Token()
+	return err != nil || walk("", root)
 }
