@@ -1,6 +1,7 @@
 package execrun
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
@@ -31,6 +32,34 @@ func powershellHostOperand(param string) bool {
 	return false
 }
 
+func niceCommandIndex(args []string, start int) int {
+	for i := start; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return i + 1
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			return i
+		case arg == "-n" || arg == "--adjustment":
+			i++
+			if i == len(args) {
+				return -1
+			}
+			arg = args[i]
+		case strings.HasPrefix(arg, "--adjustment="):
+			arg = strings.TrimPrefix(arg, "--adjustment=")
+		case strings.HasPrefix(arg, "-n"):
+			arg = arg[2:]
+		default:
+			arg = arg[1:]
+		}
+		if _, err := strconv.Atoi(arg); err != nil {
+			return -1
+		}
+	}
+	return len(args)
+}
+
 func reportCommand(command []string) []string {
 	out := append([]string(nil), command...)
 	base := func(name string) string {
@@ -52,7 +81,23 @@ func reportCommand(command []string) []string {
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
 	programIndex := 0
-	for programIndex < len(command) && strings.EqualFold(strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe"), "env") {
+wrappers:
+	for programIndex < len(command) {
+		switch strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe") {
+		case "nice":
+			if next := niceCommandIndex(command, programIndex+1); next >= 0 {
+				programIndex = next
+				continue
+			}
+			for i := programIndex + 1; i < len(out); i++ {
+				out[i] = "[redacted]"
+			}
+			programIndex = len(command)
+			break wrappers
+		case "env":
+		default:
+			break wrappers
+		}
 		programIndex++
 		for programIndex < len(command) {
 			arg := command[programIndex]
@@ -204,8 +249,16 @@ func reportCommand(command []string) []string {
 			out[i] = "[redacted]"
 			continue
 		}
-		if shellName == "kubectl" && i > programIndex && arg == "--token" && i+1 < len(out) {
-			out[i+1] = "[redacted]"
+		if shellName == "kubectl" && i > programIndex {
+			name, _, attached := strings.Cut(arg, "=")
+			switch name {
+			case "--token", "--docker-password", "--from-literal":
+				if attached {
+					out[i] = "[redacted]"
+				} else if i+1 < len(out) {
+					out[i+1] = "[redacted]"
+				}
+			}
 		}
 		option := arg
 		if curl && len(option) > 2 && option[0] == '-' && option[1] != '-' {

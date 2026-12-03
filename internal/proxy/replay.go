@@ -309,14 +309,27 @@ func freshReplay(params map[string]any) bool {
 	return fault.String(fields, "mode", "") != "preserve"
 }
 
+func sameASCIIReplayHost(a, b string) bool {
+	if a == "" || len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		// The standard library does not expose the HTTP transport's IDNA lookup profile.
+		if a[i] <= ' ' || a[i] >= 0x7f || b[i] <= ' ' || b[i] >= 0x7f {
+			return false
+		}
+	}
+	return strings.ToLower(a) == strings.ToLower(b)
+}
+
 func sameReplayOrigin(recipient, target *url.URL) bool {
-	if target == nil || recipient.Opaque != "" || target.Opaque != "" || recipient.Hostname() == "" {
+	if target == nil || recipient.Opaque != "" || target.Opaque != "" {
 		return false
 	}
 	scheme := strings.ToLower(recipient.Scheme)
 	return (scheme == "http" || scheme == "https") &&
 		strings.EqualFold(scheme, target.Scheme) &&
-		strings.EqualFold(recipient.Hostname(), target.Hostname()) &&
+		sameASCIIReplayHost(recipient.Hostname(), target.Hostname()) &&
 		upstreamPort(scheme, recipient.Port()) == upstreamPort(scheme, target.Port())
 }
 

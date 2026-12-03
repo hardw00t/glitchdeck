@@ -460,6 +460,7 @@ func isWSSecurityPassword(element xml.StartElement) bool {
 		return false
 	}
 	const namespace = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+	const digestURI = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest"
 	digest := false
 	for _, attr := range element.Attr {
 		if attr.Name.Local != "Type" || (attr.Name.Space != "" && attr.Name.Space != namespace) {
@@ -469,7 +470,7 @@ func isWSSecurityPassword(element xml.StartElement) bool {
 		if value == "PasswordText" || strings.HasSuffix(value, "#PasswordText") {
 			return true
 		}
-		digest = digest || value == "PasswordDigest" || strings.HasSuffix(value, "#PasswordDigest")
+		digest = digest || attr.Name.Space == "" && (value == "PasswordDigest" || value == digestURI)
 	}
 	return element.Name.Space == namespace && !digest
 }
@@ -553,8 +554,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			rest = next
 		}
 	}
+	xmlMedia := xmlMarkupMedia(media)
 	if budget.protectSigning {
-		xmlMedia := xmlMarkupMedia(media)
 		xmlEntity := (xmlMedia || looksLikeXML(body)) &&
 			(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body) || hasXMLProcessingInstruction(body))
 		if xmlMedia {
@@ -593,7 +594,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			}
 		}()
 	}
-	if xmlMarkupMedia(media) && media != "image/svg+xml" {
+	xmlView := xmlMedia && media != "image/svg+xml"
+	htmlView := htmlMarkup(media, body)
+	if xmlView || budget.httpBody && looksLikeXML(body) {
 		for _, mode := range []struct {
 			separator string
 			visible   bool
@@ -617,10 +620,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						return text.String(), nil
 					}
 					if err != nil {
-						if mode.visible {
-							return "", nil // Unsigned malformed XML retains its ordinary text scan.
-						}
-						return text.String(), nil
+						return "", err
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
@@ -727,14 +727,27 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				if _, ok := err.(*ExportBlockedError); ok {
 					return "", false, err
 				}
+				if strings.Contains(body, "<!") && xmlEntityDeclaration.MatchString(body) {
+					return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
+				}
+				// Keep HTML fragment compatibility, including unsigned XHTML-labelled
+				// fragments without an XML declaration or namespace.
+				if (htmlView || media == "application/xhtml+xml" && !budget.protectSigning) &&
+					!strings.Contains(body, "xmlns") && !strings.Contains(body, "<?xml") {
+					htmlView = true
+					break
+				}
 				return "", false, &ExportBlockedError{Kind: "unscannable_markup", Field: field}
+			}
+			if !xmlView {
+				break
 			}
 			if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
 				return "", false, err
 			}
 		}
 	}
-	if htmlMarkup(media, body) {
+	if htmlView {
 		for _, mode := range []struct {
 			separator string
 			visible   bool

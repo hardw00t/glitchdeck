@@ -90,6 +90,10 @@ func TestGD2421ReplayOriginDefaults(t *testing.T) {
 		{"https://127.0.0.1:443", "https://127.0.0.1", true},
 		{"http://127.0.0.1:443", "http://127.0.0.1", false},
 		{"https://127.0.0.1:80", "https://127.0.0.1", false},
+		{"https://σ.example", "https://ς.example", false},
+		{"https://ς.example", "https://ς.example", false},
+		{"https://K.example", "https://k.example", false},
+		{"https://XN--3XA.example", "https://xn--3xa.example", true},
 	} {
 		recipient, err := url.Parse(tc.recipient)
 		if err != nil {
