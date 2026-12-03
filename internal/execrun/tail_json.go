@@ -101,7 +101,7 @@ func screenTailJSON(state tailJSON, b []byte) ([]byte, bool) {
 }
 
 func screenImportedTail(text *string, truncated, boundaryVerified *bool) {
-	if clean, clipped := screenTailJSON(tailJSON{}, []byte(*text)); clipped {
+	if clean, clipped := screenReportJSON(tailJSON{}, tailAssignment{}, []byte(*text)); clipped {
 		*text, *truncated, *boundaryVerified = strings.TrimSpace(string(clean)), true, true
 	}
 	screenImportedHeaders(text, truncated, boundaryVerified)

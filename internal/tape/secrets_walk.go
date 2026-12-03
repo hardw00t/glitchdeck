@@ -327,6 +327,9 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 			transfer = value
 		case "grpc-encoding", "transfer-encoding":
 			flagged = flagged || value != "" && !strings.EqualFold(value, "identity")
+		case "content-range":
+			partial = true
+			continue
 		default:
 			continue
 		}
@@ -343,8 +346,10 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
 	budget.httpBody = true
+	budget.partialBody = partial
 	clean, changed, err := scanStoredExportBody(body, storage == "base64", encoding, contentType, transfer, field, redact, budget)
 	budget.httpBody = false
+	budget.partialBody = false
 	return clean, changed, err
 }
 

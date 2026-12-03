@@ -175,8 +175,11 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		}
 		previousFormValue := budget.multipartFormValue
 		budget.multipartFormValue = p.formValue && !p.charsetField
+		previousPartial := budget.partialBody
+		budget.partialBody = previousPartial || media == "multipart/byteranges" || p.headers.Get("Content-Range") != ""
 		clean, c, err := scanExportBodyBytes(p.body, p.contentType, p.headers.Get("Content-Encoding"), "", inherited, field, redact, depth+1, budget)
 		budget.multipartFormValue = previousFormValue
+		budget.partialBody = previousPartial
 		if err != nil {
 			return err
 		}

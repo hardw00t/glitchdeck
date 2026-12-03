@@ -16,6 +16,9 @@ func checkStructuredTextCredentials(media, text, field string, budget *scanBudge
 		media != "text/yaml" && media != "text/x-yaml" && !strings.HasSuffix(media, "+yaml") {
 		return nil
 	}
+	if media == "text/csv" && budget.partialBody {
+		return unsupportedBody(field)
+	}
 	if len(text) > budget.remaining {
 		return unsupportedBody(field)
 	}
@@ -45,17 +48,37 @@ func csvCredential(text string) (credential, complete bool) {
 	if len(start) >= 4 && strings.EqualFold(start[:4], "sep=") || csvHasLoneCR(text) {
 		return false, false
 	}
-	r := csv.NewReader(strings.NewReader(text))
-	r.ReuseRecord = true
-	header, err := r.Read()
-	if err != nil {
-		return false, err == io.EOF
-	}
+	var r *csv.Reader
 	var columns []int
-	for i, name := range header {
-		if signing.SensitiveQueryName(strings.TrimSpace(name)) || signing.SensitiveHeader(name) {
-			columns = append(columns, i)
+	dialects, named := 0, false
+	for _, delimiter := range [...]rune{',', ';', '\t'} {
+		candidate := csv.NewReader(strings.NewReader(text))
+		candidate.Comma, candidate.ReuseRecord = delimiter, true
+		header, err := candidate.Read()
+		if err == io.EOF {
+			return false, true
 		}
+		if err != nil {
+			continue
+		}
+		if len(header) > 1 {
+			dialects++
+		}
+		selected := r == nil || len(header) > 1 && dialects == 1
+		if selected {
+			r, columns = candidate, columns[:0]
+		}
+		for i, name := range header {
+			if signing.SensitiveQueryName(strings.TrimSpace(name)) || signing.SensitiveHeader(name) {
+				named = true
+				if selected {
+					columns = append(columns, i)
+				}
+			}
+		}
+	}
+	if r == nil || dialects > 1 && named {
+		return false, false
 	}
 	for {
 		row, err := r.Read()

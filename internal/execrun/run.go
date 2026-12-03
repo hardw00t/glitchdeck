@@ -1338,16 +1338,17 @@ func startAssertionProxy(p *proxy.Proxy, proxyPassword string) (addr, password s
 }
 
 type tail struct {
-	b             []byte
-	limit         int
-	boundUTF8     bool
-	countOnly     bool
-	total         int64
-	clipped       bool
-	evictedAuth   tailAuth
-	evictedPEM    tailPEM
-	evictedJSON   tailJSON
-	evictedHeader *tailHeader
+	b                 []byte
+	limit             int
+	boundUTF8         bool
+	countOnly         bool
+	total             int64
+	clipped           bool
+	evictedAuth       tailAuth
+	evictedPEM        tailPEM
+	evictedJSON       tailJSON
+	evictedHeader     *tailHeader
+	evictedAssignment tailAssignment
 }
 
 var (
@@ -1584,18 +1585,24 @@ func (h *tailHeader) advance(p []byte) {
 	}
 }
 
-func screenHeaderLines(h tailHeader, b []byte) ([]byte, bool) {
+func screenReportLines(h *tailHeader, a tailAssignment, b []byte) ([]byte, bool) {
 	var screened []byte
 	clipped := false
 	keep := b
 	for len(b) != 0 {
 		line, rest, _ := bytes.Cut(b, []byte{'\n'})
-		h.scan(line)
-		if h.finishLine() {
+		header := false
+		if h != nil {
+			h.scan(line)
+			header = h.finishLine()
+		}
+		a.scan(line)
+		if header || a.sensitive {
 			screened = append(screened, keep[:len(keep)-len(b)]...)
 			keep = rest
 			clipped = true
 		}
+		a = tailAssignment{}
 		b = rest
 	}
 	if screened == nil {
@@ -1605,7 +1612,7 @@ func screenHeaderLines(h tailHeader, b []byte) ([]byte, bool) {
 }
 
 func screenImportedHeaders(text *string, truncated, boundaryVerified *bool) {
-	if clean, clipped := screenHeaderLines(tailHeader{}, []byte(*text)); clipped {
+	if clean, clipped := screenReportLines(&tailHeader{}, tailAssignment{}, []byte(*text)); clipped {
 		*text, *truncated, *boundaryVerified = strings.TrimSpace(string(clean)), true, true
 	}
 }
@@ -1630,6 +1637,8 @@ func (t *tail) Write(p []byte) (int, error) {
 		t.evictedJSON.advance(p[:len(p)-window])
 		t.evictedPEM.advance(p[:len(p)-window])
 		t.evictedAuth.advance(p[:len(p)-window])
+		t.evictedAssignment.advance(t.b)
+		t.evictedAssignment.advance(p[:len(p)-window])
 		if t.evictedHeader != nil {
 			t.evictedHeader.advance(t.b)
 			t.evictedHeader.advance(p[:len(p)-window])
@@ -1641,6 +1650,7 @@ func (t *tail) Write(p []byte) (int, error) {
 		t.evictedAuth.advance(t.b[:drop])
 		t.evictedPEM.advance(t.b[:drop])
 		t.evictedJSON.advance(t.b[:drop])
+		t.evictedAssignment.advance(t.b[:drop])
 		if t.evictedHeader != nil {
 			t.evictedHeader.advance(t.b[:drop])
 		}
@@ -1691,17 +1701,19 @@ func (t *tail) render(screenBearer bool) string {
 	}
 	offset := len(t.b) - len(b)
 	if screenBearer {
-		state := t.evictedJSON
-		state.advance(t.b[:offset])
+		j, a := t.evictedJSON, t.evictedAssignment
+		j.advance(t.b[:offset])
+		a.advance(t.b[:offset])
+		var h *tailHeader
+		if t.evictedHeader != nil {
+			state := *t.evictedHeader
+			state.advance(t.b[:offset])
+			h = &state
+		}
 		var clipped bool
-		b, clipped = screenTailJSON(state, b)
+		b, clipped = screenReportJSON(j, a, b)
 		t.clipped = t.clipped || clipped
-	}
-	if screenBearer && t.evictedHeader != nil {
-		h := *t.evictedHeader
-		h.advance(t.b[:offset])
-		var clipped bool
-		b, clipped = screenHeaderLines(h, b)
+		b, clipped = screenReportLines(h, a, b)
 		t.clipped = t.clipped || clipped
 	}
 	if !utf8.Valid(b) {

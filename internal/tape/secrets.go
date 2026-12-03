@@ -34,6 +34,7 @@ type scanBudget struct {
 	generatedMarkers   bool
 	polling            bool
 	httpBody           bool
+	partialBody        bool
 	multipartFormValue bool
 	recordedMessage    bool
 	inflater           boundedinflate.Decoder

@@ -107,14 +107,19 @@ func redactRedisAuth(args, report []string, quoted bool) {
 	}
 }
 
+var clientOperandFlags = map[string][2]string{
+	"wget":      {"--post-data", "--body-data"},
+	"redis-cli": {"-a", "--pass"},
+	"docker":    {"-p", "--password"},
+	"sshpass":   {"-p", ""},
+}
+
 func redactClientOperands(program string, args, report []string) {
-	var flags [2]string
-	switch program {
-	case "wget":
-		flags = [2]string{"--post-data", "--body-data"}
-	case "redis-cli":
-		flags = [2]string{"-a", "--pass"}
-	case "docker":
+	flags, ok := clientOperandFlags[program]
+	if !ok {
+		return
+	}
+	if program == "docker" {
 		for len(args) != 0 && strings.HasPrefix(args[0], "-") {
 			name, _, attached := strings.Cut(args[0], "=")
 			args, report = args[1:], report[1:]
@@ -136,14 +141,19 @@ func redactClientOperands(program string, args, report []string) {
 			return
 		}
 		args, report = args[1:], report[1:]
-		flags = [2]string{"-p", "--password"}
-	default:
-		return
 	}
 	redisCluster, redisClusterCall := false, false
 	quotedInput := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if program == "sshpass" {
+			if !strings.HasPrefix(arg, "-") || arg == "-" {
+				break
+			}
+			if short, ok := strings.CutPrefix(arg, "-"); ok && !strings.HasPrefix(short, "-") {
+				arg = "-" + strings.TrimLeft(short, "v")
+			}
+		}
 		if redisClusterCall && !strings.HasPrefix(arg, "-") {
 			first, end := i+1, i+1 // Skip the cluster node operand.
 			for end < len(args) && !strings.HasPrefix(args[end], "-") {
@@ -165,7 +175,7 @@ func redactClientOperands(program string, args, report []string) {
 			break
 		}
 		name, _, attached := strings.Cut(arg, "=")
-		sensitive := name == flags[0] || name == flags[1] ||
+		sensitive := name == flags[0] || flags[1] != "" && name == flags[1] ||
 			program == "wget" && len(name) > 2 && (strings.HasPrefix(flags[0], name) || strings.HasPrefix(flags[1], name)) ||
 			program == "redis-cli" && name == "--cluster-from-pass"
 		switch {
@@ -181,6 +191,10 @@ func redactClientOperands(program string, args, report []string) {
 			report[i] = "[redacted]"
 		case !attached:
 			switch program {
+			case "sshpass":
+				if arg == "-d" || arg == "-f" || arg == "-P" {
+					i++
+				}
 			case "docker":
 				if arg == "-u" || arg == "--username" {
 					i++
