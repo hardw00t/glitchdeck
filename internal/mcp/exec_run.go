@@ -183,7 +183,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			defer destination.Close()
 			o.TapeDestination = destination
 			o.OmitRecordAllow = true
-			o.RecordSigningGuard = func(doc tape.Tape) (func(func() error) (bool, error), error) {
+			o.RecordSigningGuard = func(doc tape.Tape) (func([]byte, func() error) (bool, error), error) {
 				return s.guardExecRecording(initial.registry, doc)
 			}
 			// The standard HTTP transport can log raw unsolicited response bytes.
@@ -225,7 +225,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	}, nil, nil
 }
 
-func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape) (func(func() error) (bool, error), error) {
+func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape) (func([]byte, func() error) (bool, error), error) {
 	current := s.tapeRegistry()
 	_, originRevision := origin.State()
 	for _, registry := range []*signing.Sensitive{origin, current.registry} {
@@ -238,7 +238,16 @@ func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape) (f
 			break
 		}
 	}
-	return func(commit func() error) (bool, error) {
+	return func(encoded []byte, commit func() error) (bool, error) {
+		if origin != nil || current.registry != nil {
+			text := string(encoded)
+			// Match before acquiring the fences to avoid nested registry read locks.
+			// A changed revision invalidates the check and prevents the write.
+			if origin != nil && origin.Matches(text) ||
+				current.registry != nil && current.registry != origin && current.registry.Matches(text) {
+				return false, &tape.ExportBlockedError{Kind: "signing_material", Field: "$"}
+			}
+		}
 		if origin == nil || origin == current.registry {
 			return s.withTapeRegistry(current, commit)
 		}

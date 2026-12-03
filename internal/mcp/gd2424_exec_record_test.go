@@ -97,7 +97,7 @@ func TestGD2424ExecRecordFenceRejectsRegistryChanges(t *testing.T) {
 				s.stop()
 			}
 			committed := false
-			published, err := fence(func() error {
+			published, err := fence(nil, func() error {
 				committed = true
 				return nil
 			})

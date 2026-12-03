@@ -20,10 +20,38 @@ func GraphQLEnvelopeCredential(body string, budget *int) bool {
 		return false
 	}
 	check := func(d *json.Decoder) bool {
+		var queries []string
+		var variables map[string]bool
 		for d.More() {
 			key, err := d.Token()
 			if err != nil {
 				return false
+			}
+			if key == "variables" {
+				var raw json.RawMessage
+				if d.Decode(&raw) != nil {
+					return false
+				}
+				values := json.NewDecoder(bytes.NewReader(raw))
+				if token, err := values.Token(); err == nil && token == json.Delim('{') {
+					for values.More() {
+						name, err := values.Token()
+						if err != nil {
+							break
+						}
+						var value json.RawMessage
+						if values.Decode(&value) != nil {
+							break
+						}
+						if string(value) != "null" {
+							if variables == nil {
+								variables = make(map[string]bool)
+							}
+							variables[name.(string)] = true
+						}
+					}
+				}
+				continue
 			}
 			if key != "query" {
 				var ignored json.RawMessage
@@ -36,6 +64,9 @@ func GraphQLEnvelopeCredential(body string, budget *int) bool {
 			if d.Decode(&query) != nil {
 				continue
 			}
+			queries = append(queries, query)
+		}
+		for _, query := range queries {
 			if len(query) > *budget {
 				*budget = -1
 				return true
@@ -44,8 +75,8 @@ func GraphQLEnvelopeCredential(body string, budget *int) bool {
 			if !looksLikeGraphQL(query) {
 				continue
 			}
-			found, _ := GraphQLCredential(query, budget)
-			if found || *budget < 0 {
+			found, complete := graphQLCredential(query, budget, variables)
+			if found || !complete || *budget < 0 {
 				return true
 			}
 		}

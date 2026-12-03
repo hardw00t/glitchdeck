@@ -4,6 +4,10 @@ import "strings"
 
 // GraphQLCredential reports credentials and whether the document was fully screened.
 func GraphQLCredential(text string, budget *int) (credential, complete bool) {
+	return graphQLCredential(text, budget, nil)
+}
+
+func graphQLCredential(text string, budget *int, supplied map[string]bool) (credential, complete bool) {
 	const used, defaulted = 1, 2
 	type scope struct {
 		variables map[string]uint8
@@ -30,6 +34,11 @@ func GraphQLCredential(text string, budget *int) (credential, complete bool) {
 			return false, false
 		}
 		for _, operation := range operations {
+			for variable, flags := range operation.variables {
+				if flags&used != 0 && supplied[variable] {
+					return true, true
+				}
+			}
 			if len(operation.spreads) == 0 {
 				continue
 			}
@@ -52,7 +61,7 @@ func GraphQLCredential(text string, budget *int) (credential, complete bool) {
 				*budget -= cost
 				visiting[name] = true
 				for variable, flags := range fragment.variables {
-					if flags&used != 0 && operation.variables[variable]&defaulted != 0 {
+					if flags&used != 0 && (operation.variables[variable]&defaulted != 0 || supplied[variable]) {
 						return true, true
 					}
 				}

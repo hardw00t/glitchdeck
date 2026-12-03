@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
 )
@@ -18,7 +19,9 @@ type tailJSON struct {
 func (s *tailJSON) advance(p []byte) {
 	for _, c := range p {
 		if s.quoted {
-			if s.escaped {
+			if c == '\n' || c == '\r' {
+				*s = tailJSON{}
+			} else if s.escaped {
 				s.escaped = false
 			} else if c == '\\' {
 				s.escaped = true
@@ -95,4 +98,11 @@ func screenTailJSON(state tailJSON, b []byte) ([]byte, bool) {
 		return b, false
 	}
 	return append(clean, b[keep:]...), true
+}
+
+func screenImportedTail(text *string, truncated, boundaryVerified *bool) {
+	if clean, clipped := screenTailJSON(tailJSON{}, []byte(*text)); clipped {
+		*text, *truncated, *boundaryVerified = strings.TrimSpace(string(clean)), true, true
+	}
+	screenImportedHeaders(text, truncated, boundaryVerified)
 }

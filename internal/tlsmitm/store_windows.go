@@ -157,13 +157,18 @@ func caCheckHandle(h syscall.Handle) error {
 		return ErrInsecurePerms
 	}
 	const inheritOnlyACE = 0x08
+	const inheritableACE = 0x03
+	const writeAccess = 0x500d0156 // Generic write/all, delete, DACL/owner, and file-specific writes.
 	for i := uint16(0); i < acl.AceCount; i++ {
 		var ace *caACE
 		r, _, _ = caGetAce.Call(uintptr(unsafe.Pointer(acl)), uintptr(i), uintptr(unsafe.Pointer(&ace)))
 		if r == 0 || ace == nil || ace.Size < 12 {
 			return ErrInsecurePerms
 		}
-		if ace.Type == 1 || ace.Flags&inheritOnlyACE != 0 {
+		if ace.Type == 1 {
+			continue
+		}
+		if ace.Flags&inheritOnlyACE != 0 && (ace.Flags&inheritableACE == 0 || ace.Type == 0 && ace.Mask&writeAccess == 0) {
 			continue
 		}
 		if ace.Type != 0 {

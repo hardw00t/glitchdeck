@@ -74,7 +74,7 @@ func writeRecording(recording *ui.Recording, p *proxy.Proxy, input tape.Tape, o 
 			}
 		}
 	}
-	var fence func(func() error) (bool, error)
+	var fence func([]byte, func() error) (bool, error)
 	if o.RecordSigningGuard != nil {
 		fence, err = o.RecordSigningGuard(doc)
 		if err != nil {
@@ -102,7 +102,7 @@ func writeRecording(recording *ui.Recording, p *proxy.Proxy, input tape.Tape, o 
 	if fence != nil {
 		commit := write
 		write = func() error {
-			published, err := fence(commit)
+			published, err := fence(encoded.Bytes(), commit)
 			if !published && err == nil {
 				return &tape.ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
 			}

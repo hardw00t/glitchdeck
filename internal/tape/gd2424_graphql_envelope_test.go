@@ -22,6 +22,8 @@ func TestGD2424GraphQLEnvelopeExport(t *testing.T) {
 		{"duplicate key", `{"query":` + string(encoded) + `,"query":"ordinary"}`, true},
 		{"ordinary structured search", `{"query":"search(password: example) {notes}"}`, false},
 		{"variable default", `{"query":"mutation Login($v: String = \"` + secret + `\") { login(password: $v) }"}`, true},
+		{"variable value", `{"variables":{"v":"` + secret + `"},"query":"mutation Login($v: String!) { login(password: $v) }"}`, true},
+		{"incomplete scan", `{"query":"mutation { ...! login(password: \"` + secret + `\") }"}`, true},
 		{"comment prefix", `{"query":"# request\nmutation { login(password: \"` + secret + `\") }"}`, true},
 		{"ordinary query", `{"query":"search for password (example"}`, false},
 		{"nested query", `{"data":{"query":` + string(encoded) + `}}`, false},

@@ -18,6 +18,8 @@ func TestGD2424GraphQLEnvelopePreview(t *testing.T) {
 		{"single", `{"query":` + string(query) + `}`, false},
 		{"batch", `[{"query":"query { viewer { name } }"},{"query":` + string(query) + `}]`, false},
 		{"escaped key", `{"\u0071uery":` + string(query) + `}`, false},
+		{"variable value", `{"query":"mutation Login($v: String!) { login(password: $v) }","variables":{"v":"` + secret + `"}}`, false},
+		{"incomplete scan", `{"query":"mutation { ...! login(password: \"` + secret + `\") }"}`, false},
 		{"ordinary", `{"query":"search for password (example"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

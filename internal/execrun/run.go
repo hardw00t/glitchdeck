@@ -45,7 +45,7 @@ type Options struct {
 	TapeDestination      *Destination
 	RedactSecrets        bool
 	OmitRecordAllow      bool
-	RecordSigningGuard   func(tape.Tape) (func(func() error) (bool, error), error)
+	RecordSigningGuard   func(tape.Tape) (func([]byte, func() error) (bool, error), error)
 	Target               string
 	Listen               string
 	UI                   string
@@ -1237,8 +1237,8 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 		if e.Exec.StderrTruncated && !e.Exec.stderrBoundaryVerified || unsafeReportTail(e.Exec.StderrTail) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
-		screenImportedHeaders(&e.Exec.StdoutTail, &e.Exec.StdoutTruncated, &e.Exec.stdoutBoundaryVerified)
-		screenImportedHeaders(&e.Exec.StderrTail, &e.Exec.StderrTruncated, &e.Exec.stderrBoundaryVerified)
+		screenImportedTail(&e.Exec.StdoutTail, &e.Exec.StdoutTruncated, &e.Exec.stdoutBoundaryVerified)
+		screenImportedTail(&e.Exec.StderrTail, &e.Exec.StderrTruncated, &e.Exec.stderrBoundaryVerified)
 	}
 	e.screenAssertionNames(sensitive)
 	if !sensitive.Active() {
