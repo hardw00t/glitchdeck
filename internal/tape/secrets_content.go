@@ -181,7 +181,7 @@ func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 		return unsupportedBody(field)
 	}
 	for _, pattern := range signing.CredentialPatterns {
-		if pattern.Kind == "private_key" && pattern.Regexp.MatchString(s) {
+		if pattern.Kind == "private_key" && pattern.MatchString(s) {
 			return &ExportBlockedError{Kind: pattern.Kind, Field: field}
 		}
 	}
@@ -947,7 +947,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					return "", false, &ExportBlockedError{Kind: pattern.Kind, Field: field}
 				}
 				rest = rest[match[1]:]
-				match = pattern.Regexp.FindStringIndex(rest)
+				match = pattern.FindStringIndex(rest)
 			}
 		}
 		var output strings.Builder

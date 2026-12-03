@@ -1360,6 +1360,7 @@ type tailPEM struct {
 	n       int
 	label   string
 	unsafe  bool
+	midLine bool
 }
 
 func (p *tailPEM) advance(data []byte) {
@@ -1376,6 +1377,7 @@ func (p *tailPEM) advance(data []byte) {
 func (p *tailPEM) compact() {
 	if cut := p.n - len(p.pending)/2; cut > 0 {
 		cut = p.scan(cut)
+		p.midLine = p.pending[cut-1] != '\n'
 		p.n = copy(p.pending[:], p.pending[cut:p.n])
 	}
 }
@@ -1388,14 +1390,18 @@ func (p *tailPEM) scan(cut int) int {
 		if m == nil || i+m[0] >= cut {
 			break
 		}
+		from, to := i+m[0], i+m[1]
+		standalone := (from == 0 && !p.midLine || from > 0 && data[from-1] == '\n') &&
+			(bytes.HasPrefix(data[to:], []byte("\n")) || bytes.HasPrefix(data[to:], []byte("\r\n")))
 		label := data[i+m[4] : i+m[5]]
 		if data[i+m[2]] == 'B' {
-			p.unsafe = p.unsafe || p.label != ""
+			p.unsafe = p.unsafe || p.label != "" || !standalone
 			p.label = string(label)
-		} else if p.label == string(label) {
+		} else if standalone && p.label != "" {
+			p.unsafe = p.unsafe || p.label != string(label)
 			p.label = ""
 		}
-		i += m[1]
+		i = to
 	}
 	// shortcut: fail closed on overlong labels, extend lookahead only if a supported format needs it.
 	if cut < p.n {

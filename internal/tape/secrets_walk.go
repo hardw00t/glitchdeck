@@ -198,7 +198,8 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 				}
 				budget.polling = strings.EqualFold(v.FieldByName("Method").String(), "POST") && signing.IsEngineIOPolling(target)
 			}
-			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, field+".body", redact, budget)
+			partial := cassette && v.FieldByName("Status").Int() == 206
+			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, partial, field+".body", redact, budget)
 			budget.polling = false
 			if redact && replaceUnscannable(err) {
 				clean, c, err, replaced = "REDACTED", true, nil, true
@@ -304,7 +305,7 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 	return out, changed, nil
 }
 
-func scanExportHTTPBody(body, storage string, headers map[string]string, flagged bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
+func scanExportHTTPBody(body, storage string, headers map[string]string, flagged, partial bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	if storage == "base64" && budget.sensitive != nil {
 		decoded, _ := (CassetteResponse{Body: body, BodyEncoding: storage}).Bytes()
 		if budget.sensitive.Matches(string(decoded)) {
@@ -331,6 +332,12 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 		}
 		flagged = flagged || seen[key]
 		seen[key] = true
+	}
+	if partial {
+		media, _, _ := mime.ParseMediaType(contentType)
+		if media == "text/csv" {
+			return "", false, unsupportedBody(field)
+		}
 	}
 	if flagged || storage != "" && storage != "base64" {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}

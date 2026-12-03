@@ -39,7 +39,13 @@ func checkStructuredTextCredentials(media, text, field string, budget *scanBudge
 }
 
 func csvCredential(text string) (credential, complete bool) {
-	r := csv.NewReader(strings.NewReader(strings.TrimPrefix(text, "\ufeff")))
+	text = strings.TrimPrefix(text, "\ufeff")
+	start := strings.TrimLeft(text, " \t\r\n")
+	// shortcut: withhold Excel delimiter directives, add dialect support only if needed.
+	if len(start) >= 4 && strings.EqualFold(start[:4], "sep=") || csvHasLoneCR(text) {
+		return false, false
+	}
+	r := csv.NewReader(strings.NewReader(text))
 	r.ReuseRecord = true
 	header, err := r.Read()
 	if err != nil {
@@ -47,12 +53,9 @@ func csvCredential(text string) (credential, complete bool) {
 	}
 	var columns []int
 	for i, name := range header {
-		if signing.SensitiveQueryName(strings.TrimSpace(name)) {
+		if signing.SensitiveQueryName(strings.TrimSpace(name)) || signing.SensitiveHeader(name) {
 			columns = append(columns, i)
 		}
-	}
-	if len(columns) == 0 {
-		return false, true
 	}
 	for {
 		row, err := r.Read()
@@ -65,6 +68,25 @@ func csvCredential(text string) (credential, complete bool) {
 			}
 		}
 	}
+}
+
+func csvHasLoneCR(text string) bool {
+	if !strings.ContainsRune(text, '\r') {
+		return false
+	}
+	// The CSV reader validates quote placement; doubled quotes leave parity unchanged.
+	quoted := false
+	for i := range len(text) {
+		switch text[i] {
+		case '"':
+			quoted = !quoted
+		case '\r':
+			if !quoted && (i+1 == len(text) || text[i+1] != '\n') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type yamlScalar struct {

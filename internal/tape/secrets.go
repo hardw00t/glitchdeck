@@ -418,33 +418,29 @@ func boundExport(v reflect.Value, remaining *int, depth int, sensitive func(stri
 }
 
 var quotedString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
-var pemMarker = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY)-----`)
 
-func checkPEMClosers(s, field string) error {
-	var opened string
+func screenPEM(s, field string, redact bool) (string, error) {
+	var clean strings.Builder
+	offset := 0
 	for {
-		match := pemMarker.FindStringSubmatchIndex(s)
-		if match == nil {
-			if opened == "" {
-				return nil
-			}
+		start, end := signing.PrivateKeyArmorSpan(s[offset:])
+		if start < 0 {
 			break
 		}
-		kind, label := s[match[2]:match[3]], s[match[4]:match[5]]
-		if kind == "BEGIN" {
-			if opened != "" {
-				break
-			}
-			opened = label
-		} else if opened != "" {
-			if opened != label {
-				break
-			}
-			opened = ""
+		if end < 0 {
+			return "", &ExportBlockedError{Kind: "private_key", Field: field}
 		}
-		s = s[match[1]:]
+		if redact {
+			clean.WriteString(s[offset : offset+start])
+			clean.WriteString("REDACTED")
+		}
+		offset += end
 	}
-	return &ExportBlockedError{Kind: "private_key", Field: field}
+	if redact && offset != 0 {
+		clean.WriteString(s[offset:])
+		return clean.String(), nil
+	}
+	return s, nil
 }
 
 func scanText(s, field string, redact bool) (string, bool, error) {
@@ -486,11 +482,6 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	}
 	if err := budget.checkSigningBase64(s, field, depth); err != nil {
 		return "", false, err
-	}
-	if redact {
-		if err := checkPEMClosers(s, field); err != nil {
-			return "", false, err
-		}
 	}
 	if depth == 0 && redact {
 		if _, _, err := scanTextDepth(s, field, false, 0, budget); err == nil {
@@ -612,7 +603,7 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 				return part
 			}
 			if redact {
-				if err := checkPEMClosers(value, field); err != nil {
+				if _, err := screenPEM(value, field, false); err != nil {
 					scanErr = err
 					return part
 				}
@@ -639,6 +630,14 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 		if scanErr != nil {
 			return "", false, scanErr
 		}
+	}
+	if redact {
+		clean, err := screenPEM(s, field, true)
+		if err != nil {
+			return "", false, err
+		}
+		changed = changed || clean != s
+		s = clean
 	}
 	query := -1
 	if strings.HasSuffix(field, ".url") || strings.HasSuffix(field, ".path") || strings.HasSuffix(field, ".target") || strings.HasSuffix(field, ".form") || strings.HasSuffix(field, ".location") {
