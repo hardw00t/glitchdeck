@@ -111,6 +111,17 @@ var clientOperandFlags = map[string][2]string{
 	"wget":      {"--post-data", "--body-data"},
 	"redis-cli": {"-a", "--pass"},
 	"docker":    {"-p", "--password"},
+	"http":      {"-a", "--auth"},
+	"https":     {"-a", "--auth"},
+	"sshpass":   {"-p", ""},
+}
+
+func clientCredentialOperand(arg string, flags [2]string) (separate, attached bool) {
+	name, _, hasValue := strings.Cut(arg, "=")
+	if name == flags[0] || flags[1] != "" && name == flags[1] {
+		return !hasValue, hasValue
+	}
+	return false, len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0])
 }
 
 func sshpassCommandIndex(args, report []string, start int) int {
@@ -132,13 +143,14 @@ func sshpassCommandIndex(args, report []string, start int) int {
 				return len(args)
 			}
 		}
+		separate, attached := clientCredentialOperand("-"+short, clientOperandFlags["sshpass"])
 		switch {
-		case short == "p":
+		case separate:
 			if i+1 < len(args) {
 				i++
 				report[i] = "[redacted]"
 			}
-		case strings.HasPrefix(short, "p"):
+		case attached:
 			report[i] = "[redacted]"
 		case short == "d" || short == "f" || short == "P":
 			i++
@@ -200,11 +212,13 @@ func redactClientOperands(program string, args, report []string) {
 			break
 		}
 		name, _, attached := strings.Cut(arg, "=")
-		sensitive := name == flags[0] || flags[1] != "" && name == flags[1] ||
-			program == "wget" && len(name) > 2 && (strings.HasPrefix(flags[0], name) || strings.HasPrefix(flags[1], name)) ||
-			program == "redis-cli" && name == "--cluster-from-pass"
+		separate, credentialAttached := clientCredentialOperand(arg, flags)
+		if program == "wget" && len(name) > 2 && (strings.HasPrefix(flags[0], name) || strings.HasPrefix(flags[1], name)) ||
+			program == "redis-cli" && name == "--cluster-from-pass" {
+			separate, credentialAttached = !attached, attached
+		}
 		switch {
-		case !attached && sensitive:
+		case separate:
 			if i+1 < len(args) {
 				report[i+1] = "[redacted]"
 				// An apparent Wget body flag may itself be another option's operand.
@@ -212,7 +226,7 @@ func redactClientOperands(program string, args, report []string) {
 					i++
 				}
 			}
-		case sensitive || len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0]):
+		case credentialAttached:
 			report[i] = "[redacted]"
 		case !attached:
 			switch program {
@@ -432,6 +446,11 @@ wrappers:
 		}
 		return false, false
 	}
+	if len(command) != 0 {
+		if name, _, ok := strings.Cut(command[0], "="); ok && signing.SensitiveEnvName(name) {
+			out[0] = "[redacted]"
+		}
+	}
 	next := ""
 	uncertainCurl := false
 	for i := 1; i < len(out); i++ {
@@ -571,7 +590,7 @@ wrappers:
 			}
 		}
 		if name, _, ok := strings.Cut(arg, "="); ok && !strings.ContainsAny(name, " /?:#\t\r\n") &&
-			nameContains(name, "token", "key", "secret", "password", "auth") {
+			(signing.SensitiveEnvName(name) || nameContains(name, "token", "key", "secret", "password", "auth")) {
 			redact = true
 		}
 		if signing.RedactURL(arg) != arg || signing.MatchesCredential(arg) {

@@ -94,6 +94,7 @@ var CredentialPatterns = []credentialPattern{
 	{"private_key", privateKeyOpener, []string{"-----BEGIN "}},
 	{"github", regexp.MustCompile(`(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[A-Za-z0-9_]+`), []string{"gh", "github_pat_"}},
 	{"bearer_jwt", regexp.MustCompile(`(?i:Bearer)\s+eyJ[A-Za-z0-9_.-]*`), []string{"eyJ"}},
+	{"google_oauth", regexp.MustCompile(`ya29\.[A-Za-z0-9_-]{20,1000}`), []string{"ya29."}},
 	{"npm", regexp.MustCompile(`npm_[A-Za-z0-9]{36}`), []string{"npm_"}},
 	{"gitlab", regexp.MustCompile(`(?:glpat|gldt)-[A-Za-z0-9_-]{20,}`), []string{"glpat-", "gldt-"}},
 	{"slack", regexp.MustCompile(`(?:xox[bpas]|xapp|xoxe(?:\.xox[bp])?)-[A-Za-z0-9-]{10,}`), []string{"xox", "xapp-"}},

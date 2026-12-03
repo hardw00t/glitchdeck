@@ -484,6 +484,9 @@ func xmlCredentialElement(element xml.StartElement) bool {
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
+	if budget.partialBody && partialJSONBody(media, body) {
+		return "", false, unsupportedBody(field)
+	}
 	if budget.polling && class.kind == exportCleanText {
 		if err := checkPollingPackets(body, field, budget); err != nil {
 			return "", false, err
@@ -1102,6 +1105,17 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	return clean, c || body != class.text, nil
 }
 
+func partialJSONBody(media, body string) bool {
+	switch media {
+	case "application/json", "application/json-seq", "application/x-ndjson", "text/x-ndjson", "application/jsonl", "application/x-jsonlines":
+		return true
+	case "":
+		return json.Valid([]byte(strings.TrimPrefix(body, "\ufeff")))
+	default:
+		return strings.HasSuffix(media, "+json")
+	}
+}
+
 func hasXMLCredentialAttribute(element xml.StartElement) bool {
 	for _, attr := range element.Attr {
 		if attr.Value != "" && attr.Name.Space != "xmlns" && signing.SensitiveJSONMember(attr.Name.Local, attr.Value) {
@@ -1155,7 +1169,7 @@ func checkXMLCredentials(body, field string, budget *scanBudget) error {
 	d.Strict = false
 	d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
 	raw := xmlCredentialAttributeReader{d, field}
-	namespaceAware := budget.recordedMessage
+	namespaceAware := budget.httpBody || budget.recordedMessage
 	next := raw.Token
 	if namespaceAware {
 		resolved := xml.NewTokenDecoder(raw)

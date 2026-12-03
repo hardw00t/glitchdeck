@@ -302,6 +302,9 @@ func sensitiveQueryName(name string, dotted bool) bool {
 }
 
 func sensitiveDottedQueryName(name string) bool {
+	if oauthSecretQueryName(strings.ToLower(name)) {
+		return true
+	}
 	for component := range strings.SplitSeq(name, ".") {
 		if sensitiveQueryComponent(component) {
 			return true
@@ -316,14 +319,64 @@ func sensitiveQueryComponent(name string) bool {
 	case "password_hint":
 		// Password hints are metadata, not credential values.
 		return false
-	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "auth", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-goog-signature", "x-amz-signature", "x-amz-security-token",
+	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "auth", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-amz-security-token",
 		"passwd", "pwd", "phpsessid", "x-plex-token", "old_password", "new_password1", "new_password2":
+		return true
+	}
+	if strings.HasSuffix(name, "_signature") || strings.HasSuffix(name, "-signature") || oauthSecretQueryName(name) {
 		return true
 	}
 	for component := range strings.FieldsFuncSeq(name, func(r rune) bool { return r == '_' || r == '-' }) {
 		if component == "passwd" || component == "password" {
 			return true
 		}
+	}
+	return false
+}
+
+func oauthSecretQueryName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "oauth")
+	if !ok || rest == "" || !strings.ContainsRune("_-.", rune(rest[0])) {
+		return false
+	}
+	for component := range strings.FieldsFuncSeq(rest[1:], func(r rune) bool { return strings.ContainsRune("_-.", r) }) {
+		if component == "secret" {
+			return true
+		}
+	}
+	return false
+}
+
+// SensitiveEnvName reports whether an assignment name can carry credentials.
+func SensitiveEnvName(name string) bool {
+	if SensitiveQueryName(name) {
+		return true
+	}
+	for i := range len(name) {
+		c := name[i]
+		if c != '_' && (c|0x20 < 'a' || c|0x20 > 'z') && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	name = strings.ToLower(name)
+	switch name {
+	case "password_hint":
+		return false
+	case "sshpass", "pgpassword":
+		return true
+	}
+	previous := ""
+	for component := range strings.SplitSeq(name, "_") {
+		switch component {
+		case "secret", "password", "passwd", "pass", "pwd", "token":
+			return true
+		case "key":
+			switch previous {
+			case "api", "access", "private", "signing":
+				return true
+			}
+		}
+		previous = component
 	}
 	return false
 }

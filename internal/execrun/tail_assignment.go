@@ -40,7 +40,7 @@ func (a *tailAssignment) scan(p []byte) {
 				name = strings.TrimSuffix(name, "+")
 			}
 			// shortcut: withhold overlong field names rather than guessing.
-			a.credential = a.n > len(a.name) || signing.SensitiveQueryName(name)
+			a.credential = a.n > len(a.name) || signing.SensitiveEnvName(name)
 			a.sensitive = a.sensitive || a.credential
 			a.value = a.credential || a.declared
 			a.done = !a.value
