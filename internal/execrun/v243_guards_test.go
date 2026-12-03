@@ -21,7 +21,7 @@ func TestPassiveSignatureRedactsJSONAssertionActual(t *testing.T) {
 	}))
 	defer app.Close()
 	doc := tape.Tape{Version: 2, Target: app.URL, Assertions: []tape.Assertion{{Name: "mismatch", HTTPGet: "/", JSONEq: map[string]any{"actual": "ordinary"}}}}
-	results, err := tape.Run(t.Context(), doc, "")
+	results, _, err := tape.RunWithTLS(t.Context(), doc, "", "", false)
 	if err != nil || len(results) != 1 || len(results[0].Failures) != 1 || !strings.Contains(results[0].Failures[0], "REDACTED") || strings.Contains(results[0].Failures[0], digest) {
 		t.Error("tape test exposed a registered assertion value")
 	}

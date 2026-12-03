@@ -3,6 +3,7 @@ package tape
 import (
 	"compress/gzip"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -20,6 +21,14 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
 )
+
+func runStream(ctx context.Context, base string, s Stream, root ...*x509.CertPool) streamEvidence {
+	return runStreamWithTerminals(ctx, base, s, nil, root...)
+}
+
+func runStreamWithTerminals(ctx context.Context, base string, s Stream, extra []string, root ...*x509.CertPool) streamEvidence {
+	return runStreamWithAdmission(ctx, base, s, extra, "", nil, nil, false, nil, root...)
+}
 
 func TestV1RejectsV2KeysInConfigurationChanges(t *testing.T) {
 	for _, rule := range []string{
@@ -476,7 +485,7 @@ func TestProtocolClientsDoNotFollowRedirects(t *testing.T) {
 }
 
 func TestForwardH2CAbsoluteURLKeepsFaultsActive(t *testing.T) {
-	upstream := httptest.NewUnstartedServer(demo.New())
+	upstream := httptest.NewUnstartedServer(demo.NewWithSigning(nil))
 	upstream.Config.Protocols = demo.Protocols()
 	upstream.Start()
 	defer upstream.Close()

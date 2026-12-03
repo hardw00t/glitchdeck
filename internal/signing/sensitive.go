@@ -110,14 +110,6 @@ var retainedBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\
 var retainedQuotedString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
 var retainedMarkup = regexp.MustCompile(`<[A-Za-z/!?]`)
 
-// EmbeddedJSON identifies a decoded document that needs a recursive string scan.
-func EmbeddedJSON(text string) (string, bool) {
-	text = strings.TrimPrefix(text, "\ufeff")
-	trimmed := strings.TrimSpace(text)
-	return text, (strings.ContainsRune(text, '\\') ||
-		trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0]))) && json.Valid([]byte(text))
-}
-
 // RetainMatchingFrom carries observations that occur in retained configuration.
 func (s *Sensitive) RetainMatchingFrom(other *Sensitive, values []string) {
 	if other == nil || s == other {

@@ -18,6 +18,20 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/sse"
 )
 
+func scanBody(body string, encoded bool, encoding, contentType, transfer, field string, redact bool) (string, bool, error) {
+	budget := scanBudget{remaining: 64 << 20, httpBody: true}
+	return scanStoredExportBody(body, encoded, encoding, contentType, transfer, field, redact, &budget)
+}
+
+func scanBodyText(body, contentType, field string, redact bool) (string, bool, error) {
+	return scanBody(body, false, "", contentType, "", field, redact)
+}
+
+func scanText(s, field string, redact bool) (string, bool, error) {
+	budget := scanBudget{remaining: 64 << 20}
+	return scanTextDepth(s, field, redact, 0, &budget)
+}
+
 func TestScannerRepresentations(t *testing.T) {
 	secret := "sk-ant-" + strings.Repeat("z", 24)
 	cases := []struct{ name, contentType, encoding, body string }{
