@@ -291,7 +291,8 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	if !form {
 		text := strings.TrimLeft(preview, "\ufeff \t\r\n")
 		if declaredJSON || jsonLooking(text) {
-			if valid := json.Valid([]byte(text)); !valid && declaredJSON || valid && signing.HasJSONCredential(text, nil) {
+			budget := bodyPreviewLimit * 8
+			if valid := json.Valid([]byte(text)); !valid && declaredJSON || valid && (signing.HasJSONCredential(text, nil) || signing.GraphQLEnvelopeCredential(text, &budget)) {
 				return false
 			}
 		}

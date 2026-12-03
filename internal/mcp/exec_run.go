@@ -183,6 +183,9 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			defer destination.Close()
 			o.TapeDestination = destination
 			o.OmitRecordAllow = true
+			o.RecordSigningGuard = func(doc tape.Tape) (func(func() error) (bool, error), error) {
+				return s.guardExecRecording(initial.registry, doc)
+			}
 			// The standard HTTP transport can log raw unsolicited response bytes.
 			logger := log.Default()
 			previous := logger.Writer()
@@ -220,6 +223,33 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		result["\x00tapePublication"] = tapePublication{screen: screen, origin: initial.registry}
 		return result
 	}, nil, nil
+}
+
+func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape) (func(func() error) (bool, error), error) {
+	current := s.tapeRegistry()
+	_, originRevision := origin.State()
+	for _, registry := range []*signing.Sensitive{origin, current.registry} {
+		if registry.Active() {
+			if _, err := tape.PrepareExport(doc.WithSigningProtection(registry), false); err != nil {
+				return nil, err
+			}
+		}
+		if origin == current.registry {
+			break
+		}
+	}
+	return func(commit func() error) (bool, error) {
+		if origin == nil || origin == current.registry {
+			return s.withTapeRegistry(current, commit)
+		}
+		var published bool
+		_, err := origin.WithRevision(originRevision, func() error {
+			var err error
+			published, err = s.withTapeRegistry(current, commit)
+			return err
+		})
+		return published, err
+	}, nil
 }
 
 func execReplyContainsSigningMaterial(reply map[string]any, registries ...*signing.Sensitive) bool {

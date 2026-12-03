@@ -40,12 +40,12 @@ import (
 
 type Options struct {
 	Command              []string
-	TapePath             string
+	TapePath, TapeOut    string
 	Mode                 string
-	TapeOut              string
 	TapeDestination      *Destination
 	RedactSecrets        bool
 	OmitRecordAllow      bool
+	RecordSigningGuard   func(tape.Tape) (func(func() error) (bool, error), error)
 	Target               string
 	Listen               string
 	UI                   string
@@ -1346,6 +1346,7 @@ type tail struct {
 	clipped       bool
 	evictedAuth   tailAuth
 	evictedPEM    tailPEM
+	evictedJSON   tailJSON
 	evictedHeader *tailHeader
 }
 
@@ -1619,6 +1620,8 @@ func (t *tail) Write(p []byte) (int, error) {
 	if len(p) >= window {
 		t.evictedAuth.advance(t.b)
 		t.evictedPEM.advance(t.b)
+		t.evictedJSON.advance(t.b)
+		t.evictedJSON.advance(p[:len(p)-window])
 		t.evictedPEM.advance(p[:len(p)-window])
 		t.evictedAuth.advance(p[:len(p)-window])
 		if t.evictedHeader != nil {
@@ -1631,6 +1634,7 @@ func (t *tail) Write(p []byte) (int, error) {
 	if drop := len(t.b) + len(p) - window; drop > 0 {
 		t.evictedAuth.advance(t.b[:drop])
 		t.evictedPEM.advance(t.b[:drop])
+		t.evictedJSON.advance(t.b[:drop])
 		if t.evictedHeader != nil {
 			t.evictedHeader.advance(t.b[:drop])
 		}
@@ -1679,9 +1683,17 @@ func (t *tail) render(screenBearer bool) string {
 	if len(b) > t.limit {
 		b = b[len(b)-t.limit:]
 	}
+	offset := len(t.b) - len(b)
+	if screenBearer {
+		state := t.evictedJSON
+		state.advance(t.b[:offset])
+		var clipped bool
+		b, clipped = screenTailJSON(state, b)
+		t.clipped = t.clipped || clipped
+	}
 	if screenBearer && t.evictedHeader != nil {
 		h := *t.evictedHeader
-		h.advance(t.b[:len(t.b)-len(b)])
+		h.advance(t.b[:offset])
 		var clipped bool
 		b, clipped = screenHeaderLines(h, b)
 		t.clipped = t.clipped || clipped

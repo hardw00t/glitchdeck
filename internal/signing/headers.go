@@ -15,5 +15,6 @@ func explicitSensitiveHeader(name string) bool {
 		"x-hasura-access-key", "cf-access-jwt-assertion", "x-storage-pass":
 		return true
 	}
-	return false
+	scope, ok := strings.CutSuffix(strings.TrimSuffix(name, "-2"), "-meta-temp-url-key")
+	return ok && (scope == "x-account" || scope == "x-container")
 }

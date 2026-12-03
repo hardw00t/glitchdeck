@@ -397,17 +397,21 @@ func (s *Server) Serve() error {
 }
 
 func (s *Server) writeFenced(snapshot tapeRegistrySnapshot, data []byte) (bool, error) {
-	s.proxyMu.RLock()
-	defer s.proxyMu.RUnlock()
-	if s.proxyGeneration != snapshot.generation {
-		return false, nil
-	}
 	write := func() error {
 		n, err := s.out.Write(data)
 		if err == nil && n != len(data) {
 			err = io.ErrShortWrite
 		}
 		return err
+	}
+	return s.withTapeRegistry(snapshot, write)
+}
+
+func (s *Server) withTapeRegistry(snapshot tapeRegistrySnapshot, write func() error) (bool, error) {
+	s.proxyMu.RLock()
+	defer s.proxyMu.RUnlock()
+	if s.proxyGeneration != snapshot.generation {
+		return false, nil
 	}
 	if snapshot.registry == nil {
 		if s.p != nil {

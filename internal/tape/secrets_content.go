@@ -350,6 +350,12 @@ func checkJSONCredentialNames(body, field string, redact, generatedMarker bool, 
 	if !json.Valid([]byte(body)) {
 		return nil
 	}
+	if signing.GraphQLEnvelopeCredential(body, &budget.remaining) {
+		if budget.remaining < 0 {
+			return unsupportedBody(field)
+		}
+		return &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
 	allow := func(text string) bool {
 		if (budget.generatedMarkers || generatedMarker) && text == "REDACTED" {
 			return true
