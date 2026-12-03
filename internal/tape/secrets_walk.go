@@ -387,7 +387,7 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 				return v, false, err
 			}
 		}
-		if err := checkXMLCredentialAttributes(clean, path, budget); err != nil {
+		if err := checkXMLCredentials(clean, path, budget); err != nil {
 			return v, false, err
 		}
 		if c {

@@ -23,8 +23,9 @@ func URLHasCredential(raw string) bool {
 // FormURLHasCredential screens URL references, not arbitrary form text.
 func FormURLHasCredential(value string) bool {
 	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.Contains(value, "://") {
-		if redactTelegramPath(value) != value {
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.Contains(value, "://") ||
+		strings.ContainsAny(value, "/%") && strings.IndexFunc(value, unicode.IsSpace) < 0 && !strings.ContainsAny(value, "\"<>\\`{}|^") {
+		if redactTelegramPath(value, false) != value {
 			return true
 		}
 	}
@@ -75,11 +76,11 @@ func urlHasUserinfo(raw string) bool {
 
 func redactURL(raw string, depth int) string {
 	target, fragment, hasFragment := strings.Cut(raw, "#")
-	clean := redactQuery(target, depth)
+	clean := redactQuery(target, depth, false)
 	if !hasFragment {
 		return clean
 	}
-	cleanFragment := redactQuery(redactQueryParams(fragment, depth), depth)
+	cleanFragment := redactQuery(redactQueryParams(fragment, depth), depth, false)
 	if clean == target && cleanFragment == fragment {
 		return raw
 	}
@@ -88,12 +89,12 @@ func redactURL(raw string, depth int) string {
 
 // RedactQuery removes credential parameters from a wire request target's path and query without normalizing it.
 func RedactQuery(raw string) string {
-	return redactQuery(raw, nestedURLDepth)
+	return redactQuery(raw, nestedURLDepth, true)
 }
 
-func redactQuery(raw string, depth int) string {
+func redactQuery(raw string, depth int, requestTarget bool) string {
 	base, query, ok := strings.Cut(raw, "?")
-	path := redactTelegramPath(redactSessionPath(base))
+	path := redactTelegramPath(redactSessionPath(base), requestTarget)
 	if !ok {
 		return path
 	}
@@ -148,24 +149,43 @@ func redactSessionPath(target string) string {
 
 var telegramBotSegment = regexp.MustCompile(`^bot[0-9]+:[A-Za-z0-9_-]+$`)
 
-func redactTelegramPath(target string) string {
+func redactTelegramPath(target string, requestTarget bool) string {
 	if !strings.Contains(target, "bot") && !strings.ContainsRune(target, '%') {
 		return target
 	}
 	path, _, _ := strings.Cut(target, "#")
 	start := 0
 	if slash := strings.IndexByte(path, '/'); slash >= 0 && strings.HasPrefix(path[slash:], "//") &&
-		(slash == 0 || path[slash-1] == ':') {
+		(!requestTarget && slash == 0 || slash > 0 && path[slash-1] == ':') {
 		next := strings.IndexByte(path[slash+2:], '/')
 		if next < 0 {
 			return target
 		}
 		start = slash + 2 + next
 	}
+	pathStart := start
 	var clean strings.Builder
 	written := 0
 	for start < len(path) {
 		segment, _, _ := strings.Cut(path[start:], "/")
+		if strings.ContainsRune(segment, '%') {
+			if decoded, err := url.PathUnescape(segment); err == nil && strings.ContainsRune(decoded, '/') {
+				for {
+					part, rest, more := strings.Cut(decoded, "/")
+					part, _, _ = strings.Cut(part, ";")
+					if telegramBotSegment.MatchString(part) {
+						if path[pathStart] == '/' {
+							return path[:pathStart] + "/REDACTED"
+						}
+						return "REDACTED"
+					}
+					if !more {
+						break
+					}
+					decoded = rest
+				}
+			}
+		}
 		base, _, _ := strings.Cut(segment, ";")
 		if strings.HasPrefix(base, "bot") || strings.ContainsRune(base, '%') {
 			if decoded, err := url.PathUnescape(base); err == nil && telegramBotSegment.MatchString(decoded) {
@@ -216,7 +236,7 @@ func redactQueryParams(query string, depth int) string {
 }
 
 func sensitiveNestedURL(value string, depth int) bool {
-	if redactTelegramPath(value) != value {
+	if redactTelegramPath(value, false) != value {
 		return true
 	}
 	if !strings.ContainsAny(value, "?#%@") {
@@ -240,7 +260,7 @@ func sensitiveNestedURL(value string, depth int) bool {
 	if parsed.User != nil {
 		return true
 	}
-	if redactTelegramPath(decoded) != decoded {
+	if redactTelegramPath(decoded, false) != decoded {
 		return true
 	}
 	if !strings.ContainsAny(decoded, "?#;") {

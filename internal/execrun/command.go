@@ -60,6 +60,53 @@ func niceCommandIndex(args []string, start int) int {
 	return len(args)
 }
 
+func redisQuotedAuth(arg string) bool {
+	arg = strings.Trim(arg, " \t\r\n\v\f")
+	open := strings.IndexAny(arg, `"'`)
+	if open < 0 {
+		return strings.EqualFold(arg, "AUTH")
+	}
+	quote := arg[open]
+	if open > len("AUTH") || len(arg) < open+2 || arg[len(arg)-1] != quote {
+		return false
+	}
+	var decoded [len("AUTH")]byte
+	n := copy(decoded[:], arg[:open])
+	for i := open + 1; i < len(arg)-1; i++ {
+		c := arg[i]
+		if c == '\\' && quote == '"' {
+			i++
+			if i >= len(arg)-1 {
+				return false
+			}
+			c = arg[i]
+			if c == 'x' && i+2 < len(arg)-1 {
+				if v, err := strconv.ParseUint(arg[i+1:i+3], 16, 8); err == nil {
+					c = byte(v)
+					i += 2
+				}
+			} else if strings.ContainsRune("nrtba", rune(c)) {
+				return false
+			}
+		} else if c == quote {
+			return false
+		}
+		if n == len(decoded) {
+			return false
+		}
+		decoded[n] = c
+		n++
+	}
+	return n == len(decoded) && strings.EqualFold(string(decoded[:]), "AUTH")
+}
+
+func redactRedisAuth(args, report []string, quoted bool) {
+	if (len(args) == 2 || len(args) == 3) &&
+		(strings.EqualFold(args[0], "AUTH") || quoted && redisQuotedAuth(args[0])) {
+		report[len(args)-1] = "[redacted]"
+	}
+}
+
 func redactClientOperands(program string, args, report []string) {
 	var flags [2]string
 	switch program {
@@ -93,16 +140,27 @@ func redactClientOperands(program string, args, report []string) {
 	default:
 		return
 	}
-	redisCluster := false
+	redisCluster, redisClusterCall := false, false
+	quotedInput := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if redisClusterCall && !strings.HasPrefix(arg, "-") {
+			first, end := i+1, i+1 // Skip the cluster node operand.
+			for end < len(args) && !strings.HasPrefix(args[end], "-") {
+				end++
+			}
+			redactRedisAuth(args[first:end], report[first:end], quotedInput)
+			redisClusterCall = false
+			i = end - 1
+			continue
+		}
 		if arg == "--" && program != "wget" || program == "redis-cli" && !redisCluster && !strings.HasPrefix(arg, "-") {
 			auth := i
 			if arg == "--" {
 				auth++
 			}
-			if program == "redis-cli" && auth < len(args) && strings.EqualFold(args[auth], "AUTH") && (len(args)-auth == 2 || len(args)-auth == 3) {
-				report[len(report)-1] = "[redacted]"
+			if program == "redis-cli" {
+				redactRedisAuth(args[auth:], report[auth:], quotedInput)
 			}
 			break
 		}
@@ -129,8 +187,11 @@ func redactClientOperands(program string, args, report []string) {
 				}
 			case "redis-cli":
 				switch arg {
+				case "--quoted-input":
+					quotedInput = true
 				case "--cluster":
 					redisCluster = true
+					redisClusterCall = i+1 < len(args) && strings.EqualFold(args[i+1], "call")
 					i++
 				case "-h", "-p", "-t", "-s", "-u", "-r", "-i", "-n", "-d", "-D", "-X", "--user",
 					"--sni", "--cacert", "--cacertdir", "--cert", "--key", "--tls-ciphers", "--tls-ciphersuites",

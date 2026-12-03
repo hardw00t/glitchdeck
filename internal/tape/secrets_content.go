@@ -613,7 +613,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				var scriptText strings.Builder
 				scriptDepth := 0
 				textareaDepth := 0
-				passwordDepth := 0
+				var password xmlCredentialText
 				seenRoot := false
 				for {
 					token, err := d.Token()
@@ -667,8 +667,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						if budget.httpBody && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
-						if passwordDepth == 0 && budget.httpBody && !mode.visible && mode.separator == "" && xmlCredentialElement(token) {
-							passwordDepth = depth + 1
+						if (budget.httpBody || budget.recordedMessage) && !mode.visible && mode.separator == "" {
+							password.start(token, depth+1)
 						}
 						if mode.visible && depth == 0 && seenRoot {
 							return "", nil
@@ -687,9 +687,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 							}
 						}
 					case xml.EndElement:
-						if passwordDepth == depth {
-							passwordDepth = 0
-						}
+						password.end(depth)
 						if textareaDepth == depth {
 							textareaDepth = 0
 						}
@@ -704,7 +702,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						}
 						depth--
 					case xml.CharData:
-						if (textareaDepth != 0 || passwordDepth != 0) && len(token) != 0 {
+						if textareaDepth != 0 && len(token) != 0 || password.populated(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
 						if scriptDepth != 0 {
@@ -1107,7 +1105,38 @@ func hasXMLCredentialAttribute(element xml.StartElement) bool {
 	return false
 }
 
-func checkXMLCredentialAttributes(body, field string, budget *scanBudget) error {
+type xmlCredentialText int
+
+func (p *xmlCredentialText) start(element xml.StartElement, depth int) {
+	if *p == 0 && xmlCredentialElement(element) {
+		*p = xmlCredentialText(depth)
+	}
+}
+
+func (p *xmlCredentialText) end(depth int) {
+	if *p == xmlCredentialText(depth) {
+		*p = 0
+	}
+}
+
+func (p xmlCredentialText) populated(text xml.CharData) bool {
+	return p != 0 && len(text) != 0
+}
+
+type xmlCredentialAttributeReader struct {
+	*xml.Decoder
+	field string
+}
+
+func (r xmlCredentialAttributeReader) Token() (xml.Token, error) {
+	token, err := r.RawToken()
+	if element, ok := token.(xml.StartElement); ok && hasXMLCredentialAttribute(element) {
+		return nil, &ExportBlockedError{Kind: "credential_form", Field: r.field}
+	}
+	return token, err
+}
+
+func checkXMLCredentials(body, field string, budget *scanBudget) error {
 	if !looksLikeXML(body) {
 		return nil
 	}
@@ -1116,16 +1145,47 @@ func checkXMLCredentialAttributes(body, field string, budget *scanBudget) error 
 	}
 	budget.remaining -= len(body)
 	d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(body, "\ufeff")))
-	// Inspect attribute names without expanding entities or requiring a complete document.
+	// Keep screening XML fragments without expanding custom entities.
 	d.Strict = false
 	d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	raw := xmlCredentialAttributeReader{d, field}
+	namespaceAware := budget.recordedMessage
+	next := raw.Token
+	if namespaceAware {
+		resolved := xml.NewTokenDecoder(raw)
+		resolved.Strict = false
+		next = resolved.Token
+	}
+	var password xmlCredentialText
+	depth := 0
 	for {
-		token, err := d.RawToken()
+		token, err := next()
 		if err != nil {
+			if blocked, ok := err.(*ExportBlockedError); ok {
+				return blocked
+			}
+			if namespaceAware && err != io.EOF {
+				// Preserve attribute screening past an unmatched end tag.
+				namespaceAware = false
+				next = raw.Token
+				password = 0
+				continue
+			}
 			return nil
 		}
-		if element, ok := token.(xml.StartElement); ok && hasXMLCredentialAttribute(element) {
-			return &ExportBlockedError{Kind: "credential_form", Field: field}
+		switch token := token.(type) {
+		case xml.StartElement:
+			depth++
+			if namespaceAware {
+				password.start(token, depth)
+			}
+		case xml.EndElement:
+			password.end(depth)
+			depth--
+		case xml.CharData:
+			if password.populated(token) {
+				return &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
 		}
 	}
 }

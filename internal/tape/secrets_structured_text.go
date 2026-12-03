@@ -20,7 +20,7 @@ func checkStructuredTextCredentials(media, text, field string, budget *scanBudge
 	budget.remaining -= len(text)
 	var credential, complete bool
 	if graphql {
-		credential, complete = graphqlCredential(strings.TrimPrefix(text, "\ufeff"))
+		credential, complete = graphqlCredential(strings.TrimPrefix(text, "\ufeff"), budget)
 	} else {
 		credential, complete = yamlCredential(text, budget)
 	}
@@ -33,29 +33,86 @@ func checkStructuredTextCredentials(media, text, field string, budget *scanBudge
 	return nil
 }
 
-func graphqlCredential(text string) (credential, complete bool) {
-	// Keep variable references separate from inline values and variable defaults.
+func graphqlCredential(text string, budget *scanBudget) (credential, complete bool) {
 	const used, defaulted = 1, 2
-	var variables map[string]uint8
-	note := func(name string, flag uint8) bool {
-		if variables == nil {
-			variables = make(map[string]uint8)
-		}
-		variables[name] |= flag
-		return variables[name] == used|defaulted
+	type scope struct {
+		variables map[string]uint8
+		spreads   []string
 	}
+	var operations []*scope
+	fragments := make(map[string]*scope)
+	var current *scope
+	var fragmentHeader bool
+	spread := false
 	parens, braces := 0, 0
+	note := func(name string, flag uint8) bool {
+		if current == nil {
+			return false
+		}
+		if current.variables == nil {
+			current.variables = make(map[string]uint8)
+		}
+		current.variables[name] |= flag
+		return current.variables[name] == used|defaulted
+	}
+	finish := func() (bool, bool) {
+		if parens != 0 || braces != 0 || fragmentHeader || spread {
+			return false, false
+		}
+		for _, operation := range operations {
+			if len(operation.spreads) == 0 {
+				continue
+			}
+			visiting := make(map[string]bool)
+			visited := make(map[string]bool)
+			var visit func(string) (bool, bool)
+			visit = func(name string) (bool, bool) {
+				fragment, ok := fragments[name]
+				if !ok || visiting[name] {
+					return false, false
+				}
+				if visited[name] {
+					return false, true
+				}
+				cost := 1 + len(fragment.variables) + len(fragment.spreads)
+				if cost > budget.remaining {
+					return false, false
+				}
+				budget.remaining -= cost
+				visiting[name] = true
+				for variable, flags := range fragment.variables {
+					if flags&used != 0 && operation.variables[variable]&defaulted != 0 {
+						return true, true
+					}
+				}
+				for _, child := range fragment.spreads {
+					if found, ok := visit(child); found || !ok {
+						return found, ok
+					}
+				}
+				delete(visiting, name)
+				visited[name] = true
+				return false, true
+			}
+			for _, name := range operation.spreads {
+				if found, ok := visit(name); found || !ok {
+					return found, ok
+				}
+			}
+		}
+		return false, true
+	}
 	var previous, variableName, variableType string
 	var name, value, reference bool
 	for {
 		text = strings.TrimLeft(text, " \t\r\n,\ufeff")
 		if text == "" {
-			return false, parens == 0
+			return finish()
 		}
 		if text[0] == '#' {
 			end := strings.IndexAny(text, "\r\n")
 			if end < 0 {
-				return false, parens == 0
+				return finish()
 			}
 			text = text[end:]
 			continue
@@ -68,6 +125,9 @@ func graphqlCredential(text string) (credential, complete bool) {
 				return false, false
 			}
 		} else {
+			if strings.HasPrefix(text, "...") {
+				token = text[:3]
+			}
 			if graphqlNameByte(text[0]) {
 				end := 1
 				for end < len(text) && (graphqlNameByte(text[end]) || text[end] >= '0' && text[end] <= '9') {
@@ -76,6 +136,38 @@ func graphqlCredential(text string) (credential, complete bool) {
 				token = text[:end]
 			}
 			text = text[len(token):]
+		}
+		if braces == 0 && parens == 0 {
+			switch {
+			case fragmentHeader:
+				if !graphqlNameByte(token[0]) || fragments[token] != nil {
+					return false, false
+				}
+				fragmentHeader = false
+				current = &scope{}
+				fragments[token] = current
+			case current == nil && token == "fragment":
+				fragmentHeader = true
+			case current == nil && (token == "query" || token == "mutation" || token == "subscription"):
+				current = &scope{}
+				operations = append(operations, current)
+			case token == "{" && current == nil:
+				current = &scope{}
+				operations = append(operations, current)
+			}
+		}
+		if spread {
+			switch {
+			case token == "on", token == "@", token == "{":
+			case graphqlNameByte(token[0]):
+				current.spreads = append(current.spreads, token)
+			default:
+				return false, false
+			}
+		}
+		spread = token == "..."
+		if spread && (current == nil || braces == 0) {
+			return false, false
 		}
 		if value && token != "$" && token != "null" ||
 			reference && graphqlNameByte(token[0]) && note(token, used) ||
@@ -87,8 +179,11 @@ func graphqlCredential(text string) (credential, complete bool) {
 			braces++
 		case "}":
 			braces--
+			if braces < 0 {
+				return false, false
+			}
 			if braces == 0 && parens == 0 {
-				variables = nil
+				current = nil
 			}
 		case "(":
 			parens++
@@ -158,6 +253,7 @@ type yamlScalar struct {
 
 // Inspect source mapping keys without expanding aliases or constructing a YAML graph.
 func yamlCredential(text string, budget *scanBudget) (credential, complete bool) {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	var key yamlScalar
 	var anchor, tag string
 	var aliases map[string]yamlScalar
@@ -181,11 +277,21 @@ func yamlCredential(text string, budget *scanBudget) (credential, complete bool)
 				}
 				if value.text == "\n" {
 					indent := yamlIndent(original, len(original)-len(before))
-					next := strings.TrimLeft(after, " \t\r\n")
+					next := after
+					for next != "" {
+						line, rest, _ := strings.Cut(next, "\n")
+						trimmed := strings.TrimLeft(line, " \t")
+						if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+							break
+						}
+						next = rest
+					}
 					line, _, _ := strings.Cut(next, "\n")
 					value.text = ""
-					offset := len(original) - len(next)
-					if line != "" && yamlIndent(original, offset) > indent {
+					trimmed := strings.TrimLeft(line, " \t")
+					nextIndent := len(line) - len(trimmed)
+					if trimmed != "" && (nextIndent > indent ||
+						nextIndent == indent && yamlSequenceEntry(trimmed)) {
 						value.text = "{"
 					}
 				}
@@ -259,7 +365,7 @@ func nextYAMLScalar(text string) (yamlScalar, string, bool) {
 		}
 		return yamlScalar{}, "", true
 	}
-	if strings.ContainsRune("{}[],:\n", rune(text[0])) || (text[0] == '-' || text[0] == '?') && len(text) > 1 && text[1] == ' ' {
+	if strings.ContainsRune("{}[],:\n", rune(text[0])) || yamlSequenceEntry(text) || strings.HasPrefix(text, "? ") {
 		return yamlScalar{text: text[:1]}, text[1:], true
 	}
 	if text[0] == '"' || text[0] == '\'' {
@@ -305,9 +411,26 @@ func nextYAMLScalar(text string) (yamlScalar, string, bool) {
 	return yamlScalar{text: strings.TrimSpace(text[:end])}, text[end:], true
 }
 
+func yamlSequenceEntry(text string) bool {
+	return text != "" && text[0] == '-' && (len(text) == 1 || strings.ContainsRune(" \t\n", rune(text[1])))
+}
+
 func yamlIndent(text string, offset int) int {
-	line := text[strings.LastIndexByte(text[:offset], '\n')+1:]
-	return len(line) - len(strings.TrimLeft(line, " \t"))
+	start := strings.LastIndexByte(text[:offset], '\n') + 1
+	line := text[start:]
+	contentIndent := func(col int) int {
+		return len(line) - len(strings.TrimLeft(line[col:], " \t"))
+	}
+	tokenCol := contentIndent(offset - start)
+	col := contentIndent(0)
+	for yamlSequenceEntry(line[col:]) {
+		next := contentIndent(col + 1)
+		if next >= tokenCol {
+			break
+		}
+		col = next
+	}
+	return col
 }
 
 func skipYAMLBlock(rest string, indent int) string {

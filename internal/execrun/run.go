@@ -1548,6 +1548,10 @@ func (h *tailHeader) finishLine() bool {
 			prefix = rest
 		}
 	}
+	if bytes.HasPrefix(prefix, []byte("< ")) || bytes.HasPrefix(prefix, []byte("> ")) {
+		prefix = prefix[2:]
+		folded = folded || h.continuation && len(prefix) > 0 && (prefix[0] == ' ' || prefix[0] == '\t')
+	}
 	trace := bytes.HasPrefix(prefix, []byte("<= Recv header,")) || bytes.HasPrefix(prefix, []byte("=> Send header,"))
 	continuation := false
 	if offset, _, ok := bytes.Cut(prefix, []byte(": ")); ok && len(offset) >= 4 && len(offset) <= 16 {

@@ -145,7 +145,7 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 						return err
 					}
 					if b.httpBody || b.recordedMessage {
-						if err := checkXMLCredentialAttributes(decoded, field, b); err != nil {
+						if err := checkXMLCredentials(decoded, field, b); err != nil {
 							return err
 						}
 					}
