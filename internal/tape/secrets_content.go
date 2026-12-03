@@ -484,8 +484,16 @@ func xmlCredentialElement(element xml.StartElement) bool {
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
-	if budget.partialBody && partialJSONBody(media, body) {
+	if budget.partialBody && partialJSONMedia(media) {
 		return "", false, unsupportedBody(field)
+	}
+	if budget.partialBody && media == "" {
+		// Keep existing whole-body replacement errors, but never publish the range bytes.
+		defer func() {
+			if err == nil {
+				out, changed, err = "", false, unsupportedBody(field)
+			}
+		}()
 	}
 	if budget.polling && class.kind == exportCleanText {
 		if err := checkPollingPackets(body, field, budget); err != nil {
@@ -1105,12 +1113,10 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	return clean, c || body != class.text, nil
 }
 
-func partialJSONBody(media, body string) bool {
+func partialJSONMedia(media string) bool {
 	switch media {
 	case "application/json", "application/json-seq", "application/x-ndjson", "text/x-ndjson", "application/jsonl", "application/x-jsonlines":
 		return true
-	case "":
-		return json.Valid([]byte(strings.TrimPrefix(body, "\ufeff")))
 	default:
 		return strings.HasSuffix(media, "+json")
 	}

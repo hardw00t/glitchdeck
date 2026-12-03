@@ -124,8 +124,27 @@ func clientCredentialOperand(arg string, flags [2]string) (separate, attached bo
 	return false, len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0])
 }
 
-func sshpassCommandIndex(args, report []string, start int) int {
-	for i := start; i < len(args); i++ {
+func httpieAuthOperand(arg string) (separate, attached bool) {
+	if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+		// Only operand-free options can precede -a in a cluster.
+		arg = strings.TrimLeft(arg[1:], "jfxhmbvSdcqFI")
+		if operand, ok := strings.CutPrefix(arg, "a"); ok {
+			return operand == "", operand != ""
+		}
+	}
+	return false, false
+}
+
+func redactEnvAssignment(args, report []string, name string) {
+	for i, arg := range args {
+		if key, _, ok := strings.Cut(arg, "="); ok && key == name {
+			report[i] = "[redacted]"
+		}
+	}
+}
+
+func sshpassCommandIndex(args, report []string, wrapper int) int {
+	for i := wrapper + 1; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == "--":
@@ -135,6 +154,11 @@ func sshpassCommandIndex(args, report []string, start int) int {
 		}
 		short := strings.TrimLeft(arg[1:], "v")
 		if suffix, ok := strings.CutPrefix(short, "e"); ok {
+			name := suffix
+			if name == "" {
+				name = "SSHPASS"
+			}
+			redactEnvAssignment(args[:wrapper], report[:wrapper], name)
 			if legacy := strings.TrimLeft(suffix, "ev"); legacy != "" && strings.ContainsRune("pdfP", rune(legacy[0])) {
 				// Older sshpass treats the suffix as flags; newer versions accept an environment name.
 				for j := i; j < len(report); j++ {
@@ -213,6 +237,9 @@ func redactClientOperands(program string, args, report []string) {
 		}
 		name, _, attached := strings.Cut(arg, "=")
 		separate, credentialAttached := clientCredentialOperand(arg, flags)
+		if (program == "http" || program == "https") && !separate && !credentialAttached {
+			separate, credentialAttached = httpieAuthOperand(arg)
+		}
 		if program == "wget" && len(name) > 2 && (strings.HasPrefix(flags[0], name) || strings.HasPrefix(flags[1], name)) ||
 			program == "redis-cli" && name == "--cluster-from-pass" {
 			separate, credentialAttached = !attached, attached
@@ -281,7 +308,7 @@ wrappers:
 	for programIndex < len(command) {
 		switch strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe") {
 		case "sshpass":
-			programIndex = sshpassCommandIndex(command, out, programIndex+1)
+			programIndex = sshpassCommandIndex(command, out, programIndex)
 			curlAfter = programIndex
 			continue
 		case "nice":

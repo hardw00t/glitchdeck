@@ -199,6 +199,10 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 				budget.polling = strings.EqualFold(v.FieldByName("Method").String(), "POST") && signing.IsEngineIOPolling(target)
 			}
 			partial := cassette && v.FieldByName("Status").Int() == 206
+			if partial && budget.protectSigning && encoding == "" && value == "REDACTED" && v.FieldByName("Truncated").Bool() {
+				// The recorder has already replaced the clipped body with a literal marker.
+				partial = false
+			}
 			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, partial, field+".body", redact, budget)
 			budget.polling = false
 			if redact && replaceUnscannable(err) {

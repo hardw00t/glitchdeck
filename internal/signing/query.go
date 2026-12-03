@@ -302,15 +302,26 @@ func sensitiveQueryName(name string, dotted bool) bool {
 }
 
 func sensitiveDottedQueryName(name string) bool {
-	if oauthSecretQueryName(strings.ToLower(name)) {
-		return true
-	}
-	for component := range strings.SplitSeq(name, ".") {
+	name = strings.ToLower(name)
+	checkOAuth := true
+	for {
+		component, suffix, dotted := strings.Cut(name, ".")
+		if checkOAuth {
+			oauth, secret := oauthSecretQueryName(name)
+			if secret {
+				return true
+			}
+			// A later OAuth suffix cannot contain secret components absent from this one.
+			checkOAuth = !oauth
+		}
 		if sensitiveQueryComponent(component) {
 			return true
 		}
+		if !dotted {
+			return false
+		}
+		name = suffix
 	}
-	return false
 }
 
 func sensitiveQueryComponent(name string) bool {
@@ -323,7 +334,8 @@ func sensitiveQueryComponent(name string) bool {
 		"passwd", "pwd", "phpsessid", "x-plex-token", "old_password", "new_password1", "new_password2":
 		return true
 	}
-	if strings.HasSuffix(name, "_signature") || strings.HasSuffix(name, "-signature") || oauthSecretQueryName(name) {
+	_, oauthSecret := oauthSecretQueryName(name)
+	if strings.HasSuffix(name, "_signature") || strings.HasSuffix(name, "-signature") || oauthSecret {
 		return true
 	}
 	for component := range strings.FieldsFuncSeq(name, func(r rune) bool { return r == '_' || r == '-' }) {
@@ -334,17 +346,17 @@ func sensitiveQueryComponent(name string) bool {
 	return false
 }
 
-func oauthSecretQueryName(name string) bool {
+func oauthSecretQueryName(name string) (oauth, secret bool) {
 	rest, ok := strings.CutPrefix(name, "oauth")
 	if !ok || rest == "" || !strings.ContainsRune("_-.", rune(rest[0])) {
-		return false
+		return false, false
 	}
 	for component := range strings.FieldsFuncSeq(rest[1:], func(r rune) bool { return strings.ContainsRune("_-.", r) }) {
 		if component == "secret" {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return true, false
 }
 
 // SensitiveEnvName reports whether an assignment name can carry credentials.
@@ -372,7 +384,7 @@ func SensitiveEnvName(name string) bool {
 			return true
 		case "key":
 			switch previous {
-			case "api", "access", "private", "signing":
+			case "api", "access", "private", "signing", "storage":
 				return true
 			}
 		}

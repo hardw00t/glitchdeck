@@ -138,7 +138,12 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					return unsupportedBody(field)
 				}
 				b.remaining -= len(decoded)
-				if utf8.ValidString(decoded) {
+				validUTF8 := utf8.ValidString(decoded)
+				if (b.httpBody || b.recordedMessage) && looksLikeXML(decoded) &&
+					(!validUTF8 || !allowedXMLDeclarations(decoded, nil)) {
+					return unsupportedBody(field)
+				}
+				if validUTF8 {
 					if _, _, err := scanTextDepth(decoded, field, false, depth+1, b); err != nil {
 						return err
 					}
