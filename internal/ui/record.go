@@ -266,8 +266,7 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			e.bytes += len(k) + len(headers[k])
 			r.bytes += len(k) + len(headers[k])
 		}
-		if e.cassette.Request.Method == http.MethodPost && e.cassette.Request.Path == "/api/session" &&
-			res.Status >= http.StatusOK && res.Status < http.StatusMultipleChoices {
+		if res.WithholdSessionBody && res.Status >= http.StatusOK && res.Status < http.StatusMultipleChoices {
 			// vCenter returns the session credential as the entire response body.
 			res.Body = nil
 		}

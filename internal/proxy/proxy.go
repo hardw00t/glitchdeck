@@ -75,6 +75,7 @@ type ResponseRecord struct {
 	TrailersOnly           bool // Truncation indicates omitted trailers, not clipped body bytes.
 	Intentional            bool
 	FilteredRepresentation bool
+	WithholdSessionBody    bool
 	UnscannableEncoding    bool
 }
 
@@ -1441,6 +1442,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no upstream target", status)
 		return
 	}
+	responseRecord.WithholdSessionBody = q.Method == http.MethodPost && q.URL.Path == "/api/session"
 	if kind == "sse-glitch" {
 		q.Header.Del("Accept-Encoding")
 		if fault.String(params, "action", "") == "inject_error" && fault.String(params, "provider", "auto") == "auto" {

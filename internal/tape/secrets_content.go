@@ -624,7 +624,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
-						if budget.httpBody && !mode.visible && mode.separator == "" && hasXMLCredentialAttribute(token) {
+						if (budget.httpBody || budget.recordedMessage) && !mode.visible && mode.separator == "" && hasXMLCredentialAttribute(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
 						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") {
@@ -1099,9 +1099,32 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 
 func hasXMLCredentialAttribute(element xml.StartElement) bool {
 	for _, attr := range element.Attr {
-		if attr.Value != "" && attr.Name.Space != "xmlns" && signing.SensitiveQueryName(attr.Name.Local) {
+		if attr.Value != "" && attr.Name.Space != "xmlns" && signing.SensitiveJSONMember(attr.Name.Local, attr.Value) {
 			return true
 		}
 	}
 	return false
+}
+
+func checkXMLCredentialAttributes(body, field string, budget *scanBudget) error {
+	if !looksLikeXML(body) {
+		return nil
+	}
+	if len(body) > budget.remaining {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= len(body)
+	d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(body, "\ufeff")))
+	// Inspect attribute names without expanding entities or requiring a complete document.
+	d.Strict = false
+	d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	for {
+		token, err := d.RawToken()
+		if err != nil {
+			return nil
+		}
+		if element, ok := token.(xml.StartElement); ok && hasXMLCredentialAttribute(element) {
+			return &ExportBlockedError{Kind: "credential_form", Field: field}
+		}
+	}
 }

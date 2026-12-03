@@ -1719,6 +1719,8 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 				present = false
 				break
 			}
+			keyType, _ := m["kty"].(string)
+			sensitiveMember = sensitiveMember || signing.SensitiveJWKMember(keyType, part)
 			got, present = m[part]
 			if !present {
 				break

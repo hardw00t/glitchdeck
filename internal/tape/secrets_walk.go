@@ -387,6 +387,9 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 				return v, false, err
 			}
 		}
+		if err := checkXMLCredentialAttributes(clean, path, budget); err != nil {
+			return v, false, err
+		}
 		if c {
 			if !changed {
 				out = reflect.MakeSlice(v.Type(), v.Len(), v.Len())
@@ -407,21 +410,27 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 	if redact {
 		out = reflect.MakeMapWithSize(v.Type(), v.Len())
 	}
+	assertionPath := strings.HasPrefix(field, "$.assertions[") && strings.HasSuffix(field, "].json_eq")
+	nestedAssertion := strings.HasPrefix(field, "$.assertions[") && strings.Contains(field, "].json_eq[")
+	var keyType string
 	storedBody := false
 	for iter := v.MapRange(); iter.Next(); {
-		if strings.EqualFold(exportMapString(iter.Key()), "body_encoding") &&
-			strings.EqualFold(strings.TrimSpace(exportMapString(iter.Value())), "base64") {
+		name := exportMapString(iter.Key())
+		if nestedAssertion && name == "kty" {
+			keyType = exportMapString(iter.Value())
+		}
+		if strings.EqualFold(name, "body_encoding") && strings.EqualFold(strings.TrimSpace(exportMapString(iter.Value())), "base64") {
 			storedBody = true
-			break
+			if !nestedAssertion {
+				break
+			}
 		}
 	}
 	iter := v.MapRange()
-	assertionPath := strings.HasPrefix(field, "$.assertions[") && strings.HasSuffix(field, "].json_eq")
-	assertionValue := assertionPath || strings.HasPrefix(field, "$.assertions[") && strings.Contains(field, "].json_eq[")
 	for iter.Next() {
 		key, value := iter.Key(), iter.Value()
 		name := exportMapString(key)
-		if assertionValue && credentialAssertionValue(name, value, assertionPath) {
+		if signing.SensitiveJWKMember(keyType, name) || (assertionPath || nestedAssertion) && credentialAssertionValue(name, value, assertionPath) {
 			return v, false, &ExportBlockedError{Kind: "credential_form", Field: field}
 		}
 		if omitBodyHeaders {

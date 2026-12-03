@@ -144,6 +144,11 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					if err := checkJSONCredentialNames(decoded, field, false, false, b); err != nil {
 						return err
 					}
+					if b.httpBody || b.recordedMessage {
+						if err := checkXMLCredentialAttributes(decoded, field, b); err != nil {
+							return err
+						}
+					}
 					if b.httpBody {
 						if strings.ContainsRune(decoded, '<') {
 							previousDepth := b.minDepth

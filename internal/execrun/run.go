@@ -1490,15 +1490,20 @@ func (a *tailAuth) advance(p []byte) {
 	}
 }
 
-// Keep the field name and sensitivity of the line crossing the eviction boundary.
+// Keep header and trace state across the stderr tail's eviction boundary.
 type tailHeader struct {
-	name      [128]byte
-	n         int
-	spaced    bool
-	sensitive bool
+	name         [128]byte
+	n            int
+	spaced       bool
+	sensitive    bool
+	trace        bool
+	continuation bool
+	prefix       [80]byte
+	prefixLen    int
 }
 
 func (h *tailHeader) scan(p []byte) {
+	h.prefixLen += copy(h.prefix[h.prefixLen:], p)
 	if h.sensitive {
 		return
 	}
@@ -1528,12 +1533,40 @@ func (h *tailHeader) scan(p []byte) {
 	}
 }
 
-func (h *tailHeader) advance(p []byte) {
-	if i := bytes.LastIndexByte(p, '\n'); i >= 0 {
-		*h = tailHeader{}
-		p = p[i+1:]
+func (h *tailHeader) finishLine() bool {
+	prefix := bytes.TrimLeft(h.prefix[:h.prefixLen], " \t")
+	if len(prefix) >= 16 && prefix[2] == ':' && prefix[5] == ':' && prefix[8] == '.' {
+		_, prefix, _ = bytes.Cut(prefix, []byte(" "))
+		prefix = bytes.TrimLeft(prefix, " \t")
 	}
-	h.scan(p)
+	if len(prefix) != 0 && prefix[0] == '[' {
+		if _, rest, ok := bytes.Cut(prefix, []byte("] ")); ok {
+			prefix = rest
+		}
+	}
+	trace := bytes.HasPrefix(prefix, []byte("<= Recv header,")) || bytes.HasPrefix(prefix, []byte("=> Send header,"))
+	continuation := false
+	if offset, _, ok := bytes.Cut(prefix, []byte(": ")); ok && len(offset) >= 4 && len(offset) <= 16 {
+		if n, err := strconv.ParseUint(string(offset), 16, 64); err == nil {
+			trace = h.trace
+			continuation = h.sensitive || n != 0 && h.continuation
+		}
+	}
+	sensitive := h.sensitive || trace || continuation
+	*h = tailHeader{trace: trace, continuation: continuation}
+	return sensitive
+}
+
+func (h *tailHeader) advance(p []byte) {
+	for len(p) != 0 {
+		line, rest, found := bytes.Cut(p, []byte{'\n'})
+		h.scan(line)
+		if !found {
+			return
+		}
+		h.finishLine()
+		p = rest
+	}
 }
 
 func (t *tail) screenStderr(b []byte) []byte {
@@ -1544,12 +1577,11 @@ func (t *tail) screenStderr(b []byte) []byte {
 	for len(b) != 0 {
 		line, rest, _ := bytes.Cut(b, []byte{'\n'})
 		h.scan(line)
-		if h.sensitive {
+		if h.finishLine() {
 			screened = append(screened, keep[:len(keep)-len(b)]...)
 			keep = rest
 			t.clipped = true
 		}
-		h = tailHeader{}
 		b = rest
 	}
 	if screened == nil {

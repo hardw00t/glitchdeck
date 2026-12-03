@@ -26,6 +26,38 @@ func SensitiveJSONMember(name string, value any) bool {
 	return kind < reflect.Int || kind > reflect.Float64
 }
 
+const (
+	jwkPrivateAny = 1 << iota
+	jwkPrivateAKP
+)
+
+func jwkKeyKinds(keyType string) int {
+	switch keyType {
+	case "":
+		return 0
+	case "AKP":
+		return jwkPrivateAny | jwkPrivateAKP
+	default:
+		return jwkPrivateAny
+	}
+}
+
+func jwkPrivateKinds(name string) int {
+	switch name {
+	case "k", "d", "p", "q", "dp", "dq", "qi", "oth":
+		return jwkPrivateAny
+	case "priv":
+		return jwkPrivateAKP
+	default:
+		return 0
+	}
+}
+
+// SensitiveJWKMember reports whether a member is private for the containing object's kty.
+func SensitiveJWKMember(keyType, name string) bool {
+	return jwkKeyKinds(keyType)&jwkPrivateKinds(name) != 0
+}
+
 // HasJSONCredential reports nonempty credential-named members and private JWKs in valid JSON.
 // The caller must validate and bound body before calling it.
 func HasJSONCredential(body string, allow func(string) bool) bool {
@@ -43,7 +75,7 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 		if !composite {
 			return false
 		}
-		var jwk, private bool
+		var keyKinds, privateKinds int
 		for d.More() {
 			member := ""
 			if delim == '{' {
@@ -57,15 +89,13 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 			if err != nil || walk(member, child) {
 				return true
 			}
-			switch member {
-			case "kty":
-				if keyType, ok := child.(string); ok && keyType != "" {
-					jwk = true
-				}
-			case "k", "d", "p", "q", "dp", "dq", "qi", "oth":
-				private = true
+			if member == "kty" {
+				keyType, _ := child.(string)
+				keyKinds |= jwkKeyKinds(keyType)
+			} else {
+				privateKinds |= jwkPrivateKinds(member)
 			}
-			if jwk && private {
+			if keyKinds&privateKinds != 0 {
 				return true
 			}
 		}

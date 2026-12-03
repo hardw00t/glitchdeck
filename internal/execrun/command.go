@@ -74,9 +74,13 @@ func redactClientOperands(program string, args, report []string) {
 			if name == "--" {
 				break
 			}
-			switch name {
-			case "--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey":
+			switch {
+			case name == "--config" || name == "--context" || name == "--host" || name == "--log-level" || name == "--tlscacert" || name == "--tlscert" || name == "--tlskey":
 				if !attached && len(args) != 0 {
+					args, report = args[1:], report[1:]
+				}
+			case strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--"):
+				if j := strings.IndexAny(name[1:], "cHl"); j >= 0 && j+2 == len(name) && !attached && len(args) != 0 {
 					args, report = args[1:], report[1:]
 				}
 			}
@@ -92,17 +96,23 @@ func redactClientOperands(program string, args, report []string) {
 	redisCluster := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--" || program == "redis-cli" && !redisCluster && !strings.HasPrefix(arg, "-") {
+		if arg == "--" && program != "wget" || program == "redis-cli" && !redisCluster && !strings.HasPrefix(arg, "-") {
 			break
 		}
 		name, _, attached := strings.Cut(arg, "=")
+		sensitive := name == flags[0] || name == flags[1] ||
+			program == "wget" && len(name) > 2 && (strings.HasPrefix(flags[0], name) || strings.HasPrefix(flags[1], name)) ||
+			program == "redis-cli" && name == "--cluster-from-pass"
 		switch {
-		case !attached && (arg == flags[0] || arg == flags[1]):
+		case !attached && sensitive:
 			if i+1 < len(args) {
-				i++
-				report[i] = "[redacted]"
+				report[i+1] = "[redacted]"
+				// An apparent Wget body flag may itself be another option's operand.
+				if program != "wget" {
+					i++
+				}
 			}
-		case name == flags[0] || name == flags[1] || len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0]):
+		case sensitive || len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0]):
 			report[i] = "[redacted]"
 		case !attached:
 			switch program {
@@ -120,7 +130,7 @@ func redactClientOperands(program string, args, report []string) {
 					"--lru-test", "--pattern", "--quoted-pattern", "--count", "--intrinsic-latency", "--rdb",
 					"--functions-rdb", "--pipe-timeout", "--memkeys-samples", "--keystats-samples", "--cursor", "--top", "--eval",
 					"--cluster-replicas", "--cluster-master-id", "--cluster-from", "--cluster-to", "--cluster-from-user",
-					"--cluster-from-pass", "--cluster-slots", "--cluster-timeout", "--cluster-pipeline", "--cluster-threshold",
+					"--cluster-slots", "--cluster-timeout", "--cluster-pipeline", "--cluster-threshold",
 					"--test_hint", "--test_hint_file", "--show-pushes":
 					i++
 				}
@@ -202,7 +212,9 @@ wrappers:
 		program = strings.ToLower(base(command[programIndex]))
 	}
 	shellName := strings.TrimSuffix(program, ".exe")
-	if programIndex < len(command) {
+	if shellName == "busybox" && programIndex+1 < len(command) && strings.EqualFold(command[programIndex+1], "wget") {
+		redactClientOperands("wget", command[programIndex+2:], out[programIndex+2:])
+	} else if programIndex < len(command) {
 		redactClientOperands(shellName, command[programIndex+1:], out[programIndex+1:])
 	}
 	if shellName == "timeout" || shellName == "gtimeout" ||
