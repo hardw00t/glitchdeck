@@ -1442,7 +1442,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no upstream target", status)
 		return
 	}
-	responseRecord.WithholdSessionBody = q.Method == http.MethodPost && q.URL.Path == "/api/session"
+	responseRecord.WithholdSessionBody = q.Method == http.MethodPost &&
+		(q.URL.Path == "/api/session" || q.URL.Path == "/rest/com/vmware/cis/session")
 	if kind == "sse-glitch" {
 		q.Header.Del("Accept-Encoding")
 		if fault.String(params, "action", "") == "inject_error" && fault.String(params, "provider", "auto") == "auto" {

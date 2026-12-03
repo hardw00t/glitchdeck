@@ -23,7 +23,7 @@ func TestGD2421SOAPPasswordExport(t *testing.T) {
 		{"empty", `<alt:Password Type="PasswordText"/>`, false},
 		{"whitespace password", `<alt:Password> </alt:Password>`, true},
 		{"digest", `<alt:Password Type="` + profile + `PasswordDigest">` + secret + `</alt:Password>`, false},
-		{"unrelated password element", `<Password>` + secret + `</Password>`, false},
+		{"unrelated password element", `<Password>` + secret + `</Password>`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:alt="` + ns + `"><s:Header>` + tc.element + `</s:Header><s:Body>ordinary</s:Body></s:Envelope>`

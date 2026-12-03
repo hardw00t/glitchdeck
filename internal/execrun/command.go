@@ -97,6 +97,13 @@ func redactClientOperands(program string, args, report []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" && program != "wget" || program == "redis-cli" && !redisCluster && !strings.HasPrefix(arg, "-") {
+			auth := i
+			if arg == "--" {
+				auth++
+			}
+			if program == "redis-cli" && auth < len(args) && strings.EqualFold(args[auth], "AUTH") && (len(args)-auth == 2 || len(args)-auth == 3) {
+				report[len(report)-1] = "[redacted]"
+			}
 			break
 		}
 		name, _, attached := strings.Cut(arg, "=")

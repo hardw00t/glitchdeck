@@ -3,6 +3,7 @@ package signing
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -22,6 +23,11 @@ func URLHasCredential(raw string) bool {
 // FormURLHasCredential screens URL references, not arbitrary form text.
 func FormURLHasCredential(value string) bool {
 	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.Contains(value, "://") {
+		if redactTelegramPath(value) != value {
+			return true
+		}
+	}
 	if !strings.ContainsAny(value, "?#;@") {
 		return false
 	}
@@ -87,7 +93,7 @@ func RedactQuery(raw string) string {
 
 func redactQuery(raw string, depth int) string {
 	base, query, ok := strings.Cut(raw, "?")
-	path := redactSessionPath(base)
+	path := redactTelegramPath(redactSessionPath(base))
 	if !ok {
 		return path
 	}
@@ -140,6 +146,43 @@ func redactSessionPath(target string) string {
 	return clean.String()
 }
 
+var telegramBotSegment = regexp.MustCompile(`^bot[0-9]+:[A-Za-z0-9_-]+$`)
+
+func redactTelegramPath(target string) string {
+	if !strings.Contains(target, "bot") && !strings.ContainsRune(target, '%') {
+		return target
+	}
+	path, _, _ := strings.Cut(target, "#")
+	start := 0
+	if slash := strings.IndexByte(path, '/'); slash >= 0 && strings.HasPrefix(path[slash:], "//") &&
+		(slash == 0 || path[slash-1] == ':') {
+		next := strings.IndexByte(path[slash+2:], '/')
+		if next < 0 {
+			return target
+		}
+		start = slash + 2 + next
+	}
+	var clean strings.Builder
+	written := 0
+	for start < len(path) {
+		segment, _, _ := strings.Cut(path[start:], "/")
+		base, _, _ := strings.Cut(segment, ";")
+		if strings.HasPrefix(base, "bot") || strings.ContainsRune(base, '%') {
+			if decoded, err := url.PathUnescape(base); err == nil && telegramBotSegment.MatchString(decoded) {
+				clean.WriteString(path[written:start])
+				clean.WriteString("botREDACTED")
+				written = start + len(base)
+			}
+		}
+		start += len(segment) + 1
+	}
+	if written == 0 {
+		return target
+	}
+	clean.WriteString(target[written:])
+	return clean.String()
+}
+
 func redactQueryParams(query string, depth int) string {
 	var out strings.Builder
 	for start := 0; start < len(query); {
@@ -173,6 +216,9 @@ func redactQueryParams(query string, depth int) string {
 }
 
 func sensitiveNestedURL(value string, depth int) bool {
+	if redactTelegramPath(value) != value {
+		return true
+	}
 	if !strings.ContainsAny(value, "?#%@") {
 		return false
 	}
@@ -192,6 +238,9 @@ func sensitiveNestedURL(value string, depth int) bool {
 		return false
 	}
 	if parsed.User != nil {
+		return true
+	}
+	if redactTelegramPath(decoded) != decoded {
 		return true
 	}
 	if !strings.ContainsAny(decoded, "?#;") {
@@ -222,7 +271,7 @@ func SensitiveQueryName(name string) bool {
 func sensitiveQueryComponent(name string) bool {
 	switch strings.ToLower(name) {
 	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "auth", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-goog-signature", "x-amz-signature", "x-amz-security-token",
-		"pwd", "phpsessid", "x-plex-token":
+		"pwd", "phpsessid", "x-plex-token", "old_password", "new_password1", "new_password2":
 		return true
 	}
 	return false

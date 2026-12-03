@@ -455,15 +455,16 @@ func hasXHTMLInputCredential(element xml.StartElement) bool {
 	return credential && nonempty
 }
 
-func isWSSecurityPassword(element xml.StartElement) bool {
-	if element.Name.Local != "Password" {
-		return false
+const wsSecurityNamespace = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+
+func xmlCredentialElement(element xml.StartElement) bool {
+	if element.Name.Local != "Password" || element.Name.Space != wsSecurityNamespace {
+		return signing.SensitiveJSONMember(element.Name.Local, "")
 	}
-	const namespace = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
 	const digestURI = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest"
 	digest := false
 	for _, attr := range element.Attr {
-		if attr.Name.Local != "Type" || (attr.Name.Space != "" && attr.Name.Space != namespace) {
+		if attr.Name.Local != "Type" || (attr.Name.Space != "" && attr.Name.Space != wsSecurityNamespace) {
 			continue
 		}
 		value := strings.TrimSpace(attr.Value)
@@ -472,7 +473,7 @@ func isWSSecurityPassword(element xml.StartElement) bool {
 		}
 		digest = digest || attr.Name.Space == "" && (value == "PasswordDigest" || value == digestURI)
 	}
-	return element.Name.Space == namespace && !digest
+	return !digest
 }
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
@@ -666,7 +667,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						if budget.httpBody && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
 						}
-						if passwordDepth == 0 && budget.httpBody && !mode.visible && mode.separator == "" && isWSSecurityPassword(token) {
+						if passwordDepth == 0 && budget.httpBody && !mode.visible && mode.separator == "" && xmlCredentialElement(token) {
 							passwordDepth = depth + 1
 						}
 						if mode.visible && depth == 0 && seenRoot {

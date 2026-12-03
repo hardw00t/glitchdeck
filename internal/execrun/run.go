@@ -767,8 +767,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		cmd.Stdout = io.MultiWriter(os.Stdout, &stdout)
 		cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	}
-	var stderrHeader tailHeader
-	stderr.evictedHeader = &stderrHeader
+	var stdoutHeader, stderrHeader tailHeader
+	stdout.evictedHeader, stderr.evictedHeader = &stdoutHeader, &stderrHeader
 	if err = setupProcess(cmd, o.Grace); err != nil {
 		return finish(3, "PROCESS_SETUP_FAILED", err)
 	}
@@ -1237,6 +1237,8 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 		if e.Exec.StderrTruncated && !e.Exec.stderrBoundaryVerified || unsafeReportTail(e.Exec.StderrTail) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
+		screenImportedHeaders(&e.Exec.StdoutTail, &e.Exec.StdoutTruncated, &e.Exec.stdoutBoundaryVerified)
+		screenImportedHeaders(&e.Exec.StderrTail, &e.Exec.StderrTruncated, &e.Exec.stderrBoundaryVerified)
 	}
 	e.screenAssertionNames(sensitive)
 	if !sensitive.Active() {
@@ -1490,7 +1492,7 @@ func (a *tailAuth) advance(p []byte) {
 	}
 }
 
-// Keep header and trace state across the stderr tail's eviction boundary.
+// Keep header and trace state across the tail's eviction boundary.
 type tailHeader struct {
 	name         [128]byte
 	n            int
@@ -1534,7 +1536,9 @@ func (h *tailHeader) scan(p []byte) {
 }
 
 func (h *tailHeader) finishLine() bool {
-	prefix := bytes.TrimLeft(h.prefix[:h.prefixLen], " \t")
+	rawPrefix := h.prefix[:h.prefixLen]
+	folded := h.continuation && len(rawPrefix) > 0 && (rawPrefix[0] == ' ' || rawPrefix[0] == '\t')
+	prefix := bytes.TrimLeft(rawPrefix, " \t")
 	if len(prefix) >= 16 && prefix[2] == ':' && prefix[5] == ':' && prefix[8] == '.' {
 		_, prefix, _ = bytes.Cut(prefix, []byte(" "))
 		prefix = bytes.TrimLeft(prefix, " \t")
@@ -1552,8 +1556,8 @@ func (h *tailHeader) finishLine() bool {
 			continuation = h.sensitive || n != 0 && h.continuation
 		}
 	}
-	sensitive := h.sensitive || trace || continuation
-	*h = tailHeader{trace: trace, continuation: continuation}
+	sensitive := h.sensitive || trace || continuation || folded
+	*h = tailHeader{trace: trace, continuation: sensitive}
 	return sensitive
 }
 
@@ -1569,10 +1573,9 @@ func (h *tailHeader) advance(p []byte) {
 	}
 }
 
-func (t *tail) screenStderr(b []byte) []byte {
-	h := *t.evictedHeader
-	h.advance(t.b[:len(t.b)-len(b)])
+func screenHeaderLines(h tailHeader, b []byte) ([]byte, bool) {
 	var screened []byte
+	clipped := false
 	keep := b
 	for len(b) != 0 {
 		line, rest, _ := bytes.Cut(b, []byte{'\n'})
@@ -1580,14 +1583,20 @@ func (t *tail) screenStderr(b []byte) []byte {
 		if h.finishLine() {
 			screened = append(screened, keep[:len(keep)-len(b)]...)
 			keep = rest
-			t.clipped = true
+			clipped = true
 		}
 		b = rest
 	}
 	if screened == nil {
-		return keep
+		return keep, clipped
 	}
-	return append(screened, keep...)
+	return append(screened, keep...), clipped
+}
+
+func screenImportedHeaders(text *string, truncated, boundaryVerified *bool) {
+	if clean, clipped := screenHeaderLines(tailHeader{}, []byte(*text)); clipped {
+		*text, *truncated, *boundaryVerified = strings.TrimSpace(string(clean)), true, true
+	}
 }
 
 func (t *tail) Write(p []byte) (int, error) {
@@ -1667,7 +1676,11 @@ func (t *tail) render(screenBearer bool) string {
 		b = b[len(b)-t.limit:]
 	}
 	if screenBearer && t.evictedHeader != nil {
-		b = t.screenStderr(b)
+		h := *t.evictedHeader
+		h.advance(t.b[:len(t.b)-len(b)])
+		var clipped bool
+		b, clipped = screenHeaderLines(h, b)
+		t.clipped = t.clipped || clipped
 	}
 	if !utf8.Valid(b) {
 		b = bytes.ToValidUTF8(b, []byte("�"))
