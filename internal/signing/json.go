@@ -81,6 +81,7 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 			return false
 		}
 		var keyKinds, privateKinds int
+		var sensitiveHeader, headerValue bool
 		for d.More() {
 			member := ""
 			if delim == '{' {
@@ -99,6 +100,18 @@ func HasJSONCredential(body string, allow func(string) bool) bool {
 				keyKinds |= jwkKeyKinds(keyType)
 			} else {
 				privateKinds |= jwkPrivateKinds(member)
+			}
+			if member == "name" {
+				if text, ok := child.(string); ok && SensitiveHeader(text) {
+					sensitiveHeader = true
+				}
+			} else if member == "value" {
+				if text, ok := child.(string); ok && text != "" && (allow == nil || !allow(text)) {
+					headerValue = true
+				}
+			}
+			if sensitiveHeader && headerValue {
+				return true
 			}
 			if keyKinds&privateKinds != 0 {
 				return true

@@ -303,6 +303,20 @@ func reportCommand(command []string) []string {
 		return ok && (signing.SensitiveHeader(name) ||
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
+	positionalHeader := func(value string) bool {
+		name, _, ok := strings.Cut(value, ":")
+		if !ok || name == "" {
+			return false
+		}
+		for i := range len(name) {
+			c := name[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+				strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0) {
+				return false
+			}
+		}
+		return headerSensitive(value)
+	}
 	programIndex, curlAfter := 0, 0
 wrappers:
 	for programIndex < len(command) {
@@ -580,7 +594,8 @@ wrappers:
 		pending := next
 		next = ""
 		redact = redact || pending == "value" || pending == "cert" && strings.Contains(arg, ":") ||
-			pending == "header" && headerSensitive(arg) || pending != "" && curl && attached
+			pending == "header" && headerSensitive(arg) ||
+			(shellName == "http" || shellName == "https") && i > programIndex && positionalHeader(arg) || pending != "" && curl && attached
 		// An unknown curl option may have consumed an option-looking token.
 		// Screen both interpretations of later flags.
 		if pending == "" || uncertainCurl {

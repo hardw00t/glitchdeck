@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"mime"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -315,13 +316,15 @@ func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, b
 	if active && t.unprotectedClippedBodies {
 		return Tape{}, &ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
 	}
-	remaining := 32 << 20
-	if err := boundExport(reflect.ValueOf(t), &remaining, 0, nil); err != nil {
-		return Tape{}, err
-	}
 	var sensitive *signing.Sensitive
+	var match func(string) bool
 	if active {
 		sensitive = t.signingSensitive
+		match = sensitive.Matches
+	}
+	remaining := 32 << 20
+	if err := boundExport(reflect.ValueOf(t), &remaining, 0, match); err != nil {
+		return Tape{}, err
 	}
 	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive, protectSigning: active || t.HasSigning(), generatedMarkers: t.exportGeneratedMarkers}
 	v, changed, err := scan(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
@@ -495,6 +498,20 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 		}
 	}
 	if depth == 0 && (strings.HasSuffix(field, ".url") || strings.HasSuffix(field, ".path") || strings.HasSuffix(field, ".target") || strings.HasSuffix(field, ".http_get") || strings.HasSuffix(field, ".location") || strings.HasSuffix(field, ".form")) {
+		if !strings.HasSuffix(field, ".form") {
+			end := strings.IndexAny(s, "?#")
+			if end < 0 {
+				end = len(s)
+			}
+			clean := signing.RedactWebhookPath(s[:end])
+			if clean != s[:end] {
+				if !redact {
+					return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+				}
+				clean, _, err := scanTextDepth(clean+s[end:], field, true, 0, budget)
+				return clean, true, err
+			}
+		}
 		prefix, query, changed := "", s, false
 		if !strings.HasSuffix(field, ".form") {
 			i := strings.IndexByte(s, '?')
@@ -524,6 +541,13 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 				cleanValue, valueChanged, err = scanTextDepth(value, componentField, redact, 1, budget)
 				if err != nil {
 					return "", false, err
+				}
+				decoded, err := url.QueryUnescape(value)
+				if signing.RedactWebhookPath(value) != value || err == nil && signing.RedactWebhookPath(decoded) != decoded {
+					if !redact {
+						return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+					}
+					cleanValue, valueChanged = "REDACTED", true
 				}
 			}
 			if rebuilding || keyChanged || valueChanged {
