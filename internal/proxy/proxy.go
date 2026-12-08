@@ -283,6 +283,7 @@ type Proxy struct {
 	done                  chan struct{}
 	closed                bool
 	draining              bool
+	ingressLoopback       atomic.Bool
 	options               Options
 	cassetteFailure       error
 	server                *http.Server
@@ -346,7 +347,7 @@ func New(target *url.URL, cfg fault.Config, bus *telemetry.Bus) *Proxy {
 	}
 	close(p.done)
 	p.resetSigningRegistry()
-	p.SetConfig(cfg)
+	p.storeConfig(cloneConfig(cfg))
 	return p
 }
 func cloneConfig(c fault.Config) fault.Config {
@@ -355,12 +356,23 @@ func cloneConfig(c fault.Config) fault.Config {
 	_ = json.Unmarshal(b, &out)
 	return out
 }
-func (p *Proxy) Config() fault.Config     { return cloneConfig(*p.cfg.Load()) }
-func (p *Proxy) SetConfig(c fault.Config) { p.SetConfigAt(c) }
-func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
+func (p *Proxy) Config() fault.Config { return cloneConfig(*p.cfg.Load()) }
+func (p *Proxy) SetConfig(c fault.Config) error {
+	_, err := p.SetConfigAt(c)
+	return err
+}
+func (p *Proxy) SetConfigAt(c fault.Config, scheduled ...[]fault.Rule) (uint64, error) {
 	c = cloneConfig(c)
 	p.gate.Lock()
 	defer p.gate.Unlock()
+	if err := p.options.checkReplayConfig(p.ingressLoopback.Load(), c.Rules, scheduled); err != nil {
+		return 0, err
+	}
+	p.storeConfig(c)
+	return p.seq.Load() + 1, nil
+}
+
+func (p *Proxy) storeConfig(c fault.Config) {
 	if len(p.burstUsed) != 0 {
 		previous := p.cfg.Load()
 		for id := range p.burstUsed {
@@ -393,7 +405,6 @@ func (p *Proxy) SetConfigAt(c fault.Config) uint64 {
 	}
 	registerSigningKeys(&c, p.SigningSensitive())
 	p.cfg.Store(&c)
-	return p.seq.Load() + 1
 }
 func (p *Proxy) Seq() uint64           { return p.seq.Load() }
 func (p *Proxy) RequestsTotal() uint64 { return p.requests.Load() }
@@ -786,6 +797,13 @@ func (p *Proxy) upstream(r *http.Request, body []byte, ctx context.Context) *htt
 	}
 	trailers := headerToken(q.Header, "TE", "trailers")
 	stripHop(q.Header)
+	if p.options.CassetteUpstream == nil && p.reverseRequest(r) {
+		for name := range q.Header {
+			if reverseForwardingHeader(name) {
+				delete(q.Header, name)
+			}
+		}
+	}
 	if trailers {
 		q.Header.Set("TE", "trailers")
 	}
@@ -847,6 +865,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	p.resetBarrier.RUnlock()
 	defer p.finishPending()
+	ingressRequired := p.ingressRequired()
+	ingressAuthenticated := p.consumeIngress(r.Header)
+	stripRequestTrailers(r.Trailer, false)
 	if !prepareProtocolRequest(r) {
 		if r.Method == http.MethodConnect && p.options.CassetteUpstream != nil {
 			p.failCassette("cassette_miss", r.Method, r.URL.Path)
@@ -878,6 +899,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.options.RewriteRequest != nil {
 		p.options.RewriteRequest(r)
+	}
+	reverse := p.reverseRequest(r)
+	stripReverseTrailers := reverse && p.options.CassetteUpstream == nil
+	if stripReverseTrailers {
+		stripRequestTrailers(r.Trailer, true)
 	}
 	var signStep func(http.Header) bool
 	if p.options.TakeStepSigner != nil {
@@ -991,7 +1017,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if value, exists := params["signing"]; kind == "dup-webhook" && exists {
 		if c, err := signing.Parse(value, "fault.params.signing"); err == nil {
 			requestSigning = c
-			c.ObserveSecret(p.SigningSensitive())
+			if c.Mode == "preserve" || ingressAuthenticated || !ingressRequired {
+				c.ObserveSecret(p.SigningSensitive())
+			}
 		}
 	}
 	if rule != nil && !ws {
@@ -1012,6 +1040,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	ctx, cancel := context.WithCancel(r.Context())
+	if ingressRequired {
+		ctx = context.WithValue(ctx, ingressAdmissionKey{}, ingressAuthenticated)
+	}
 	interruptDone := make(chan struct{})
 	stop := context.AfterFunc(session, func() {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
@@ -1313,6 +1344,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reservation != nil {
 			preReserved = reservation.reserved
 		}
+		stripRequestTrailers(incoming.Trailer, stripReverseTrailers)
 		r.Trailer = incoming.Trailer
 		hasTrailers = hasTrailers || len(r.Trailer) != 0
 		if err == nil {
@@ -1384,7 +1416,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		end = "client_cancel"
 		panic(http.ErrAbortHandler)
 	}
-	reverse := !r.URL.IsAbs() && !meta.MITM && p.target != nil
 	if reverse {
 		ctx = context.WithValue(ctx, reverseTargetKey{}, true)
 	}
@@ -1471,7 +1502,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !buffered && hasBody {
-		b := &countingBody{ReadCloser: r.Body, incoming: incoming, sensitive: p.SigningSensitive(), count: &streamedBytes, capture: capture, previewMu: &previewMu, preview: &preview, trailerEOF: &requestTrailerEOF}
+		b := &countingBody{ReadCloser: r.Body, incoming: incoming, sensitive: p.SigningSensitive(), count: &streamedBytes, capture: capture, previewMu: &previewMu, preview: &preview, trailerEOF: &requestTrailerEOF, stripReverseTrailers: stripReverseTrailers}
 		if p.ReserveRequestBytes != nil {
 			b.reserve = func(n int) int { return p.ReserveRequestBytes(seq, n) }
 		}
@@ -2081,22 +2112,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type countingBody struct {
 	io.ReadCloser
-	count       *atomic.Int64
-	grpc        *grpcwire.MsgCounter
-	mu          sync.Mutex
-	previewMu   *sync.Mutex
-	preview     *[]byte
-	done        func()
-	capture     bool
-	body        []byte
-	truncated   bool
-	eof         bool
-	reserve     func(int) int
-	failed      bool
-	incoming    *http.Request
-	sensitive   *signing.Sensitive
-	hasTrailers bool
-	trailerEOF  *atomic.Bool
+	count                *atomic.Int64
+	grpc                 *grpcwire.MsgCounter
+	mu                   sync.Mutex
+	previewMu            *sync.Mutex
+	preview              *[]byte
+	done                 func()
+	capture              bool
+	body                 []byte
+	truncated            bool
+	eof                  bool
+	reserve              func(int) int
+	failed               bool
+	incoming             *http.Request
+	sensitive            *signing.Sensitive
+	hasTrailers          bool
+	trailerEOF           *atomic.Bool
+	stripReverseTrailers bool
 }
 
 func (b *countingBody) Read(p []byte) (int, error) {
@@ -2119,6 +2151,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 		b.truncated = n > take
 	}
 	if err == io.EOF {
+		stripRequestTrailers(b.incoming.Trailer, b.stripReverseTrailers)
 		b.sensitive.ObserveHeader(b.incoming.Trailer)
 		b.hasTrailers = len(b.incoming.Trailer) != 0
 		b.eof = true

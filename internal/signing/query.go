@@ -148,8 +148,52 @@ func redactSessionPath(target string) string {
 }
 
 var telegramBotSegment = regexp.MustCompile(`^bot[0-9]+:[A-Za-z0-9_-]+$`)
+var incomingWebhookPath = regexp.MustCompile(`(?:^|/)services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[^/?#;]+`)
+
+// RedactWebhookPath replaces a recognized incoming webhook path without screening unrelated query values.
+func RedactWebhookPath(target string) string {
+	if !strings.Contains(target, "services") && !strings.ContainsRune(target, '%') {
+		return target
+	}
+	decoded, err := url.PathUnescape(target)
+	if err != nil {
+		return target
+	}
+	path := target
+	prefix := ""
+	rawURL, rawErr := url.Parse(target)
+	u := rawURL
+	if rawErr != nil || u.Host == "" {
+		u, _ = url.Parse(strings.ReplaceAll(decoded, "%", "%25"))
+	}
+	if u != nil && u.Host != "" {
+		host := strings.TrimSuffix(u.Hostname(), ".")
+		if !strings.EqualFold(host, "hooks.slack.com") && !strings.EqualFold(host, "hooks.slack-gov.com") {
+			return target
+		}
+		if rawErr == nil && rawURL.Host != "" {
+			i := strings.Index(target, rawURL.EscapedPath())
+			if i < 0 {
+				return target
+			}
+			prefix, path = target[:i], target[i:]
+		} else if incomingWebhookPath.MatchString(u.Path) {
+			return "REDACTED"
+		} else {
+			return target
+		}
+	}
+	decoded, err = url.PathUnescape(path)
+	if err == nil && incomingWebhookPath.MatchString(decoded) {
+		return prefix + "/REDACTED"
+	}
+	return target
+}
 
 func redactTelegramPath(target string, requestTarget bool) string {
+	if clean := RedactWebhookPath(target); clean != target {
+		return clean
+	}
 	if !strings.Contains(target, "bot") && !strings.ContainsRune(target, '%') {
 		return target
 	}
@@ -330,7 +374,7 @@ func sensitiveQueryComponent(name string) bool {
 	case "password_hint":
 		// Password hints are metadata, not credential values.
 		return false
-	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "auth", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-amz-security-token",
+	case "api_key", "api-key", "apikey", "key", "code", "code_verifier", "device_code", "password", "auth", "token", "access_token", "accesstoken", "secret", "sig", "signature", "id_token", "refresh_token", "refreshtoken", "oauth_token", "private_token", "job_token", "client_secret", "client_assertion", "assertion", "subject_token", "actor_token", "samlart", "samlresponse", "subscription-key", "x-amz-security-token",
 		"passwd", "pwd", "phpsessid", "x-plex-token", "old_password", "new_password1", "new_password2":
 		return true
 	}
@@ -402,7 +446,7 @@ func HasPlainFormCredential(body string) bool {
 			end = len(body)
 		}
 		name, value, _ := strings.Cut(body[:end], "=")
-		if value != "" && (SensitiveQueryName(name) || FormURLHasCredential(value)) {
+		if value != "" && (SensitiveEnvName(name) || FormURLHasCredential(value)) {
 			return true
 		}
 		body = body[min(end+1, len(body)):]

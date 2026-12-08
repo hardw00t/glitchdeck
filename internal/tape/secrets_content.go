@@ -484,7 +484,7 @@ func xmlCredentialElement(element xml.StartElement) bool {
 
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
-	if budget.partialBody && partialJSONMedia(media) {
+	if budget.partialBody && (partialJSONMedia(media) || media == "application/x-www-form-urlencoded") {
 		return "", false, unsupportedBody(field)
 	}
 	if budget.partialBody && media == "" {

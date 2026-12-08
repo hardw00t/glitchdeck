@@ -374,6 +374,14 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "", metadata)
 			return false
 		}
+		if config.Mode != "preserve" && !p.replayIngressAllowed(r) {
+			p.replaySkipped(gen, seq, rule, mode, index, "signing_ingress_unauthenticated", originalOutcome, committedStatus, "", metadata)
+			return false
+		}
+		if config.Mode != "preserve" && p.options.InsecureUpstream && p.options.CassetteUpstream == nil {
+			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "", metadata)
+			return false
+		}
 		if config.Mode != "preserve" && os.Getenv(config.SecretEnv) == "" {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv, metadata)
 			return false

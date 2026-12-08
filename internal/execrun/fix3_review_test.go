@@ -123,7 +123,7 @@ func TestFix3BlockedDiagnosticAndUsage(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	doc := tape.Tape{Version: 2, Target: server.URL, Assertions: []tape.Assertion{{HTTPGet: "/", ExpectStatus: 200}}}
-	result := Run(context.Background(), doc, Options{Mode: "record", TapeOut: filepath.Join(dir, "out"), Command: []string{"true"}, JSON: true, AllowZeroTraffic: true})
+	result := Run(context.Background(), doc, Options{Mode: "record", TapeOut: filepath.Join(dir, "out"), Command: []string{"true"}, JSON: true, AllowZeroTraffic: true, RedactSecrets: new(false)})
 	data, _ := json.Marshal(result)
 	if !strings.Contains(string(data), "secret_kind=anthropic") || !strings.Contains(string(data), "field=$.") || strings.Contains(string(data), secret) || strings.Contains(string(data), dir) {
 		t.Fatalf("unsafe or missing diagnostic: %s", data)

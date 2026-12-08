@@ -327,7 +327,7 @@ func (c *control) changed(cfg fault.Config) map[string]any {
 
 var errLiveSigning = errors.New("live signing requires child output protection; start exec with a signing-enabled tape")
 
-func (c *control) set(cfg fault.Config) (map[string]any, error) {
+func (c *control) set(cfg fault.Config, scheduled ...[]fault.Rule) (map[string]any, error) {
 	if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
 		return nil, err
 	}
@@ -337,7 +337,10 @@ func (c *control) set(cfg fault.Config) (map[string]any, error) {
 	if err := fault.Validate(cfg); err != nil {
 		return nil, err
 	}
-	before := c.p.SetConfigAt(cfg)
+	before, err := c.p.SetConfigAt(cfg, scheduled...)
+	if err != nil {
+		return nil, err
+	}
 	c.rec.changed(before, cfg)
 	return c.changed(cfg), nil
 }
@@ -488,7 +491,7 @@ func (c *control) publishExport(registry *signing.Sensitive, revision uint64, ca
 
 func (c *control) export(w http.ResponseWriter, r *http.Request) {
 	registry := c.p.SigningSensitive()
-	active, revision := registry.State()
+	_, revision := registry.State()
 	c.cfgMu.Lock()
 	c.rec.mu.Lock()
 	originalCapture := c.rec.signingCapture
@@ -511,18 +514,17 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 			doc.Assertions = []tape.Assertion{{Name: "demo invariants", HTTPGet: "/api/state", Direct: true, ExpectStatus: 200, JSONEq: map[string]any{"duplicate_charges": 0, "ws_broken": false}}}
 		}
 	}
-	redact := r.URL.Query().Get("redact_secrets") == "true"
-	doc, err := tape.PrepareExport(doc, redact)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values, present := query["redact_secrets"]
+	if err != nil || present && (len(values) != 1 || values[0] != "true" && values[0] != "false") {
+		http.Error(w, "invalid redact_secrets", http.StatusBadRequest)
+		return
+	}
+	redact := !present || values[0] == "true"
+	doc, err = tape.PrepareExport(doc.WithAdditionalSigningProtection(registry), redact)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	if active && capture != registry {
-		doc, err = tape.PrepareExport(doc.WithSigningProtection(registry), redact)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
 	}
 	var data bytes.Buffer
 	if err := tape.Encode(&data, doc); err != nil {
@@ -561,7 +563,7 @@ func (c *control) importTape(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.cfgMu.Lock()
-	state, err := c.set(fault.Config{Seed: doc.Seed, Rules: doc.Rules})
+	state, err := c.set(fault.Config{Seed: doc.Seed, Rules: doc.Rules}, doc.ScheduledRules()...)
 	c.cfgMu.Unlock()
 	c.respondConfig(w, state, err)
 }

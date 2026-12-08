@@ -34,7 +34,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		TapeYAML         *string  `json:"tape_yaml"`
 		Mode             string   `json:"mode"`
 		TapeOut          string   `json:"tape_out"`
-		RedactSecrets    bool     `json:"redact_secrets"`
+		RedactSecrets    *bool    `json:"redact_secrets"`
 		Cwd              string   `json:"cwd"`
 		Target           string   `json:"target"`
 		TLS              bool     `json:"tls"`
@@ -52,7 +52,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	if a.Mode == "record" && a.TapeOut == "" {
 		return nil, nil, &paramError{Field: "arguments.tape_out", Reason: "required"}
 	}
-	if a.Mode != "record" && (a.TapeOut != "" || a.RedactSecrets) {
+	if a.Mode != "record" && (a.TapeOut != "" || a.RedactSecrets != nil && *a.RedactSecrets) {
 		field := "arguments.tape_out"
 		if a.TapeOut == "" {
 			field = "arguments.redact_secrets"
@@ -183,8 +183,8 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			defer destination.Close()
 			o.TapeDestination = destination
 			o.OmitRecordAllow = true
-			o.RecordSigningGuard = func(doc tape.Tape) (func([]byte, func() error) (bool, error), error) {
-				return s.guardExecRecording(initial.registry, doc)
+			o.RecordSigningGuard = func(doc tape.Tape, redact bool) (func([]byte, func() error) (bool, error), error) {
+				return s.guardExecRecording(initial.registry, doc, redact)
 			}
 			// The standard HTTP transport can log raw unsolicited response bytes.
 			logger := log.Default()
@@ -225,12 +225,12 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	}, nil, nil
 }
 
-func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape) (func([]byte, func() error) (bool, error), error) {
+func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape, redact bool) (func([]byte, func() error) (bool, error), error) {
 	current := s.tapeRegistry()
 	_, originRevision := origin.State()
 	for _, registry := range []*signing.Sensitive{origin, current.registry} {
 		if registry.Active() {
-			if _, err := tape.PrepareExport(doc.WithSigningProtection(registry), false); err != nil {
+			if _, err := tape.PrepareExport(doc.WithAdditionalSigningProtection(registry), redact); err != nil {
 				return nil, err
 			}
 		}

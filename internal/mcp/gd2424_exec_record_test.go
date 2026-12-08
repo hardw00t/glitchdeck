@@ -83,7 +83,7 @@ func TestGD2424ExecRecordFenceRejectsRegistryChanges(t *testing.T) {
 			defer s.stop()
 			current := s.tapeRegistry().registry
 			var origin signing.Sensitive
-			fence, err := s.guardExecRecording(&origin, tape.Tape{})
+			fence, err := s.guardExecRecording(&origin, tape.Tape{}, false)
 			if err != nil {
 				t.Fatal(err)
 			}

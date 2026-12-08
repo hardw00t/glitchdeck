@@ -35,6 +35,7 @@ type Options struct {
 	H2TapOff             bool
 	SSETelemetryMax      int
 	ProxyAuth            string
+	IngressToken         *signing.IngressToken
 	BeforeRequest        func(uint64)
 	OnAdmission          func(seq uint64, method, path, host string)
 	OnReset              func()

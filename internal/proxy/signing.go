@@ -373,7 +373,7 @@ func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 
 // UnsafeMismatchValue screens decoded text and JSON members without probing compressed data.
 func UnsafeMismatchValue(sensitive *signing.Sensitive, value string) bool {
-	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false, false)(value)
+	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false, true)(value)
 }
 
 func previewScreen(sensitive *signing.Sensitive, limit int, jsonMembers bool) func(string) bool {

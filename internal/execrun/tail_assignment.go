@@ -16,6 +16,7 @@ type tailAssignment struct {
 	spaced, done, declared       bool
 	sensitive, value, credential bool
 	started, gap                 bool
+	tracePending, traceSeen      bool
 	quote                        byte
 	escaped, dollar, ansi        bool
 }
@@ -24,10 +25,15 @@ func (a *tailAssignment) scan(p []byte) {
 	for i := 0; i < len(p); i++ {
 		c := p[i]
 		switch {
+		case c == '\r' && !a.value:
+			*a = tailAssignment{sensitive: a.sensitive}
+		case a.tracePending:
+			a.tracePending = false
+			a.done = c != ' '
+		case c == '+' && a.n == 0 && !a.spaced && !a.declared && !a.traceSeen:
+			a.tracePending, a.traceSeen = true, true
 		case a.value:
 			a.scanValue(c)
-		case c == '\r':
-			*a = tailAssignment{sensitive: a.sensitive}
 		case a.done:
 			next := bytes.IndexByte(p[i:], '\r')
 			if next < 0 {

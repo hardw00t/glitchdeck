@@ -67,7 +67,7 @@ func TestGD2424RecordingScreensDistinctRegistries(t *testing.T) {
 			secret := "571398" + "246503"
 			t.Setenv("GD2424_REGISTRY_KEY", secret)
 			(signing.Config{SecretEnv: "GD2424_REGISTRY_KEY"}).ObserveSecret(registry)
-			fence, err := s.guardExecRecording(&origin, tape.Tape{})
+			fence, err := s.guardExecRecording(&origin, tape.Tape{}, false)
 			if err != nil {
 				t.Fatal(err)
 			}

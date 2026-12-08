@@ -52,7 +52,7 @@ func execCommand(args []string) int {
 	var o execrun.Options
 	f.StringVar(&o.Mode, "mode", "passthrough", "passthrough, record, or replay")
 	f.StringVar(&o.TapeOut, "tape-out", "", "output path for record mode")
-	f.BoolVar(&o.RedactSecrets, "redact-secrets", false, "redact detected secrets before tape export")
+	redactSecrets := f.Bool("redact-secrets", false, "redact detected secrets before tape export (default true in record mode)")
 	f.StringVar(&o.Target, "target", "", "target override")
 	f.StringVar(&o.Listen, "listen", "127.0.0.1:0", "proxy listener")
 	f.StringVar(&o.UI, "ui", "", "UI listener")
@@ -67,6 +67,7 @@ func execCommand(args []string) int {
 	f.BoolVar(&o.AllowLoopbackEgress, "allow-loopback-egress", false, "allow loopback, link-local and unspecified upstream addresses on non-loopback proxy listeners")
 	f.BoolVar(&o.AllowZeroTraffic, "allow-zero-traffic", false, "allow zero, TLS-rejected-only or egress-denied-only traffic, or zero triggered faults")
 	f.BoolVar(&o.ProxyAuth, "proxy-auth", false, "enable proxy authentication")
+	ingressEnv := f.String("ingress-token-env", "", "environment variable holding the fresh replay sender token")
 	var allow listFlag
 	f.Var(&allow, "upstream-allow", "allow upstream")
 	var passthrough listFlag
@@ -191,6 +192,14 @@ func execCommand(args []string) int {
 		return fail("USAGE_ERROR", errors.New("expected --tape, positive timeout and grace, and -- <command>"))
 	}
 	usageErr := f.Parse(args[:sep])
+	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "redact-secrets" {
+			o.RedactSecrets = redactSecrets
+		}
+		if flag.Name == "ingress-token-env" {
+			o.IngressTokenEnv = ingressEnv
+		}
+	})
 	if usageErr == nil {
 		recordRequested = o.Mode == "record"
 	}
@@ -290,11 +299,7 @@ func execCommand(args []string) int {
 	t, err := tape.Decode(file)
 	_ = file.Close()
 	if err != nil {
-		err = tape.DecoderDiagnostic(err)
-		if strings.HasPrefix(err.Error(), "incomplete tape:") {
-			err = errors.New("invalid tape: [redacted]")
-		}
-		return fail("TAPE_INVALID", err)
+		return fail("TAPE_INVALID", tape.DecoderDiagnostic(err))
 	}
 	registryReady = true
 	f.Visit(func(option *flag.Flag) {

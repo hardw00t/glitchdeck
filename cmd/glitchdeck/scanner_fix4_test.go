@@ -25,7 +25,7 @@ func TestRecordHeaderNameIsNotInScannerDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GD_CASSETTE_TEST_PATH", "/name")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestFix3CLIHelper$", "--", "exec", "--json", "--mode", "record", "--tape", input, "--report", report, "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFix3CLIHelper$", "--", "exec", "--json", "--mode", "record", "--redact-secrets=false", "--tape", input, "--report", report, "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()

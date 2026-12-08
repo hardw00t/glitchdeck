@@ -430,10 +430,17 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 	nestedAssertion := strings.HasPrefix(field, "$.assertions[") && strings.Contains(field, "].json_eq[")
 	var keyType string
 	storedBody := false
+	var sensitiveHeader, headerValue bool
 	for iter := v.MapRange(); iter.Next(); {
 		name := exportMapString(iter.Key())
 		if nestedAssertion && name == "kty" {
 			keyType = exportMapString(iter.Value())
+		}
+		if nestedAssertion && name == "name" && signing.SensitiveHeader(exportMapString(iter.Value())) {
+			sensitiveHeader = true
+		}
+		if nestedAssertion && name == "value" && exportMapString(iter.Value()) != "" {
+			headerValue = true
 		}
 		if strings.EqualFold(name, "body_encoding") && strings.EqualFold(strings.TrimSpace(exportMapString(iter.Value())), "base64") {
 			storedBody = true
@@ -441,6 +448,9 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 				break
 			}
 		}
+	}
+	if sensitiveHeader && headerValue {
+		return v, false, &ExportBlockedError{Kind: "credential_form", Field: field}
 	}
 	iter := v.MapRange()
 	for iter.Next() {
