@@ -146,7 +146,7 @@ An explicit `Proxy::https` does not automatically honor `NO_PROXY` or `--no-prox
 glitchdeck test --mode replay examples/tapes/your-app-openai-sse-cassette.tape.yaml
 ```
 
-Exports block when the [secret scanner](docs/v2.3.0.md) finds a supported credential pattern. To replace matches with `REDACTED` and rescan, use `--redact-secrets` in record mode or the matching console/MCP export option. Review tapes before sharing: this is a fixed pattern set, not a guarantee that every credential is removed.
+Record and export rewrite supported credentials to `REDACTED`, rescan, then publish. Clean tapes are unchanged. Use `--redact-secrets=false` in record mode, uncheck **Redact secrets** in the console, or set MCP `redact_secrets: false` to block on detection instead. Neither mode disables the [secret scanner](docs/v2.3.0.md). Review tapes before sharing; no fixed pattern set finds every credential.
 
 Export checks include recognizable compressed payloads inside Base64 and credential patterns split by HTML or XML markup or calendar line folding. An export is blocked if recognized compressed content cannot be fully inspected within the scan limits.
 
@@ -210,6 +210,8 @@ glitchdeck test --json --target http://127.0.0.1:3000 examples/tapes/your-app-st
 ```
 
 Stripe checks the signature timestamp, so an old header can fail before the receiver tests idempotency. Set `signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}` on `script[].http` and on `dup-webhook` `fault.params`. The default `mode: fresh` signs the exact body at send time. A replay rule signs only copies, not the original. Use `mode: preserve` to keep the caller’s `Stripe-Signature` unchanged, without reading the environment, for stale-signature tests. Missing or empty secrets produce `signing_secret_missing` with the variable name only; that delivery is not sent or counted as an applied fault. Signatures are not included in replay reports or captures.
+
+`proxy`, `demo`, and `exec` require `--ingress-token-env NAME` for fresh replay signing on shared listeners. `NAME` names an environment variable holding a dedicated token, not the outbound signing secret. Send it over a confidential transport in `X-Glitchdeck-Ingress-Token`. It authorizes a copy, not a new recipient, and is stripped before forwarding or recording. Without valid proof, the original continues as configured and the copy is skipped (`signing_ingress_unauthenticated`). Unconfigured loopback listeners retain their local behavior; explicit tokens are enforced there too. See [v2.5.0 migration](docs/v2.5.0.md).
 
 Run against a local endpoint accepting this test payload; use a valid signed fixture if signature verification is enabled:
 
@@ -311,9 +313,9 @@ The ten tools are `proxy_start`, `proxy_stop`, `fault_set`, `fault_clear`, `wire
 
 `exec_run` takes an argv array, not a shell command string; inspect `ok` in its report for assertion failures. Live remote targets require the server's `--upstream-allow`; an MCP call can never widen it. The `cwd` is resolved within the workdir, but a writable symlink can be swapped between validation and process start (TOCTOU). Windows process cleanup is best-effort and does not guarantee stopping grandchildren.
 
-Omit `mode` for passthrough, or use `"record"` with `tape_out` inside the workdir (relative paths are resolved from the server workdir, not `cwd`). Record uses the CLI export gate: detected secrets block the write with `EXPORT_BLOCKED`; set `redact_secrets: true` to redact supported secrets before writing. Use `"replay"` with the recorded `tape_path` to serve cassettes without proxy egress, including for remote origins. Run replay on a trusted host: its loopback listeners are accessible to other local processes, and replay does not restrict direct sockets opened by the child.
+Omit `mode` for passthrough, or use `"record"` with `tape_out` inside the workdir (relative paths are resolved from the server workdir, not `cwd`). Record applies the CLI export gate: omitted or `redact_secrets: true` rewrites supported secrets and rescans before writing; `false` blocks on detection. Unsafe exports return `EXPORT_BLOCKED`. Use `"replay"` with the recorded `tape_path` to serve cassettes without proxy egress, including for remote origins. Run replay on a trusted host: its loopback listeners are accessible to other local processes, and replay does not restrict direct sockets opened by the child.
 
-`tape_export` returns v3 YAML when it contains cassettes and v2 otherwise. Request `format: "v1"` or `"v2"` to omit cassettes from inline output; the scanner still checks them before conversion. The workdir-rooted `out_path` option is limited to request-only recordings; recordings with cassettes are inline only. Incomplete exports report `replayable: false`.
+`tape_export` uses the same redaction default and returns v3 YAML when it contains cassettes and v2 otherwise. Request `format: "v1"` or `"v2"` to omit cassettes from inline output; the scanner still checks them before conversion. The workdir-rooted `out_path` option is limited to request-only recordings; recordings with cassettes are inline only. Incomplete exports report `replayable: false`.
 
 Recordings strip common credential headers and `Referer`, and redact sensitive query values, including ambiguous semicolon-separated suffixes. Response capture also strips `Set-Cookie`. Ring eviction marks the tape truncated; MCP reports `omitted_body_bytes` if it shortens bodies to fit its 64 KiB inline or 1 MiB file limit. Recordings that omit bodies or trailers are incomplete and cannot be replayed.
 
