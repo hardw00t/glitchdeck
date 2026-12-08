@@ -224,20 +224,20 @@ expect: {faults: [{rule: cut, min_applied: 1}]}
 	}
 	t.Setenv("GD_CASSETTE_TEST_PATH", "/secret")
 	reportPath := filepath.Join(dir, "report.json")
-	code, stdout := launchOutput(t, "exec", "--tape", input, "--json", "--report", reportPath, "--mode", "record", "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
+	code, stdout := launchOutput(t, "exec", "--tape", input, "--json", "--report", reportPath, "--mode", "record", "--redact-secrets=false", "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
 	reportBytes, err := os.ReadFile(reportPath)
 	if err != nil || code != 2 || !strings.Contains(stdout, "EXPORT_BLOCKED") || strings.Contains(stdout, secret) || bytes.Contains(reportBytes, []byte(secret)) || strings.Contains(stdout, dir) || bytes.Contains(reportBytes, []byte(dir)) ||
 		!strings.Contains(stdout, "secret_kind=anthropic") || !strings.Contains(stdout, "field=$.") || !bytes.Contains(reportBytes, []byte("secret_kind=anthropic")) || !bytes.Contains(reportBytes, []byte("field=$.")) {
 		t.Fatalf("blocked output leaked or failed: exit %d, stdout %q, report %q, err %v", code, stdout, reportBytes, err)
 	}
-	code, stdout = launchOutput(t, "exec", "--tape", input, "--mode", "record", "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
+	code, stdout = launchOutput(t, "exec", "--tape", input, "--mode", "record", "--redact-secrets=false", "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
 	if code != 2 || strings.Count(stdout, secret) != 1 {
 		t.Fatalf("record did not pass through the child output: exit %d, stdout %q", code, stdout)
 	}
 	if _, err := os.Stat(output); !os.IsNotExist(err) {
 		t.Fatal("blocked export wrote a file")
 	}
-	if code, report := invoke(input, "--mode", "record", "--tape-out", output, "--redact-secrets"); code != 0 || report.Exec == nil || report.Exec.StdoutTail != "" || report.Exec.StderrTail != "" {
+	if code, report := invoke(input, "--mode", "record", "--tape-out", output); code != 0 || report.Exec == nil || report.Exec.StdoutTail != "" || report.Exec.StderrTail != "" {
 		t.Fatalf("redacted recording: exit %d, report %+v", code, report)
 	}
 	errReader, errWriter, err := os.Pipe()
@@ -272,7 +272,7 @@ expect: {faults: [{rule: cut, min_applied: 1}]}
 	defer log.Close()
 	os.Stderr = log
 	defer func() { os.Stderr = oldStderr }()
-	code, stdout = launchOutput(t, "exec", "--tape", input, "--json", "--report", reportPath, "--mode", "record", "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
+	code, stdout = launchOutput(t, "exec", "--tape", input, "--json", "--report", reportPath, "--mode", "record", "--redact-secrets=false", "--tape-out", output, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
 	logBytes, err := os.ReadFile(log.Name())
 	if err != nil {
 		t.Fatal(err)

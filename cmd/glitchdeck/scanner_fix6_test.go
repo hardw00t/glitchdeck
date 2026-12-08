@@ -25,8 +25,8 @@ func TestFix6RecordEscapedAuthenticationChallenge(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []string{"-test.run=^TestFix3CLIHelper$", "--", "exec", "--json", "--mode", "record", "--tape", input, "--report", report, "--tape-out", output}
-		if redact {
-			args = append(args, "--redact-secrets")
+		if !redact {
+			args = append(args, "--redact-secrets=false")
 		}
 		args = append(args, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
 		cmd := exec.Command(os.Args[0], args...)

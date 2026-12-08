@@ -54,6 +54,7 @@ func TestGD2421FreshReplayRecipient(t *testing.T) {
 			p := New(target, fault.Config{}, nil)
 			defer p.Close()
 			p.SetOptions(Options{AllowLoopbackEgress: true})
+			bindGD250Loopback(t, p)
 			params := map[string]any{"signing": map[string]any{"scheme": "stripe", "secret_env": env, "mode": tc.mode}}
 			rule := fault.Rule{ID: "delivery"}
 			req := webhookRequest(tc.request, body)
@@ -122,6 +123,7 @@ func TestGD2421FreshReplayCassetteWithoutTarget(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	}})
+	bindGD250Loopback(t, p)
 	params := map[string]any{"signing": map[string]any{"scheme": "stripe", "secret_env": env}}
 	rule := fault.Rule{ID: "delivery"}
 	p.sendReplay(t.Context(), webhookRequest("/webhooks/stripe", "payload"), []byte("payload"), 1, p.generation, &rule, params, 1, nil, "", 0)

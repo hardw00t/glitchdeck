@@ -748,6 +748,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			cfg.Seed = *a.Seed
 		}
 		var ignoreJSONPaths []string
+		var scheduled [][]fault.Rule
 		if a.TapePath != "" {
 			data, e := s.readTapeBytes(a.TapePath)
 			if e != nil {
@@ -759,6 +760,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			}
 			cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 			ignoreJSONPaths = t.IgnoreJSONPaths
+			scheduled = t.ScheduledRules()
 		}
 		if err := fault.CheckProxyDebug(); err != nil {
 			return fail("INVALID_TAPE", err.Error()), nil
@@ -787,6 +789,11 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		s.bus = telemetry.New()
 		s.setProxy(proxy.New(u, cfg, s.bus))
 		s.p.SetOptions(proxy.Options{Demo: s.isDemo})
+		serve, e := s.p.PrepareServe(l, scheduled...)
+		if e != nil {
+			s.stop()
+			return fail("INVALID_TAPE", e.Error()), nil
+		}
 		if s.isDemo {
 			s.app = &http.Server{Handler: demo.NewWithSigning(s.p.SigningSensitive), Protocols: demo.Protocols()}
 			go s.app.Serve(s.appListener)
@@ -801,7 +808,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			}
 			s.recording.Start(s.p)
 		}
-		go s.p.Serve(l)
+		go serve()
 		publicTarget := target
 		registry := s.p.SigningSensitive()
 		if registry.UnsafeRequestURI(target) {
@@ -881,7 +888,10 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
 			return fail("INVALID_RULE", err.Error()), nil
 		}
-		seq := s.p.SetConfigAt(cfg)
+		seq, err := s.p.SetConfigAt(cfg)
+		if err != nil {
+			return fail("INVALID_RULE", err.Error()), nil
+		}
 		if s.recording != nil {
 			s.recording.ConfigChanged(seq, cfg)
 		}
@@ -911,7 +921,10 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			}
 		}
 		cfg.Rules = kept
-		seq := s.p.SetConfigAt(cfg)
+		seq, err := s.p.SetConfigAt(cfg)
+		if err != nil {
+			return fail("INVALID_RULE", err.Error()), nil
+		}
 		if a.ResetBus {
 			s.bus.Clear()
 		}
@@ -1067,7 +1080,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		var a struct {
 			Name          string `json:"name"`
 			OutPath       string `json:"out_path"`
-			RedactSecrets bool   `json:"redact_secrets"`
+			RedactSecrets *bool  `json:"redact_secrets"`
 			Format        string `json:"format"`
 		}
 		if json.Unmarshal(raw, &a) != nil {
@@ -1091,7 +1104,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		} else {
 			t.Target = s.target
 		}
-		t, e = tape.PrepareExport(t, a.RedactSecrets)
+		t, e = tape.PrepareExport(t.WithAdditionalSigningProtection(screened.registry), a.RedactSecrets == nil || *a.RedactSecrets)
 		if e != nil {
 			var blocked *tape.ExportBlockedError
 			if errors.As(e, &blocked) {

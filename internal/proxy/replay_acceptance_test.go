@@ -34,6 +34,9 @@ func webhookProxy(t *testing.T, upstream *httptest.Server, params map[string]any
 	}
 	p := New(target, fault.Config{Rules: []fault.Rule{{ID: "delivery", Enabled: true, Fault: fault.Fault{Type: "dup-webhook", Params: params}}}}, nil)
 	p.SetOptions(Options{AllowLoopbackEgress: true})
+	if freshReplay(params) {
+		bindGD250Loopback(t, p)
+	}
 	t.Cleanup(p.Close)
 	return p
 }

@@ -24,7 +24,7 @@ func (o Options) ValidateMode() error {
 		}
 		return nil
 	case "", "passthrough", "replay":
-		if o.TapeOut != "" || o.RedactSecrets {
+		if o.TapeOut != "" || o.RedactSecrets != nil && *o.RedactSecrets {
 			return fmt.Errorf("--tape-out and --redact-secrets require --mode record")
 		}
 		return nil
@@ -35,7 +35,7 @@ func (o Options) ValidateMode() error {
 
 func writeRecording(recording *ui.Recording, p *proxy.Proxy, input tape.Tape, o Options) error {
 	live := p.SigningSensitive()
-	active, revision := live.State()
+	_, revision := live.State()
 	doc, err := recording.Export(input.Name)
 	if err != nil {
 		return err
@@ -59,24 +59,17 @@ func writeRecording(recording *ui.Recording, p *proxy.Proxy, input tape.Tape, o 
 		}
 	}
 	doc.TLSPassthrough = append(append([]string(nil), input.TLSPassthrough...), o.TLSPassthrough...)
-	if o.RedactSecrets || active && live != capture {
-		doc, err = tape.PrepareExport(doc, o.RedactSecrets)
+	redact := o.RedactSecrets == nil || *o.RedactSecrets
+	var fence func([]byte, func() error) (bool, error)
+	if o.RecordSigningGuard != nil {
+		fence, err = o.RecordSigningGuard(doc, redact)
 		if err != nil {
 			return err
 		}
 	}
-	if active && live != capture {
-		doc = doc.WithSigningProtection(live)
-		if o.RedactSecrets {
-			doc, err = tape.PrepareExport(doc, true)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	var fence func([]byte, func() error) (bool, error)
-	if o.RecordSigningGuard != nil {
-		fence, err = o.RecordSigningGuard(doc)
+	doc = doc.WithAdditionalSigningProtection(live)
+	if redact {
+		doc, err = tape.PrepareExport(doc, true)
 		if err != nil {
 			return err
 		}

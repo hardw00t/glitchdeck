@@ -134,7 +134,7 @@ expect:
 		doc.Assertions = []tape.Assertion{{Name: "check state", HTTPGet: "/state", ExpectStatus: 200}}
 		for _, redact := range []bool{false, true} {
 			path := filepath.Join(t.TempDir(), "reflected.yaml")
-			r := Run(t.Context(), doc, Options{Mode: "record", TapeOut: path, Command: command, JSON: true, RedactSecrets: redact})
+			r := Run(t.Context(), doc, Options{Mode: "record", TapeOut: path, Command: command, JSON: true, RedactSecrets: &redact})
 			_, err := os.Stat(path)
 			detail, _ := r.Error.(map[string]string)
 			if r.ExitCode != 2 || !os.IsNotExist(err) || detail["code"] != "EXPORT_BLOCKED" {

@@ -43,9 +43,9 @@ type Options struct {
 	TapePath, TapeOut    string
 	Mode                 string
 	TapeDestination      *Destination
-	RedactSecrets        bool
+	RedactSecrets        *bool
 	OmitRecordAllow      bool
-	RecordSigningGuard   func(tape.Tape) (func([]byte, func() error) (bool, error), error)
+	RecordSigningGuard   func(tape.Tape, bool) (func([]byte, func() error) (bool, error), error)
 	Target               string
 	Listen               string
 	UI                   string
@@ -59,6 +59,7 @@ type Options struct {
 	UpstreamCA           string
 	InsecureUpstream     bool
 	ProxyAuth            bool
+	IngressTokenEnv      *string
 	JSON                 bool
 	AllowRemote          bool
 	AllowLoopbackEgress  bool
@@ -403,10 +404,11 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		hosts.observe(event)
 	})
 	p = proxy.New(parsed, fault.Config{Seed: seed, Rules: t.Rules}, bus)
+	var serveReplay []func()
 	if demoListener != nil {
 		demoHandler = demo.NewWithSigning(p.SigningSensitive)
 		app := &http.Server{Handler: demoHandler, Protocols: demo.Protocols()}
-		go app.Serve(demoListener)
+		serveReplay = append(serveReplay, func() { app.Serve(demoListener) })
 		defer app.Close()
 	}
 	var frameErrors proxy.FrameErrorLog
@@ -414,8 +416,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	p.SetSeq(t.StartSeq)
 	defer p.Close()
 	registerSigning(p.SigningSensitive())
-	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow}
-	opts.SigningEnabled = signingEnabled
+	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow, SigningEnabled: signingEnabled}
 	opts.SigningReport = &reportSigning
 	opts.SuppressStderr = o.DetachStdio || o.Mode == "record"
 	var demoTLSPhysical, targetPhysical string
@@ -457,7 +458,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 				due = seq != 0 && seq >= change.BeforeSeq
 			}
 			if due {
-				before := p.SetConfigAt(fault.Config{Seed: change.Seed, Rules: change.Rules})
+				before, err := p.SetConfigAt(fault.Config{Seed: change.Seed, Rules: change.Rules})
+				if err != nil {
+					continue
+				}
 				if recording != nil {
 					if seq != 0 {
 						before = seq
@@ -566,7 +570,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		protocols := demo.Protocols()
 		protocols.SetHTTP2(true)
 		server := &http.Server{Handler: demoHandler, Protocols: protocols, TLSConfig: &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}}
-		go server.ServeTLS(l, "", "")
+		serveReplay = append(serveReplay, func() { server.ServeTLS(l, "", "") })
 		defer server.Close()
 		demoTLSAuthority = l.Addr().String()
 		env = append(env, "GLITCHDECK_DEMO_TLS=https://"+l.Addr().String())
@@ -582,7 +586,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		opts.ProxyAuth = hex.EncodeToString(token[:])
 		proxyURL = "http://glitchdeck:" + opts.ProxyAuth + "@" + listenerAddr
 	}
-	p.SetOptions(opts)
+	serveProxy, err := o.prepareProxy(p, listener, opts, t)
+	if err != nil {
+		return finish(2, "USAGE_ERROR", err)
+	}
 	authorizeReplayListener := func(w http.ResponseWriter, r *http.Request) bool {
 		bind, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 		if bind == nil || !localweb.Allowed(r, bind.String()) {
@@ -592,7 +599,6 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		return true
 	}
 	childTarget := target
-	var serveReplay []func()
 	if replay && parsed != nil {
 		physical, listenErr := listen("tcp", "127.0.0.1:0")
 		if listenErr != nil {
@@ -696,16 +702,16 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			}
 		}()
 	}
-	go p.Serve(listener)
+	go serveProxy()
 	noProxy := listenerAddr
 	if o.DetachStdio || replay {
 		e.Exec.NoProxy = listenerAddr
-		if os.Getenv("NO_PROXY") != "" || os.Getenv("no_proxy") != "" {
+		if o.inheritedBypass("NO_PROXY") != "" || o.inheritedBypass("no_proxy") != "" {
 			warn("no_proxy: ignored inherited bypass entries")
 		}
 	} else {
 		var dropped []string
-		noProxy, dropped = mergeNoProxy(os.Getenv("NO_PROXY"), os.Getenv("no_proxy"), o.NoProxy, listenerAddr, parsed)
+		noProxy, dropped = mergeNoProxy(o.inheritedBypass("NO_PROXY"), o.inheritedBypass("no_proxy"), o.NoProxy, listenerAddr, parsed)
 		safeTarget := "(forward-only)"
 		if parsed != nil {
 			safeTarget = "(unreported)"
@@ -737,13 +743,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		cmd.Env = os.Environ()
 		cmd.Stdin = os.Stdin
 	}
-	if replay {
-		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			const prefix = "GLITCHDECK_"
-			return len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix)
-		})
-	}
+	cmd.Env = o.childEnvironment(cmd.Env, replay)
 	cmd.Env = append(cmd.Env, env...)
 	limit := o.TailBytes
 	if limit <= 0 {
