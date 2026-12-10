@@ -13,7 +13,7 @@ Go skips environment proxies for localhost; use reverse mode by setting the clie
 
 Default `--mode passthrough` uses the live upstream. Use `exec --mode record --tape-out recorded.yaml` to capture HTTP responses before fault mutation, including decoded gzip SSE. Then `exec --mode replay` or `test --mode replay` serves the recorded response in-process and applies faults without dialing the upstream. Misses and ambiguous matches fail closed; `--allow-zero-traffic` cannot override them. Try `glitchdeck test --mode replay examples/tapes/your-app-openai-sse-cassette.tape.yaml`.
 
-Exports block on the fixed [secret pattern set](CHANGELOG.md#export-secret-gate). `--redact-secrets` replaces matches and rescans before writing; MCP uses `redact_secrets: true`. Review before sharing even after redaction.
+Exports redact matches from the [secret pattern set](CHANGELOG.md#export-secret-gate) and rescan before writing. Use `--redact-secrets=false` or MCP `redact_secrets: false` to block on detection instead. Review before sharing even after redaction.
 
 For LLM streams, start with `examples/tapes/your-app-openai-sse-cut.tape.yaml` or its Anthropic counterpart.
 Use `--target http://127.0.0.1:<port>` to change a starter tape's port. To change the route, copy the tape and edit `match.path_prefix` and the client request path together.

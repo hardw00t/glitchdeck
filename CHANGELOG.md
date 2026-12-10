@@ -1,5 +1,223 @@
 # Changelog
 
+## v2.5.0
+
+### Fresh webhook replay signing
+
+A shared traffic listener needs sender authentication before it can mint a fresh signature for a duplicate webhook. Configure `--ingress-token-env NAME` on `proxy`, `demo`, or `exec`. `NAME` is a POSIX environment variable name. Set it to a dedicated, high-entropy token distinct from the outbound signing secret. A missing, empty, or invalid configured value prevents startup. Rotate the token by restarting the listener.
+
+Send exactly one `X-Glitchdeck-Ingress-Token` request header over a confidential transport. TLS interception (`--tls`) does not protect the incoming connection. The header is consumed locally and is not forwarded or captured. Duplicate, comma-joined, and trailer-only credentials do not authenticate the sender. If a copy lacks proof, `signing_ingress_unauthenticated` is recorded in the existing replay outcomes. The original still follows the configured fault behavior; the copy is not sent or counted as applied. There is no new exit code, but unmet expectations still fail normally.
+
+- If all senders are local, bind to loopback and omit the flag to retain the previous behavior. A wildcard bind is shared even for clients connecting over loopback. If a relay exposes a loopback bind, configure a token there too; an explicit token is enforced on any bind.
+- Sender authentication does not change the permitted recipient or the egress policy. Fresh live replay signing is incompatible with `--insecure-upstream`. Invalid deployment configuration exits `2`; the console rejects unsafe changes with HTTP `400`.
+- Preserve mode and authored `script[].http.signing` are unchanged. Cassette replay still cannot dial the upstream. On a shared listener it requires sender proof for fresh copies, just as live replay does.
+- Reverse forwarding no longer passes caller-supplied `Forwarded` or `X-Forwarded-For` headers or trailers upstream.
+
+### Recording and export
+
+Record mode, console downloads, and MCP exports now rewrite supported credentials, rescan the result, and publish only if the rescan succeeds. Clean exports contain no redaction marker. Uninspectable material, unsafe rewrites, and ambiguous cassette matches still block publication.
+
+- CLI: omit `--redact-secrets` or pass `--redact-secrets=true` (the bare flag also works). Use `--redact-secrets=false` to block on detection, as before.
+- Console: **Redact secrets** is checked by default. In the download API, omit `redact_secrets` or use `?redact_secrets=true` to rewrite; use `?redact_secrets=false` to block.
+- MCP: omit `redact_secrets` or set it to `true` for `tape_export` and record-mode `exec_run`; set it to `false` to block. Selecting an older export format does not bypass scanning.
+
+No setting disables scanning. A blocked record does not replace the destination; the CLI exits `2` and MCP returns `EXPORT_BLOCKED`. The scanner covers more credential headers, webhook paths, form fields, structured bodies, and retained diagnostics. Review artifacts before sharing. The export setting does not screen live child output from unsigned CLI runs.
+
+### Migration
+
+- Credential redaction is now on by default. Record mode, console downloads, and MCP exports rewrite supported credentials instead of blocking. To keep the previous block-on-detection behavior, pass `--redact-secrets=false` (CLI) or set `redact_secrets` to `false` (MCP).
+- The console export **Redact secrets** checkbox is now checked by default. To opt out, uncheck it, or send `?redact_secrets=false` to the download API.
+
+## v2.4.27
+
+*Credential screening hardening*
+
+A security patch for v2.4.x credential screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Field names:** names ending in `_signature` or `-signature`, such as OAuth 1.0 `oauth_signature`, and OAuth secret names such as `oauth_token_secret` are recognized in previews, history and exports, including inside dotted names.
+- **Exec reports:** HTTPie `--auth` and `-a` operands (including clustered short options) are redacted in the reported command. Credential environment names, such as `SSHPASS`, `PGPASSWORD`, `AWS_SECRET_ACCESS_KEY`, `AZURE_STORAGE_KEY` and names with a `SECRET`, `PASSWORD` or `TOKEN` component, are redacted in `env` assignments and withheld from retained and imported output tails. The variable named by `sshpass -e` is redacted too. Google OAuth access tokens (`ya29.`) are recognized as credentials. The child process, its arguments and live output are unchanged.
+- **Exports:** credential-named XML elements are blocked in Base64-encoded HTTP XML as in direct XML bodies, and encoded XML that is not UTF-8 is withheld. Partial JSON bodies (range responses, `Content-Range` requests and byte-range parts) and untyped partial bodies are withheld.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.26
+
+*Credential screening hardening*
+
+A security patch for v2.4.x credential screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Field names:** `passwd` is recognized as a credential name, and so are names with a `password` or `passwd` component, such as `db_passwd` or `user-password`. Ordinary names such as `passport` are not affected.
+- **Exec reports:** credential assignment lines, such as `password=...` or `export TOKEN=...`, are withheld from retained and imported output tails, including multiline quoted values and lines whose start was evicted. The `sshpass -p` password is redacted in the reported command, and the command run by `sshpass` is screened like a direct invocation. The child process, its arguments and live output are unchanged.
+- **Exports:** CSV with semicolon or tab delimiters is screened for credential columns, and CSV whose delimiter is ambiguous is withheld when a credential column is possible. CSV inside multi-range (`206`) responses, untyped byte-range parts, and requests carrying `Content-Range` are treated as partial and withheld.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.25
+
+*Credential screening hardening*
+
+A security patch for v2.4.x credential screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Form and field names:** credential names in dotted form fields, such as `credentials.password`, are recognized in previews and exports, as bracketed names already were.
+- **Headers:** any header whose name ends in `-Authorization`, such as `X-Emby-Authorization`, is treated as a credential.
+- **Exec reports:** private JSON Web Key members, such as a symmetric `k`, are withheld from the retained output tails even when the JSON object was not completed. OpenPGP private key blocks are withheld like other private keys. The child process and live output are unchanged.
+- **Exports:** OpenPGP private key blocks, including ones with armor headers, block export. CSV bodies with a populated credential column, named like a credential field or header, block export. CSV that cannot be screened reliably is withheld: a `sep=` directive, a partial range response, or records separated only by carriage returns.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.24
+
+*Credential screening hardening*
+
+A security patch for v2.4.x credential screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **MCP recordings:** a record-mode `exec_run` checks the recorded tape, including its final encoded bytes, against the signing registries of both the child proxy and the MCP server before `tape_out` is written.
+- **Exec reports:** credential-named JSON members, such as an OAuth `refresh_token`, are withheld from the retained stdout and stderr tails and from imported report tails. The child process and live output are unchanged.
+- **GraphQL exports:** GraphQL operations sent as JSON (`query`, single or batched) with credential arguments, including values passed through `variables`, block export and are left out of previews. Operations that cannot be fully scanned are treated as unsafe.
+- **Headers:** the Swift temp-URL key headers `X-Account-Meta-Temp-URL-Key` and `X-Container-Meta-Temp-URL-Key`, and their `-2` variants, are treated as credentials.
+- **Windows CA store:** `ca init` creates the CA directory and key with access limited to the current user, SYSTEM and Administrators. It refuses directories or keys that other users can read or write, including access that would be inherited by new files.
+
+### Compatibility
+go.mod and action.yml are unchanged. On Windows, an existing CA directory that other accounts can access is now rejected with an insecure-permissions error.
+
+## v2.4.23
+
+*Credential screening hardening*
+
+A security patch for v2.4.x credential screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Exec reports:** sensitive header lines such as `Set-Cookie`, including folded continuation lines and verbose client trace rows, are withheld from the retained stdout and stderr tails and from imported report tails. The password in `redis-cli AUTH`, including `--cluster call` and `--quoted-input` forms, is omitted from the report copy. The child process runs with its arguments unchanged, and live output is unchanged.
+- **XML exports:** nonempty credential-named XML elements, such as a SOAP `Password` element outside WS-Security, block export, including in recorded WebSocket messages.
+- **GraphQL and YAML exports:** `application/graphql` bodies with literal credential arguments, including variable defaults used in fragments, and unsigned YAML bodies with credential-named keys, such as `stringData.password`, block export. YAML that cannot be screened reliably is withheld.
+- **Headers and URLs:** `X-Storage-Pass` is treated as a credential. The `old_password`, `new_password1` and `new_password2` query and form names are redacted. Telegram bot tokens in URL paths are redacted in published URLs, history and recordings; the forwarded request is unchanged.
+- **Recordings:** successful legacy vCenter `POST /rest/com/vmware/cis/session` response bodies are withheld, like `/api/session`.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.22
+
+*Credential screening hardening*
+
+A security patch for v2.4.x credential screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Exec reports:** sensitive header lines such as `Set-Cookie` and `X-API-Key`, including verbose client trace lines and their continuation rows, are withheld from the retained stderr tail. Values passed to `wget --post-data` and `--body-data`, `docker login -p`, `redis-cli -a` and `redis-cli --cluster-from-pass` are omitted from the report copy, including abbreviated and BusyBox forms. The child process runs with its arguments unchanged, and live output is unchanged.
+- **XML exports:** nonempty credential-named XML attributes, such as `password` and `token`, block export, including in Base64-decoded documents and recorded WebSocket messages.
+- **JSON exports:** private JSON Web Keys, meaning symmetric key material and private asymmetric parameters, block export. This also covers JWKs in structured `json_eq` expectations and assertion diagnostics. Public key sets are unchanged.
+- **Headers and URLs:** `X-Hasura-Access-Key` and `Cf-Access-Jwt-Assertion` are treated as credentials. The `pwd`, `PHPSESSID` and `X-Plex-Token` query and form names are redacted.
+- **Recordings:** successful vCenter `POST /api/session` response bodies are withheld, matched on the upstream path.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.21
+
+*Signing hardening*
+
+A security patch for v2.4.x signing protection. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Fresh replay signing:** a fresh signed replay is sent only when its recipient matches the configured target's scheme, host and port. Hosts must be plain ASCII and are compared without case. Otherwise the replay is skipped with `signing_recipient_mismatch`. Signed replays to the configured target, preserve mode and cassette replay are unchanged.
+- **SOAP and XML exports:** recordings with a nonempty WS-Security `PasswordText` password are blocked at export, whatever the declared media type. XML bodies that cannot be fully scanned are blocked too.
+- **Exec reports:** values passed to `kubectl --token`, `--docker-password` and `--from-literal` are omitted from the report copy, including when kubectl runs under `nice`. The child process still runs with its arguments unchanged.
+- **Headers:** `vmware-api-session-id` is treated as a credential.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.20
+
+*Signing hardening*
+
+A security patch for v2.4.x signing protection. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Inspector and history:** `Content-Type` parameter values, such as a multipart boundary, are checked against registered signing material, including encoded forms, parameter names and the language field of extended parameters. If one matches, or a value is not valid UTF-8, the whole header is left out. Forwarded requests are unchanged.
+- **URLs:** the `auth` query parameter is treated as a credential and redacted in history and recorded tapes. Forwarded requests are unchanged.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.19
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Exec and MCP:** `exec --tape-out` exports are screened against both the capture and live signing registries, and the file is not written if either changes. `exec_run` replies are screened against the live proxy registry and published under the same fence as `tape_run`. Stopping the proxy during `exec_run` no longer turns a completed job into an error.
+- **Assertions:** assertion names are checked against the final signing registry, including encoded forms. Scalar assertion failures use the JSON member policy, applied to each path member against its own value.
+- **Console and JSON output:** `proxy --json` events and the `/api/faults` and `/api/state` responses are written only while the signing registry is unchanged since screening.
+- **Markup and form exports:** credential-named textareas, XHTML link destinations, `srcset`, `imagesrcset` and `ping` candidates, meta refresh destinations and whitespace-padded links are screened. Callback URLs are screened in URL-encoded, multipart, `text/plain` and Base64-decoded form fields and in form previews.
+- **Headers and URLs:** `X-Auth-User-Service-Key` is treated as a credential. `SAMLResponse` and `X-Amz-Security-Token` query parameters are redacted. Userinfo in nested URLs is redacted, and so are credentials in relative callback references. Signing reset keeps earlier signing material when a retained value contains markup it cannot fully read.
+- **Reports:** in imported reports, `Authorization: Bearer` values are screened, including diff-marked lines and header maps. Imported proxy URLs are reduced to scheme and host, or omitted when malformed.
+- **Exec reports:** operands of `timeout` and `gtimeout` wrappers are omitted from the report copy. Displayed `NO_PROXY` entries and warnings are screened. The child process still runs with its arguments and bypass list unchanged.
+- **Proxy diagnostics:** TLS handshake failures publish the host and SNI only after screening, including decoded labels. If they match, only a fixed reason is shown.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.18
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **MCP:** `proxy_start` targets and `tape_run` replies are withheld if matching signing material is registered later in the same batch; file exports are not written if signing material changes between screening and the final write. Unsigned MCP sessions are unchanged.
+- **Console:** tape downloads, history and event-stream responses are discarded if signing material changes between screening and the write.
+- **Stream previews:** `Authorization: Bearer` header lines are screened in WebSocket, SSE and gRPC previews and in recorded WebSocket messages at export. Live WebSocket traffic is unchanged.
+- **Markup exports:** XHTML inputs under any XML media type, populated password inputs, JSON script elements, and links carrying credential query parameters are screened; HTML and form checks also apply to Base64-decoded documents.
+- **Bodies without a `Content-Type`:** semicolon-separated form fields and newline-delimited JSON records are screened at export.
+- **Headers and URLs:** `Es-Secondary-Authorization` and `X-Ms-Copy-Source-Authorization` are treated as credentials and `X-Ms-Copy-Source` is recorded with credential query values removed; `accessToken` and `SAMLart` query parameters and credentials inside nested redirect URLs are redacted.
+- **Exec reports:** GitLab and Slack tokens are recognised, and positional arguments of shell `-c` scripts are omitted from the report copy. The child still runs with its arguments unchanged and live output is unchanged.
+- **Reports:** imported reports are screened before every output format, including JUnit and GitHub annotations.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.17
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Headers:** the Parse Server `X-Parse-Master-Key` and `X-Parse-Read-Only-Master-Key` headers are treated as credentials. Original-request URL headers such as `X-Original-URL` and `X-Envoy-Original-Path` are recorded with credential query values removed, for requests and cassette responses.
+- **URLs:** `jsessionid` path parameters (including percent-encoded names) are redacted in history, recordings and gRPC call labels. Forwarded requests are unchanged.
+- **Exports and previews:** request bodies sent without a `Content-Type` get the form checks at export; hidden HTML inputs that carry a token are blocked whatever the attribute order; `Authorization: Bearer` header lines in HTTP bodies are screened in previews and exports, including percent- and character-reference-encoded text; `code_verifier` is treated as a credential.
+- **Exec reports:** Basic authorization headers after carriage-return progress lines are suppressed; credentials in curl `--proxy1.0` endpoints are omitted from the report copy. The child still runs with its arguments unchanged and live output is unchanged.
+- **Reports and names:** `report --json` screens imported reports, including assertion names; assertion names carrying encoded credentials are redacted in results and diffs; replay-capacity and unsupported-SSE-encoding warnings and skip reasons screen rule IDs and encodings even without signing.
+- **MCP:** names in batched replies are withheld if matching signing material is registered later in the same batch. Unsigned MCP sessions are unchanged.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
+## v2.4.16
+
+*Signing and export hardening*
+
+A security patch for v2.4.x signing protection and export screening. It adds no features, no schema change and no dependencies. All 46 example tapes produce the same reports and exit codes as v2.4.0.
+
+### Fixed
+- **Reset:** signing keys written with HTML character references stay protected after the signing configuration is removed and the proxy is reset.
+- **MCP:** inline `tape_export` replies are withheld if signing material is registered before the reply is written. Unsigned MCP sessions are unchanged.
+- **Exports and previews:** Socket.IO packets sent over HTTP polling (including JSONP `d` fields and other text subtypes), JSON documents inside URL-encoded form values, request bodies sent without a `Content-Type`, and newline-delimited JSON previews served as `text/plain` are screened for credential members.
+- **Exec reports:** `Authorization: Bearer` header lines are suppressed in retained output whatever the token format, including after carriage-return progress lines and across output truncation; credentials in curl SOCKS and `--preproxy` endpoints are omitted from the report copy. The child still runs with its arguments unchanged and live output is unchanged.
+- **Names and headers:** Base64- and repeatedly percent-encoded credentials in tape labels are screened; the `api-key` query parameter and the `X-Tableau-Auth` header are treated as credentials.
+
+### Compatibility
+go.mod and action.yml are unchanged.
+
 ## v2.4.15
 
 *Recording, export and report hardening*
@@ -348,7 +566,7 @@ Console export, record tape output, and all MCP tape export formats scan URLs, r
 Export fails closed with `unsupported_encoding` or `uninspectable` when a representation cannot be inspected safely. This includes invalid or unsupported compression, transfer encodings, charsets and archive containers; malformed MIME, `message/*`, and `multipart/digest`; MIME encoded words and encoded or continued header parameters; unfinished escape-bearing JSON strings; and private-key spans that cannot be removed in full. Declared and signature-detected gzip and zlib use bounded decoding. Every retained HTTP and MIME header value is scanned both as text and with URL/query semantics. Inspection has depth and work limits; exceeding either blocks export.
 Blocked exports report the secret family and a scanner-defined field path, not the credential, header name, or local file path. CLI exits `2`; MCP returns `EXPORT_BLOCKED`. `--redact-secrets`, the console redaction option, or MCP `redact_secrets: true` replaces safely rewritable material with `REDACTED` and sets `redacted: true`. Output is emitted only after a clean rescan. There is no bypass. Review recordings before sharing; patterns cannot find arbitrary credentials.
 
-As of [v2.5.0](docs/v2.5.0.md), export redacts by default and sets `redacted: true` only when it rewrites. Explicit `false` selects block-on-detection, not raw output.
+As of [v2.5.0](#v250), export redacts by default and sets `redacted: true` only when it rewrites. Explicit `false` selects block-on-detection, not raw output.
 
 The secret check is a best-effort guard against accidental credential leaks in recorded traffic. It is not a defence against a deliberately crafted tape or upstream response; review tapes from untrusted sources before sharing.
 Wire logs and telemetry are not secret-scanned; do not share them.
