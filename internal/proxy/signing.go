@@ -291,7 +291,8 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	if !form {
 		text := strings.TrimLeft(preview, "\ufeff \t\r\n")
 		if declaredJSON || jsonLooking(text) {
-			if valid := json.Valid([]byte(text)); !valid && declaredJSON || valid && signing.HasJSONCredential(text, nil) {
+			budget := bodyPreviewLimit * 8
+			if valid := json.Valid([]byte(text)); !valid && declaredJSON || valid && (signing.HasJSONCredential(text, nil) || signing.GraphQLEnvelopeCredential(text, &budget)) {
 				return false
 			}
 		}
@@ -307,7 +308,7 @@ func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, pl
 	unsafe := screenPreview(sensitive, bodyPreviewLimit, true, true, true, true)
 	if form || !plainText && !declaredJSON && strings.Contains(preview, "=") {
 		if !safeFormComponents(preview, true, unsafe, func(name, value string) bool {
-			return streamHasJSONCredential(value) || polling && name == "d" && previewHasPollingFormCredential(value)
+			return signing.FormURLHasCredential(value) || streamHasJSONCredential(value) || polling && name == "d" && previewHasPollingFormCredential(value)
 		}) {
 			return false
 		}
@@ -372,11 +373,11 @@ func UnsafeFaultLabel(sensitive *signing.Sensitive, value string) bool {
 
 // UnsafeMismatchValue screens decoded text and JSON members without probing compressed data.
 func UnsafeMismatchValue(sensitive *signing.Sensitive, value string) bool {
-	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false, false)(value)
+	return screenPreview(sensitive, max(bodyPreviewLimit, len(value)), true, false, false, true)(value)
 }
 
 func previewScreen(sensitive *signing.Sensitive, limit int, jsonMembers bool) func(string) bool {
-	return screenPreview(sensitive, limit, jsonMembers, true, true, false)
+	return screenPreview(sensitive, limit, jsonMembers, true, true, true)
 }
 
 func matchesPreviewBearer(text string) bool {

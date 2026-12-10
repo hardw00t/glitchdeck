@@ -348,6 +348,8 @@ Console export, record tape output, and all MCP tape export formats scan URLs, r
 Export fails closed with `unsupported_encoding` or `uninspectable` when a representation cannot be inspected safely. This includes invalid or unsupported compression, transfer encodings, charsets and archive containers; malformed MIME, `message/*`, and `multipart/digest`; MIME encoded words and encoded or continued header parameters; unfinished escape-bearing JSON strings; and private-key spans that cannot be removed in full. Declared and signature-detected gzip and zlib use bounded decoding. Every retained HTTP and MIME header value is scanned both as text and with URL/query semantics. Inspection has depth and work limits; exceeding either blocks export.
 Blocked exports report the secret family and a scanner-defined field path, not the credential, header name, or local file path. CLI exits `2`; MCP returns `EXPORT_BLOCKED`. `--redact-secrets`, the console redaction option, or MCP `redact_secrets: true` replaces safely rewritable material with `REDACTED` and sets `redacted: true`. Output is emitted only after a clean rescan. There is no bypass. Review recordings before sharing; patterns cannot find arbitrary credentials.
 
+As of [v2.5.0](docs/v2.5.0.md), export redacts by default and sets `redacted: true` only when it rewrites. Explicit `false` selects block-on-detection, not raw output.
+
 The secret check is a best-effort guard against accidental credential leaks in recorded traffic. It is not a defence against a deliberately crafted tape or upstream response; review tapes from untrusted sources before sharing.
 Wire logs and telemetry are not secret-scanned; do not share them.
 

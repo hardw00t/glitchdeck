@@ -461,7 +461,7 @@ $("#copy-cli").onclick = async () => {
   }
 };
 $("#redact-secrets").onchange = (event) => {
-  $("#export-button").href = event.target.checked ? "/api/tape/export?redact_secrets=true" : "/api/tape/export";
+  $("#export-button").href = event.target.checked ? "/api/tape/export" : "/api/tape/export?redact_secrets=false";
 };
 $("#export-button").onclick = async (event) => {
   event.preventDefault();

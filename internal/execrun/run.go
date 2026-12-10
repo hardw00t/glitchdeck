@@ -40,12 +40,12 @@ import (
 
 type Options struct {
 	Command              []string
-	TapePath             string
+	TapePath, TapeOut    string
 	Mode                 string
-	TapeOut              string
 	TapeDestination      *Destination
-	RedactSecrets        bool
+	RedactSecrets        *bool
 	OmitRecordAllow      bool
+	RecordSigningGuard   func(tape.Tape, bool) (func([]byte, func() error) (bool, error), error)
 	Target               string
 	Listen               string
 	UI                   string
@@ -59,6 +59,7 @@ type Options struct {
 	UpstreamCA           string
 	InsecureUpstream     bool
 	ProxyAuth            bool
+	IngressTokenEnv      *string
 	JSON                 bool
 	AllowRemote          bool
 	AllowLoopbackEgress  bool
@@ -403,10 +404,11 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		hosts.observe(event)
 	})
 	p = proxy.New(parsed, fault.Config{Seed: seed, Rules: t.Rules}, bus)
+	var serveReplay []func()
 	if demoListener != nil {
 		demoHandler = demo.NewWithSigning(p.SigningSensitive)
 		app := &http.Server{Handler: demoHandler, Protocols: demo.Protocols()}
-		go app.Serve(demoListener)
+		serveReplay = append(serveReplay, func() { app.Serve(demoListener) })
 		defer app.Close()
 	}
 	var frameErrors proxy.FrameErrorLog
@@ -414,8 +416,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	p.SetSeq(t.StartSeq)
 	defer p.Close()
 	registerSigning(p.SigningSensitive())
-	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow}
-	opts.SigningEnabled = signingEnabled
+	opts := proxy.Options{Demo: demoHandler != nil, UpstreamAllow: append(t.UpstreamAllow, o.UpstreamAllow...), TLSPassthrough: append(append([]string{}, t.TLSPassthrough...), o.TLSPassthrough...), InsecureUpstream: o.InsecureUpstream, AllowLoopbackEgress: o.AllowLoopbackEgress, RequireUpstreamAllow: o.RequireUpstreamAllow, SigningEnabled: signingEnabled}
 	opts.SigningReport = &reportSigning
 	opts.SuppressStderr = o.DetachStdio || o.Mode == "record"
 	var demoTLSPhysical, targetPhysical string
@@ -457,7 +458,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 				due = seq != 0 && seq >= change.BeforeSeq
 			}
 			if due {
-				before := p.SetConfigAt(fault.Config{Seed: change.Seed, Rules: change.Rules})
+				before, err := p.SetConfigAt(fault.Config{Seed: change.Seed, Rules: change.Rules})
+				if err != nil {
+					continue
+				}
 				if recording != nil {
 					if seq != 0 {
 						before = seq
@@ -566,7 +570,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		protocols := demo.Protocols()
 		protocols.SetHTTP2(true)
 		server := &http.Server{Handler: demoHandler, Protocols: protocols, TLSConfig: &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12}}
-		go server.ServeTLS(l, "", "")
+		serveReplay = append(serveReplay, func() { server.ServeTLS(l, "", "") })
 		defer server.Close()
 		demoTLSAuthority = l.Addr().String()
 		env = append(env, "GLITCHDECK_DEMO_TLS=https://"+l.Addr().String())
@@ -582,7 +586,10 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		opts.ProxyAuth = hex.EncodeToString(token[:])
 		proxyURL = "http://glitchdeck:" + opts.ProxyAuth + "@" + listenerAddr
 	}
-	p.SetOptions(opts)
+	serveProxy, err := o.prepareProxy(p, listener, opts, t)
+	if err != nil {
+		return finish(2, "USAGE_ERROR", err)
+	}
 	authorizeReplayListener := func(w http.ResponseWriter, r *http.Request) bool {
 		bind, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 		if bind == nil || !localweb.Allowed(r, bind.String()) {
@@ -592,7 +599,6 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		return true
 	}
 	childTarget := target
-	var serveReplay []func()
 	if replay && parsed != nil {
 		physical, listenErr := listen("tcp", "127.0.0.1:0")
 		if listenErr != nil {
@@ -696,16 +702,16 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 			}
 		}()
 	}
-	go p.Serve(listener)
+	go serveProxy()
 	noProxy := listenerAddr
 	if o.DetachStdio || replay {
 		e.Exec.NoProxy = listenerAddr
-		if os.Getenv("NO_PROXY") != "" || os.Getenv("no_proxy") != "" {
+		if o.inheritedBypass("NO_PROXY") != "" || o.inheritedBypass("no_proxy") != "" {
 			warn("no_proxy: ignored inherited bypass entries")
 		}
 	} else {
 		var dropped []string
-		noProxy, dropped = mergeNoProxy(os.Getenv("NO_PROXY"), os.Getenv("no_proxy"), o.NoProxy, listenerAddr, parsed)
+		noProxy, dropped = mergeNoProxy(o.inheritedBypass("NO_PROXY"), o.inheritedBypass("no_proxy"), o.NoProxy, listenerAddr, parsed)
 		safeTarget := "(forward-only)"
 		if parsed != nil {
 			safeTarget = "(unreported)"
@@ -716,7 +722,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		e.Exec.NoProxy, e.Exec.NoProxyDropped = reportNoProxy(noProxy), dropped
 		for _, entry := range dropped {
 			sensitive := liveReportSigning()
-			if sensitive.Matches(entry) || sensitive.Matches(safeTarget) || parsed != nil && sensitive.Matches(parsed.Host) {
+			if signing.MatchesCredential(safeTarget) || sensitive.Matches(entry) || sensitive.Matches(safeTarget) || parsed != nil && (signing.MatchesCredential(parsed.Host) || sensitive.Matches(parsed.Host)) {
 				warn("no_proxy: dropped inherited bypass entry for target")
 			} else {
 				warn(fmt.Sprintf("no_proxy: dropped %q from inherited NO_PROXY; it would bypass glitchdeck for target %s (pass --no-proxy %s to keep it)", entry, safeTarget, entry))
@@ -737,13 +743,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		cmd.Env = os.Environ()
 		cmd.Stdin = os.Stdin
 	}
-	if replay {
-		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			const prefix = "GLITCHDECK_"
-			return len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix)
-		})
-	}
+	cmd.Env = o.childEnvironment(cmd.Env, replay)
 	cmd.Env = append(cmd.Env, env...)
 	limit := o.TailBytes
 	if limit <= 0 {
@@ -767,6 +767,8 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 		cmd.Stdout = io.MultiWriter(os.Stdout, &stdout)
 		cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	}
+	var stdoutHeader, stderrHeader tailHeader
+	stdout.evictedHeader, stderr.evictedHeader = &stdoutHeader, &stderrHeader
 	if err = setupProcess(cmd, o.Grace); err != nil {
 		return finish(3, "PROCESS_SETUP_FAILED", err)
 	}
@@ -963,7 +965,7 @@ func Run(ctx context.Context, t tape.Tape, o Options) (result Envelope) {
 	}
 	if recording != nil {
 		recording.Stop()
-		if err := writeRecording(recording, t, o); err != nil {
+		if err := writeRecording(recording, p, t, o); err != nil {
 			var blocked *tape.ExportBlockedError
 			if errors.As(err, &blocked) {
 				safeRecordMessage = blocked.Error()
@@ -1179,12 +1181,16 @@ func unsafeTapePath(path string, sensitive *signing.Sensitive) bool {
 	return false
 }
 
-func (e *Envelope) screenAssertionNames() {
+func (e *Envelope) screenAssertionNames(sensitive *signing.Sensitive) {
 	var unsafeNames map[int]map[string]struct{}
 	maxName := 0
 	for i := range e.Assertions {
 		a := &e.Assertions[i]
-		if name := tape.ScreenAssertionName(a.Name); name != a.Name {
+		name := tape.ScreenAssertionName(a.Name)
+		if name == a.Name && sensitive.Active() && proxy.UnsafeFaultLabel(sensitive, name) {
+			name = "[redacted]"
+		}
+		if name != a.Name {
 			n := len(a.Name)
 			if unsafeNames == nil {
 				unsafeNames = make(map[int]map[string]struct{})
@@ -1231,8 +1237,10 @@ func (e *Envelope) ScreenSigningOutput(sensitive *signing.Sensitive) {
 		if e.Exec.StderrTruncated && !e.Exec.stderrBoundaryVerified || unsafeReportTail(e.Exec.StderrTail) {
 			e.Exec.StderrTail, e.Exec.StderrTruncated = "", e.Exec.StderrBytes != 0
 		}
+		screenImportedTail(&e.Exec.StdoutTail, &e.Exec.StdoutTruncated, &e.Exec.stdoutBoundaryVerified)
+		screenImportedTail(&e.Exec.StderrTail, &e.Exec.StderrTruncated, &e.Exec.stderrBoundaryVerified)
 	}
-	e.screenAssertionNames()
+	e.screenAssertionNames(sensitive)
 	if !sensitive.Active() {
 		return
 	}
@@ -1330,18 +1338,21 @@ func startAssertionProxy(p *proxy.Proxy, proxyPassword string) (addr, password s
 }
 
 type tail struct {
-	b           []byte
-	limit       int
-	boundUTF8   bool
-	countOnly   bool
-	total       int64
-	clipped     bool
-	evictedAuth tailAuth
-	evictedPEM  tailPEM
+	b                 []byte
+	limit             int
+	boundUTF8         bool
+	countOnly         bool
+	total             int64
+	clipped           bool
+	evictedAuth       tailAuth
+	evictedPEM        tailPEM
+	evictedJSON       tailJSON
+	evictedHeader     *tailHeader
+	evictedAssignment tailAssignment
 }
 
 var (
-	privateKeyMarker   = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY)-----`)
+	privateKeyMarker   = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----`)
 	longPrivateKeyHead = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-{0,4}$`)
 )
 
@@ -1350,6 +1361,7 @@ type tailPEM struct {
 	n       int
 	label   string
 	unsafe  bool
+	midLine bool
 }
 
 func (p *tailPEM) advance(data []byte) {
@@ -1366,6 +1378,7 @@ func (p *tailPEM) advance(data []byte) {
 func (p *tailPEM) compact() {
 	if cut := p.n - len(p.pending)/2; cut > 0 {
 		cut = p.scan(cut)
+		p.midLine = p.pending[cut-1] != '\n'
 		p.n = copy(p.pending[:], p.pending[cut:p.n])
 	}
 }
@@ -1378,14 +1391,18 @@ func (p *tailPEM) scan(cut int) int {
 		if m == nil || i+m[0] >= cut {
 			break
 		}
+		from, to := i+m[0], i+m[1]
+		standalone := (from == 0 && !p.midLine || from > 0 && data[from-1] == '\n') &&
+			(bytes.HasPrefix(data[to:], []byte("\n")) || bytes.HasPrefix(data[to:], []byte("\r\n")))
 		label := data[i+m[4] : i+m[5]]
 		if data[i+m[2]] == 'B' {
-			p.unsafe = p.unsafe || p.label != ""
+			p.unsafe = p.unsafe || p.label != "" || !standalone
 			p.label = string(label)
-		} else if p.label == string(label) {
+		} else if standalone && p.label != "" {
+			p.unsafe = p.unsafe || p.label != string(label)
 			p.label = ""
 		}
-		i += m[1]
+		i = to
 	}
 	// shortcut: fail closed on overlong labels, extend lookahead only if a supported format needs it.
 	if cut < p.n {
@@ -1483,6 +1500,122 @@ func (a *tailAuth) advance(p []byte) {
 	}
 }
 
+// Keep header and trace state across the tail's eviction boundary.
+type tailHeader struct {
+	name         [128]byte
+	n            int
+	spaced       bool
+	sensitive    bool
+	trace        bool
+	continuation bool
+	prefix       [80]byte
+	prefixLen    int
+}
+
+func (h *tailHeader) scan(p []byte) {
+	h.prefixLen += copy(h.prefix[h.prefixLen:], p)
+	if h.sensitive {
+		return
+	}
+	for _, c := range p {
+		switch {
+		case c == ':':
+			// shortcut: withhold overlong field names rather than guessing their sensitivity.
+			if h.n > len(h.name) || h.n != 0 && signing.SensitiveHeader(string(h.name[:h.n])) {
+				h.sensitive = true
+				return
+			}
+			h.n = 0
+		case c == ' ' || c == '\t':
+			h.spaced = true
+		case c|0x20 >= 'a' && c|0x20 <= 'z' || c >= '0' && c <= '9' ||
+			strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)):
+			if h.spaced {
+				h.n, h.spaced = 0, false
+			}
+			if h.n < len(h.name) {
+				h.name[h.n] = c
+			}
+			h.n = min(h.n+1, len(h.name)+1)
+		default:
+			h.n = 0
+		}
+	}
+}
+
+func (h *tailHeader) finishLine() bool {
+	rawPrefix := h.prefix[:h.prefixLen]
+	folded := h.continuation && len(rawPrefix) > 0 && (rawPrefix[0] == ' ' || rawPrefix[0] == '\t')
+	prefix := bytes.TrimLeft(rawPrefix, " \t")
+	if len(prefix) >= 16 && prefix[2] == ':' && prefix[5] == ':' && prefix[8] == '.' {
+		_, prefix, _ = bytes.Cut(prefix, []byte(" "))
+		prefix = bytes.TrimLeft(prefix, " \t")
+	}
+	if len(prefix) != 0 && prefix[0] == '[' {
+		if _, rest, ok := bytes.Cut(prefix, []byte("] ")); ok {
+			prefix = rest
+		}
+	}
+	if bytes.HasPrefix(prefix, []byte("< ")) || bytes.HasPrefix(prefix, []byte("> ")) {
+		prefix = prefix[2:]
+		folded = folded || h.continuation && len(prefix) > 0 && (prefix[0] == ' ' || prefix[0] == '\t')
+	}
+	trace := bytes.HasPrefix(prefix, []byte("<= Recv header,")) || bytes.HasPrefix(prefix, []byte("=> Send header,"))
+	continuation := false
+	if offset, _, ok := bytes.Cut(prefix, []byte(": ")); ok && len(offset) >= 4 && len(offset) <= 16 {
+		if n, err := strconv.ParseUint(string(offset), 16, 64); err == nil {
+			trace = h.trace
+			continuation = h.sensitive || n != 0 && h.continuation
+		}
+	}
+	sensitive := h.sensitive || trace || continuation || folded
+	*h = tailHeader{trace: trace, continuation: sensitive}
+	return sensitive
+}
+
+func (h *tailHeader) advance(p []byte) {
+	for len(p) != 0 {
+		line, rest, found := bytes.Cut(p, []byte{'\n'})
+		h.scan(line)
+		if !found {
+			return
+		}
+		h.finishLine()
+		p = rest
+	}
+}
+
+func screenReportLines(h *tailHeader, a tailAssignment, b []byte) ([]byte, bool) {
+	var screened []byte
+	clipped := false
+	keep := b
+	for len(b) != 0 {
+		line, rest, _ := bytes.Cut(b, []byte{'\n'})
+		header := false
+		if h != nil {
+			h.scan(line)
+			header = h.finishLine()
+		}
+		a.scan(line)
+		if a.finishLine() || header {
+			screened = append(screened, keep[:len(keep)-len(b)]...)
+			keep = rest
+			clipped = true
+		}
+		b = rest
+	}
+	if screened == nil {
+		return keep, clipped
+	}
+	return append(screened, keep...), clipped
+}
+
+func screenImportedHeaders(text *string, truncated, boundaryVerified *bool) {
+	if clean, clipped := screenReportLines(&tailHeader{}, tailAssignment{}, []byte(*text)); clipped {
+		*text, *truncated, *boundaryVerified = strings.TrimSpace(string(clean)), true, true
+	}
+}
+
 func (t *tail) Write(p []byte) (int, error) {
 	n := len(p)
 	t.total += int64(n)
@@ -1499,14 +1632,27 @@ func (t *tail) Write(p []byte) (int, error) {
 	if len(p) >= window {
 		t.evictedAuth.advance(t.b)
 		t.evictedPEM.advance(t.b)
+		t.evictedJSON.advance(t.b)
+		t.evictedJSON.advance(p[:len(p)-window])
 		t.evictedPEM.advance(p[:len(p)-window])
 		t.evictedAuth.advance(p[:len(p)-window])
+		t.evictedAssignment.advance(t.b)
+		t.evictedAssignment.advance(p[:len(p)-window])
+		if t.evictedHeader != nil {
+			t.evictedHeader.advance(t.b)
+			t.evictedHeader.advance(p[:len(p)-window])
+		}
 		t.b = append(t.b[:0], p[len(p)-window:]...)
 		return n, nil
 	}
 	if drop := len(t.b) + len(p) - window; drop > 0 {
 		t.evictedAuth.advance(t.b[:drop])
 		t.evictedPEM.advance(t.b[:drop])
+		t.evictedJSON.advance(t.b[:drop])
+		t.evictedAssignment.advance(t.b[:drop])
+		if t.evictedHeader != nil {
+			t.evictedHeader.advance(t.b[:drop])
+		}
 		t.b = t.b[:copy(t.b, t.b[drop:])]
 	}
 	t.b = append(t.b, p...)
@@ -1551,6 +1697,23 @@ func (t *tail) render(screenBearer bool) string {
 	}
 	if len(b) > t.limit {
 		b = b[len(b)-t.limit:]
+	}
+	offset := len(t.b) - len(b)
+	if screenBearer {
+		j, a := t.evictedJSON, t.evictedAssignment
+		j.advance(t.b[:offset])
+		a.advance(t.b[:offset])
+		var h *tailHeader
+		if t.evictedHeader != nil {
+			state := *t.evictedHeader
+			state.advance(t.b[:offset])
+			h = &state
+		}
+		var clipped bool
+		b, clipped = screenReportJSON(j, a, b)
+		t.clipped = t.clipped || clipped
+		b, clipped = screenReportLines(h, a, b)
+		t.clipped = t.clipped || clipped
 	}
 	if !utf8.Valid(b) {
 		b = bytes.ToValidUTF8(b, []byte("�"))

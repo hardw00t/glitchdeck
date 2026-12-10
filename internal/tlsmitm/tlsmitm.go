@@ -92,10 +92,13 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(name, path)
 }
 func (s Store) Init(force bool) (*CA, error) {
-	if e := os.MkdirAll(s.Dir, 0700); e != nil {
+	if e := makeCADir(s.Dir); e != nil {
 		return nil, e
 	}
 	if e := s.checkDir(); e != nil {
+		return nil, e
+	}
+	if e := checkExistingCAKey(filepath.Join(s.Dir, "ca-key.pem")); e != nil {
 		return nil, e
 	}
 	if !force {
@@ -114,7 +117,7 @@ func (s Store) Init(force bool) (*CA, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = atomicWrite(filepath.Join(s.Dir, "ca-key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600); e != nil {
+	if e = writeCAKey(filepath.Join(s.Dir, "ca-key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})); e != nil {
 		return nil, e
 	}
 	if e = atomicWrite(s.CertPath(), c.PEM, 0644); e != nil {
@@ -127,17 +130,7 @@ func (s Store) Load() (*CA, error) {
 		return nil, e
 	}
 	path := filepath.Join(s.Dir, "ca-key.pem")
-	st, e := os.Stat(path)
-	if e != nil {
-		return nil, e
-	}
-	if !st.Mode().IsRegular() {
-		return nil, errors.New("CA key must be a regular file")
-	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
-		return nil, ErrInsecurePerms
-	}
-	k, e := os.ReadFile(path)
+	k, e := readCAKey(path)
 	if e != nil {
 		return nil, e
 	}
@@ -186,14 +179,7 @@ func signingValidity(cert *x509.Certificate, now time.Time) error {
 }
 
 func (s Store) checkDir() error {
-	info, err := os.Stat(s.Dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return ErrInsecurePerms
-	}
-	return nil
+	return checkCADir(s.Dir)
 }
 
 type cacheEntry struct {

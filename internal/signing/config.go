@@ -14,14 +14,16 @@ type Config struct {
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+func validSecretEnv(name string) bool {
+	return envName.MatchString(name) && !strings.Contains(name, "whsec_") && !strings.Contains(name, "sk_") &&
+		!strings.Contains(name, "rk_") && !strings.Contains(name, "pk_") && !MatchesCredential(name)
+}
+
 func (c Config) Validate(path string) error {
 	if c.Scheme != "stripe" {
 		return fmt.Errorf("%s.scheme: must be stripe", path)
 	}
-	if !envName.MatchString(c.SecretEnv) || strings.Contains(c.SecretEnv, "whsec_") || strings.Contains(c.SecretEnv, "sk_") || strings.Contains(c.SecretEnv, "rk_") || strings.Contains(c.SecretEnv, "pk_") {
-		return fmt.Errorf("%s.secret_env: must be a POSIX environment variable name, not a secret", path)
-	}
-	if MatchesCredential(c.SecretEnv) {
+	if !validSecretEnv(c.SecretEnv) {
 		return fmt.Errorf("%s.secret_env: must be a POSIX environment variable name, not a secret", path)
 	}
 	if c.Mode != "" && c.Mode != "fresh" && c.Mode != "preserve" {

@@ -4,6 +4,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"fmt"
+	"html"
 	"maps"
 	"mime"
 	"reflect"
@@ -197,7 +198,12 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 				}
 				budget.polling = strings.EqualFold(v.FieldByName("Method").String(), "POST") && signing.IsEngineIOPolling(target)
 			}
-			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, field+".body", redact, budget)
+			partial := cassette && v.FieldByName("Status").Int() == 206
+			if partial && budget.protectSigning && encoding == "" && value == "REDACTED" && v.FieldByName("Truncated").Bool() {
+				// The recorder has already replaced the clipped body with a literal marker.
+				partial = false
+			}
+			clean, c, err := scanExportHTTPBody(value, encoding, headers, flagged, partial, field+".body", redact, budget)
 			budget.polling = false
 			if redact && replaceUnscannable(err) {
 				clean, c, err, replaced = "REDACTED", true, nil, true
@@ -303,7 +309,7 @@ func scanExportStruct(v reflect.Value, field string, redact, generatedMarkers bo
 	return out, changed, nil
 }
 
-func scanExportHTTPBody(body, storage string, headers map[string]string, flagged bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
+func scanExportHTTPBody(body, storage string, headers map[string]string, flagged, partial bool, field string, redact bool, budget *scanBudget) (string, bool, error) {
 	if storage == "base64" && budget.sensitive != nil {
 		decoded, _ := (CassetteResponse{Body: body, BodyEncoding: storage}).Bytes()
 		if budget.sensitive.Matches(string(decoded)) {
@@ -325,28 +331,59 @@ func scanExportHTTPBody(body, storage string, headers map[string]string, flagged
 			transfer = value
 		case "grpc-encoding", "transfer-encoding":
 			flagged = flagged || value != "" && !strings.EqualFold(value, "identity")
+		case "content-range":
+			partial = true
+			continue
 		default:
 			continue
 		}
 		flagged = flagged || seen[key]
 		seen[key] = true
 	}
+	if partial {
+		media, _, _ := mime.ParseMediaType(contentType)
+		if media == "text/csv" {
+			return "", false, unsupportedBody(field)
+		}
+	}
 	if flagged || storage != "" && storage != "base64" {
 		return "", false, &ExportBlockedError{Kind: "unscannable_encoding", Field: field}
 	}
 	budget.httpBody = true
+	budget.partialBody = partial
 	clean, changed, err := scanStoredExportBody(body, storage == "base64", encoding, contentType, transfer, field, redact, budget)
 	budget.httpBody = false
+	budget.partialBody = false
 	return clean, changed, err
 }
 
 func scanExportMessages(v reflect.Value, field string, redact bool, budget *scanBudget) (reflect.Value, bool, error) {
+	previous := budget.recordedMessage
+	budget.recordedMessage = true
+	defer func() { budget.recordedMessage = previous }()
 	out, changed := v, false
 	for i := range v.Len() {
 		path := fmt.Sprintf("%s[%d]", field, i)
 		message := v.Index(i).String()
-		clean, c, err := scanExportScalar(message, path, false, redact, false, budget)
+		var entityErr error
+		if strings.Contains(message, "&") {
+			if len(message) > budget.remaining/2 {
+				entityErr = unsupportedBody(path)
+			} else {
+				budget.remaining -= 2 * len(message)
+				if signing.MatchesBearerHeader(html.UnescapeString(message)) {
+					entityErr = &ExportBlockedError{Kind: "bearer_auth", Field: path}
+				}
+			}
+		}
+		clean, c, err := "", false, entityErr
+		if err == nil {
+			clean, c, err = scanExportScalar(message, path, false, redact, false, budget)
+		}
 		if blocked, ok := err.(*ExportBlockedError); ok && redact {
+			if blocked.Kind == "bearer_auth" {
+				clean, c, err = "REDACTED", true, nil
+			}
 			for _, pattern := range signing.CredentialPatterns {
 				if blocked.Kind == pattern.Kind && blocked.Kind != "private_key" && blocked.Kind != "basic_auth" {
 					clean, c, err = "REDACTED", true, nil
@@ -365,6 +402,9 @@ func scanExportMessages(v reflect.Value, field string, redact bool, budget *scan
 			if err := checkJSONCredentialNames(payload, path, false, false, budget); err != nil {
 				return v, false, err
 			}
+		}
+		if err := checkXMLCredentials(clean, path, budget); err != nil {
+			return v, false, err
 		}
 		if c {
 			if !changed {
@@ -386,21 +426,37 @@ func scanExportMap(v reflect.Value, field string, redact, generatedMarkers, omit
 	if redact {
 		out = reflect.MakeMapWithSize(v.Type(), v.Len())
 	}
+	assertionPath := strings.HasPrefix(field, "$.assertions[") && strings.HasSuffix(field, "].json_eq")
+	nestedAssertion := strings.HasPrefix(field, "$.assertions[") && strings.Contains(field, "].json_eq[")
+	var keyType string
 	storedBody := false
+	var sensitiveHeader, headerValue bool
 	for iter := v.MapRange(); iter.Next(); {
-		if strings.EqualFold(exportMapString(iter.Key()), "body_encoding") &&
-			strings.EqualFold(strings.TrimSpace(exportMapString(iter.Value())), "base64") {
+		name := exportMapString(iter.Key())
+		if nestedAssertion && name == "kty" {
+			keyType = exportMapString(iter.Value())
+		}
+		if nestedAssertion && name == "name" && signing.SensitiveHeader(exportMapString(iter.Value())) {
+			sensitiveHeader = true
+		}
+		if nestedAssertion && name == "value" && exportMapString(iter.Value()) != "" {
+			headerValue = true
+		}
+		if strings.EqualFold(name, "body_encoding") && strings.EqualFold(strings.TrimSpace(exportMapString(iter.Value())), "base64") {
 			storedBody = true
-			break
+			if !nestedAssertion {
+				break
+			}
 		}
 	}
+	if sensitiveHeader && headerValue {
+		return v, false, &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
 	iter := v.MapRange()
-	assertionPath := strings.HasPrefix(field, "$.assertions[") && strings.HasSuffix(field, "].json_eq")
-	assertionValue := assertionPath || strings.HasPrefix(field, "$.assertions[") && strings.Contains(field, "].json_eq[")
 	for iter.Next() {
 		key, value := iter.Key(), iter.Value()
 		name := exportMapString(key)
-		if assertionValue && credentialAssertionValue(name, value, assertionPath) {
+		if signing.SensitiveJWKMember(keyType, name) || (assertionPath || nestedAssertion) && credentialAssertionValue(name, value, assertionPath) {
 			return v, false, &ExportBlockedError{Kind: "credential_form", Field: field}
 		}
 		if omitBodyHeaders {

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -432,6 +433,7 @@ func serve(args []string, isDemo bool) int {
 	h2tap := f.String("h2-tap", "on", "HTTP/2 tap")
 	sseMax := f.Int("sse-telemetry-max", 512, "SSE telemetry limit")
 	allowRemote := f.Bool("allow-remote", false, "allow remote listener")
+	ingressEnv := f.String("ingress-token-env", "", "environment variable holding the fresh replay sender token")
 	allowLoopbackEgress := f.Bool("allow-loopback-egress", false, "allow loopback, link-local and unspecified upstream addresses on non-loopback proxy listeners")
 	if showCommandHelp(f, args, "usage: glitchdeck "+name+" [flags]") {
 		return 0
@@ -442,6 +444,16 @@ func serve(args []string, isDemo bool) int {
 	if f.NArg() != 0 || *sseMax < 0 || (*alpn != "" && *alpn != "h1" && *alpn != "h2") || (*h2tap != "on" && *h2tap != "off") {
 		return fail("usage", errors.New("unexpected argument or invalid protocol option"))
 	}
+	var ingressToken *signing.IngressToken
+	var ingressErr error
+	f.Visit(func(arg *flag.Flag) {
+		if arg.Name == "ingress-token-env" {
+			ingressToken, ingressErr = signing.LoadIngressToken(*ingressEnv)
+		}
+	})
+	if ingressErr != nil {
+		return fail("usage", ingressErr)
+	}
 	for i, pattern := range passthrough {
 		if err := proxy.ValidatePassthrough(pattern); err != nil {
 			return fail("usage", fmt.Errorf("tls_passthrough[%d]: %w", i, err))
@@ -450,6 +462,7 @@ func serve(args []string, isDemo bool) int {
 	cfg := fault.Config{Seed: *seed}
 	var startSeq uint64
 	var ignoreJSONPaths []string
+	var scheduled [][]fault.Rule
 	if *tapePath != "" {
 		file, e := os.Open(*tapePath)
 		if e != nil {
@@ -463,6 +476,7 @@ func serve(args []string, isDemo bool) int {
 		cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 		startSeq = t.StartSeq
 		ignoreJSONPaths = t.IgnoreJSONPaths
+		scheduled = t.ScheduledRules()
 		passthrough = append(passthrough, t.TLSPassthrough...)
 	}
 	if err := fault.CheckProxyDebug(); err != nil {
@@ -515,7 +529,7 @@ func serve(args []string, isDemo bool) int {
 	defer ul.Close()
 	bus := telemetry.New()
 	p := proxy.New(u, cfg, bus)
-	opts := proxy.Options{Demo: isDemo, UpstreamAllow: upstreamAllow, TLSPassthrough: passthrough, InsecureUpstream: *insecure, MITMALPN: *alpn, H2TapOff: *h2tap == "off", SSETelemetryMax: *sseMax, AllowLoopbackEgress: *allowLoopbackEgress}
+	opts := proxy.Options{Demo: isDemo, UpstreamAllow: upstreamAllow, TLSPassthrough: passthrough, InsecureUpstream: *insecure, MITMALPN: *alpn, H2TapOff: *h2tap == "off", SSETelemetryMax: *sseMax, AllowLoopbackEgress: *allowLoopbackEgress, IngressToken: ingressToken}
 	if *upstreamCA != "" {
 		data, e := os.ReadFile(*upstreamCA)
 		if e != nil {
@@ -550,6 +564,10 @@ func serve(args []string, isDemo bool) int {
 	p.SetOptions(opts)
 	p.SetSeq(startSeq)
 	defer p.Close()
+	serveProxy, err := p.PrepareServe(pl, scheduled...)
+	if err != nil {
+		return fail("usage", err)
+	}
 	demoURL := ""
 	if isDemo {
 		demoURL = *target
@@ -567,7 +585,7 @@ func serve(args []string, isDemo bool) int {
 	if *asJSON {
 		_, events, stopEvents = bus.Subscribe()
 	}
-	go func() { errs <- p.Serve(pl) }()
+	go func() { errs <- serveProxy() }()
 	for i, s := range servers {
 		l := listeners[i]
 		go func(s *http.Server) { errs <- s.Serve(l) }(s)
@@ -590,7 +608,7 @@ func serve(args []string, isDemo bool) int {
 		eventsDone = make(chan struct{})
 		go func() {
 			defer close(eventsDone)
-			writeJSONEvents(os.Stdout, bus, events)
+			writeJSONEvents(os.Stdout, bus, events, p)
 		}()
 	} else {
 		fmt.Printf("Proxy: http://%s\nUI: http://%s\n", pl.Addr(), ul.Addr())
@@ -604,6 +622,12 @@ func serve(args []string, isDemo bool) int {
 			fmt.Fprintln(os.Stderr, "warning: --open requires a loopback UI URL")
 		} else {
 			cmd := exec.Command(name, args...)
+			if ingressToken != nil {
+				cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+					key, _, _ := strings.Cut(entry, "=")
+					return signing.IsIngressTokenEnv(*ingressEnv, key)
+				})
+			}
 			if err := cmd.Start(); err != nil {
 				fmt.Fprintln(os.Stderr, "warning: opening UI:", err)
 			} else {
@@ -636,15 +660,48 @@ func serve(args []string, isDemo bool) int {
 	return code
 }
 
-func writeJSONEvents(w io.Writer, bus *telemetry.Bus, events <-chan telemetry.Event) {
+func writeJSONEvents(w io.Writer, bus *telemetry.Bus, events <-chan telemetry.Event, proxies ...*proxy.Proxy) {
 	encoder := json.NewEncoder(w)
-	var lastID uint64
+	var lastID, lastSeen uint64
+	gap := func(end uint64) error {
+		return encoder.Encode(map[string]any{"type": "event_gap", "first_id": lastID + 1, "last_id": end})
+	}
 	for event := range events {
-		if event.ID > lastID+1 {
-			_ = encoder.Encode(map[string]any{"type": "event_gap", "first_id": lastID + 1, "last_id": event.ID - 1})
+		lastSeen = event.ID
+		var registry *signing.Sensitive
+		if len(proxies) != 0 {
+			registry = proxies[0].SigningSensitive()
 		}
-		_ = encoder.Encode(map[string]any{"type": "event", "event": bus.Filter(event)})
-		lastID = event.ID
+		_, revision := registry.State()
+		event = bus.Filter(event)
+		write := func() error {
+			if event.ID > lastID+1 {
+				if err := gap(event.ID - 1); err != nil {
+					return err
+				}
+			}
+			lastID = event.ID
+			return encoder.Encode(map[string]any{"type": "event", "event": event})
+		}
+		if registry == nil {
+			_ = write()
+			continue
+		}
+		_, err := proxies[0].WithSigningRegistry(registry, func() error {
+			_, err := registry.WithRevision(revision, func() error {
+				if output, ok := w.(*os.File); ok && output.SetWriteDeadline(time.Now().Add(5*time.Second)) == nil {
+					defer output.SetWriteDeadline(time.Time{})
+				}
+				return write()
+			})
+			return err
+		})
+		if err != nil {
+			return
+		}
+	}
+	if lastSeen > lastID {
+		_ = gap(lastSeen)
 	}
 }
 

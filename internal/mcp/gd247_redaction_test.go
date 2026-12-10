@@ -36,12 +36,16 @@ func TestGD247_R6FaultClearScreensIDs(t *testing.T) {
 func TestGD247_R7TapeValidateScreensLabels(t *testing.T) {
 	secret := "gh" + "p_" + strings.Repeat("Y", 36)
 	s := NewServer(nil, nil, Options{})
-	for _, doc := range []string{"version: 2\ntarget: demo\nname: " + secret + "\n", "version: 2\ntarget: demo\nincomplete: true\nincomplete_reason: " + secret + "\n"} {
-		raw, _ := json.Marshal(map[string]string{"tape_yaml": doc})
-		result, _ := s.call("tape_validate", raw)
-		out, _ := json.Marshal(result)
-		if strings.Contains(string(out), secret) || !strings.Contains(string(out), "[redacted]") {
-			t.Fatal("validation exposed label")
-		}
+	name, _ := json.Marshal(map[string]string{"tape_yaml": "version: 2\ntarget: demo\nname: " + secret + "\n"})
+	result, _ := s.call("tape_validate", name)
+	out, _ := json.Marshal(result)
+	if strings.Contains(string(out), secret) || !strings.Contains(string(out), "[redacted]") {
+		t.Fatal("validation exposed label")
+	}
+	incomplete, _ := json.Marshal(map[string]string{"tape_yaml": "version: 2\ntarget: demo\nincomplete: true\nincomplete_reason: " + secret + "\n"})
+	result, _ = s.call("tape_validate", incomplete)
+	out, _ = json.Marshal(result)
+	if result["error"] != "incomplete tape" || strings.Contains(string(out), secret) || strings.Contains(string(out), "[redacted]") {
+		t.Fatalf("unexpected incomplete tape diagnostic: %s", out)
 	}
 }

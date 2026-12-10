@@ -266,6 +266,10 @@ func (r *recorder) response(res proxy.ResponseRecord) {
 			e.bytes += len(k) + len(headers[k])
 			r.bytes += len(k) + len(headers[k])
 		}
+		if res.WithholdSessionBody && res.Status >= http.StatusOK && res.Status < http.StatusMultipleChoices {
+			// vCenter returns the session credential as the entire response body.
+			res.Body = nil
+		}
 		e.cassette.Response = tape.NewCassetteResponse(res.Status, headers, res.Body, res.Truncated)
 		e.responseBodyClipped = res.Status == http.StatusPartialContent || res.Truncated && !res.TrailersOnly
 		e.cassette.Response.UnscannableEncoding = res.UnscannableEncoding || res.FilteredRepresentation && len(res.Body) != 0
@@ -579,7 +583,7 @@ func omitRecordedHeader(name string) bool {
 
 func recordedURLHeader(name string) bool {
 	switch name {
-	case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-envoy-original-path":
+	case "location", "content-location", "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-uri", "x-envoy-original-path", "x-ms-copy-source":
 		return true
 	}
 	return false

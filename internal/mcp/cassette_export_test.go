@@ -22,13 +22,13 @@ func TestExportBlocksSecretsBeforeFormatDowngrade(t *testing.T) {
 	req, _ := http.NewRequest("GET", proxyURL+"/", nil)
 	exportTestRequest(t, req)
 	for _, format := range []string{"v1", "v2", "v3"} {
-		result, _ := s.call("tape_export", []byte(`{"name":"capture","format":"`+format+`"}`))
+		result, _ := s.call("tape_export", []byte(`{"name":"capture","redact_secrets":false,"format":"`+format+`"}`))
 		err, ok := result["error"].(map[string]string)
 		if !ok || err["code"] != "EXPORT_BLOCKED" || strings.Contains(err["message"], secret) {
 			t.Fatalf("%s: %v", format, result)
 		}
 	}
-	result, _ := s.call("tape_export", []byte(`{"name":"capture","redact_secrets":true}`))
+	result, _ := s.call("tape_export", []byte(`{"name":"capture"}`))
 	data, ok := result["yaml"].(string)
 	if !ok || strings.Contains(data, secret) || !strings.Contains(data, "REDACTED") {
 		t.Fatalf("redaction: %v", result)
@@ -99,7 +99,7 @@ func TestBlockedFileExportDoesNotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, format := range []string{"v1", "v2", "v3"} {
-		result, _ := s.call("tape_export", []byte(`{"name":"capture","out_path":"capture.yaml","format":"`+format+`"}`))
+		result, _ := s.call("tape_export", []byte(`{"name":"capture","redact_secrets":false,"out_path":"capture.yaml","format":"`+format+`"}`))
 		err, ok := result["error"].(map[string]string)
 		data, readErr := os.ReadFile(path)
 		if !ok || err["code"] != "EXPORT_BLOCKED" || readErr != nil || string(data) != "existing" {

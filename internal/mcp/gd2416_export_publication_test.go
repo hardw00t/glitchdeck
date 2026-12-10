@@ -27,6 +27,7 @@ func TestGD2416ExportBatchWithLateSigningKey(t *testing.T) {
 	s := NewServer(bytes.NewReader(batch), &out, Options{})
 	s.bus = telemetry.New()
 	s.setProxy(proxy.New(nil, fault.Config{}, s.bus))
+	prepareLoopbackProxy(t, s.p)
 	s.recording = ui.NewRecorder()
 	s.target = "http://127.0.0.1:1234"
 	if err := s.Serve(); err != nil {

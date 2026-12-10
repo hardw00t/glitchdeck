@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 )
 
 func mergeNoProxy(upper, lower, explicit, listener string, target *url.URL) (string, []string) {
@@ -42,7 +43,7 @@ func mergeNoProxy(upper, lower, explicit, listener string, target *url.URL) (str
 			}
 			if i < 2 && !isExplicit && bypassTarget(s, target) {
 				seen[key] = true
-				dropped = append(dropped, s)
+				dropped = append(dropped, reportNoProxy(s))
 				continue
 			}
 			seen[key] = true
@@ -100,12 +101,12 @@ func bypassTarget(entry string, target *url.URL) bool {
 }
 
 func reportNoProxy(value string) string {
-	if !strings.ContainsAny(value, "@?#") {
+	if !strings.ContainsAny(value, "@?#") && !signing.MatchesCredential(value) {
 		return value
 	}
 	items := strings.Split(value, ",")
 	for i, item := range items {
-		if strings.ContainsAny(item, "@?#") {
+		if strings.ContainsAny(item, "@?#") || signing.MatchesCredential(item) {
 			items[i] = "[redacted]"
 		}
 	}

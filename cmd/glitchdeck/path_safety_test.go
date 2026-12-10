@@ -64,7 +64,7 @@ func TestBlockedExportRemainsPrimaryWhenReportWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GD_CASSETTE_TEST_PATH", "/secret")
-	code, out := launchOutput(t, "exec", "--json", "--tape", input, "--mode", "record", "--tape-out", filepath.Join(dir, "out"), "--report", report, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
+	code, out := launchOutput(t, "exec", "--json", "--tape", input, "--mode", "record", "--redact-secrets=false", "--tape-out", filepath.Join(dir, "out"), "--report", report, "--", os.Args[0], "-test.run=^TestExecHybridCassette$")
 	if code != 2 || !strings.Contains(out, "EXPORT_BLOCKED") || strings.Contains(out, secret) || strings.Contains(out, dir) {
 		t.Fatalf("exit %d output %q", code, out)
 	}
