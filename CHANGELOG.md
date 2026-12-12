@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.5.1 — 2026-12-12
+
+### Maintenance
+
+No user-facing behavior changes.
+
+- Consolidated release notes in this changelog and removed unreferenced screenshots.
+- Removed unused code and moved test-only helpers out of production builds.
+- Added CI checks for static analysis findings, dead code, and function size.
+- Made `TestExecLegacyTerminalEvidence` deterministic by flushing the event-stream response headers before writing events.
+
 ## v2.5.0
 
 ### Fresh webhook replay signing
