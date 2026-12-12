@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/h2tap"
 	"github.com/hardw00t/glitchdeck/internal/tlsmitm"
 )
@@ -144,11 +145,28 @@ type front struct {
 }
 
 func (p *Proxy) Serve(listener net.Listener) error {
+	serve, err := p.PrepareServe(listener)
+	if err != nil {
+		return err
+	}
+	return serve()
+}
+
+// PrepareServe checks deployment policy against the actual bind before serving.
+func (p *Proxy) PrepareServe(listener net.Listener, scheduled ...[]fault.Rule) (func() error, error) {
+	p.gate.Lock()
+	defer p.gate.Unlock()
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.closed || p.server != nil {
-		p.mu.Unlock()
 		_ = listener.Close()
-		return errors.New("proxy already served or closed")
+		return nil, errors.New("proxy already served or closed")
+	}
+	addr := listener.Addr()
+	loopback := loopbackIngress(addr)
+	if err := p.options.checkReplayConfig(loopback, p.cfg.Load().Rules, scheduled); err != nil {
+		_ = listener.Close()
+		return nil, err
 	}
 	f := &front{Listener: listener, accepted: make(chan *connWithMeta), stopped: make(chan struct{}), off: p.options.H2TapOff, routing: make(map[net.Conn]struct{})}
 	if p.options.CA != nil {
@@ -157,7 +175,7 @@ func (p *Proxy) Serve(listener net.Listener) error {
 	protocols := H2CProtocols()
 	protocols.SetHTTP1(true)
 	s := &http.Server{
-		Addr:              listener.Addr().String(),
+		Addr:              bindAddress(addr),
 		Handler:           p,
 		Protocols:         protocols,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -166,9 +184,12 @@ func (p *Proxy) Serve(listener net.Listener) error {
 		},
 	}
 	p.server, p.front = s, f
-	p.mu.Unlock()
-	go f.accept()
-	return s.Serve(f)
+	p.ingressLoopback.Store(loopback)
+	return func() error {
+		go f.accept()
+		defer f.Close()
+		return s.Serve(f)
+	}, nil
 }
 
 func (f *front) accept() {

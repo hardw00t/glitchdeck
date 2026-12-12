@@ -110,38 +110,65 @@ func (s *Server) Serve() error {
 		}
 	}()
 	enc := json.NewEncoder(s.out)
-	write := func(response any, safe *bool) error {
+	write := func(response any, safe *bool, exec *tapePublication) error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 		if safe == nil {
 			return enc.Encode(response)
 		}
 		before, signingEnabled := s.tapeRegistryState()
-		if !signingEnabled {
-			*safe = false
-			return enc.Encode(response)
+		var origin *signing.Sensitive
+		if exec != nil {
+			origin = exec.origin
 		}
+		attemptedFence := false
 		switch s.out.(type) {
 		case *bytes.Buffer, *os.File:
+			if before.registry == nil && exec == nil {
+				break
+			}
+			attemptedFence = true
 			*safe = false
+			_, originRevision := origin.State()
 			data, err := json.Marshal(response)
 			if err != nil {
 				return err
 			}
-			// Keep the registry stable until the line is written. An internal
-			// deadline could cut the line in the middle of a slow pipe write.
-			written, err := s.writeFenced(before, append(data, '\n'))
+			// No deadline: a slow pipe write must not cut the JSON line.
+			var written bool
+			publish := func() error {
+				var err error
+				written, err = s.writeFenced(before, append(data, '\n'))
+				return err
+			}
+			if origin != nil && origin != before.registry {
+				_, err = origin.WithRevision(originRevision, publish)
+			} else {
+				err = publish()
+			}
 			if written || err != nil {
 				return err
 			}
 		}
 		// Unknown writers may call back into the registry during Write.
-		*safe = true
+		*safe = signingEnabled || attemptedFence || origin.Active()
 		return enc.Encode(response)
 	}
 	writeErrors := make(chan error, 1)
 	writeAsync := func(response any) {
-		if err := write(response, nil); err != nil {
+		var safe bool
+		var guard *bool
+		var exec *tapePublication
+		if reply, ok := response.(map[string]any); ok {
+			if publication, ok := reply["result"].(tapePublication); ok {
+				reply["result"] = guardedTapePublication{publication: publication, safe: &safe}
+				guard = &safe
+				if publication.name == "exec_run" {
+					exec = &publication
+				}
+			}
+		}
+		if err := write(response, guard, exec); err != nil {
 			select {
 			case writeErrors <- err:
 			default:
@@ -283,6 +310,10 @@ func (s *Server) Serve() error {
 								initial = s.tapeRegistry()
 							}
 							value, params = s.call(p.Name, p.Arguments)
+							if p.Name == "proxy_start" && params == nil && value["error"] == nil {
+								initial = s.tapeRegistry()
+								result = labelPublication{name: p.Name, value: value, initial: initial, current: s.tapeRegistryState, safe: &safe}
+							}
 							if p.Name == "wire_events" && params == nil && value["error"] == nil {
 								result = wirePublication{value: value, initial: initial, current: s.tapeRegistry, safe: &safe}
 							} else if p.Name == "tape_export" && params == nil && value["yaml"] != nil {
@@ -300,6 +331,9 @@ func (s *Server) Serve() error {
 						}
 						if result == nil {
 							result = publicationToolResult(p.Name, value)
+						}
+						if publication, ok := result.(tapePublication); ok {
+							result = guardedTapePublication{publication: publication, safe: &safe}
 						}
 					default:
 						code = -32601
@@ -321,7 +355,7 @@ func (s *Server) Serve() error {
 				return rpcError(id, code, message, nil)
 			}
 			switch result.(type) {
-			case wirePublication, faultPublication, exportPublication, labelPublication:
+			case wirePublication, faultPublication, exportPublication, labelPublication, guardedTapePublication:
 				hasWireEvents = true
 			}
 			return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
@@ -355,7 +389,7 @@ func (s *Server) Serve() error {
 			if hasWireEvents {
 				guard = &safe
 			}
-			if err := write(response, guard); err != nil {
+			if err := write(response, guard, nil); err != nil {
 				return err
 			}
 		}
@@ -363,21 +397,35 @@ func (s *Server) Serve() error {
 }
 
 func (s *Server) writeFenced(snapshot tapeRegistrySnapshot, data []byte) (bool, error) {
+	write := func() error {
+		n, err := s.out.Write(data)
+		if err == nil && n != len(data) {
+			err = io.ErrShortWrite
+		}
+		return err
+	}
+	return s.withTapeRegistry(snapshot, write)
+}
+
+func (s *Server) withTapeRegistry(snapshot tapeRegistrySnapshot, write func() error) (bool, error) {
 	s.proxyMu.RLock()
 	defer s.proxyMu.RUnlock()
-	if s.proxyGeneration != snapshot.generation || s.p == nil || snapshot.registry == nil {
+	if s.proxyGeneration != snapshot.generation {
+		return false, nil
+	}
+	if snapshot.registry == nil {
+		if s.p != nil {
+			return false, nil
+		}
+		return true, write()
+	}
+	if s.p == nil {
 		return false, nil
 	}
 	written := false
 	_, err := s.p.WithSigningRegistry(snapshot.registry, func() error {
 		var err error
-		written, err = snapshot.registry.WithRevision(snapshot.revision, func() error {
-			n, err := s.out.Write(data)
-			if err == nil && n != len(data) {
-				err = io.ErrShortWrite
-			}
-			return err
-		})
+		written, err = snapshot.registry.WithRevision(snapshot.revision, write)
 		return err
 	})
 	return written, err
@@ -417,7 +465,7 @@ func (p labelPublication) MarshalJSON() ([]byte, error) {
 	value := p.value
 	copied := false
 	screen := func(all bool) {
-		for _, key := range []string{"name", "error", "out_path", "tape_path"} {
+		for _, key := range []string{"name", "error", "out_path", "tape_path", "target_url"} {
 			label, ok := value[key].(string)
 			if !ok || label == "[redacted]" {
 				continue
@@ -430,6 +478,8 @@ func (p labelPublication) MarshalJSON() ([]byte, error) {
 				case "out_path", "tape_path":
 					wire := (&url.URL{Path: filepath.ToSlash(label)}).EscapedPath()
 					unsafe = tape.SensitiveLabel(before.registry, label) || before.registry != nil && before.registry.UnsafeRequestURI(wire)
+				case "target_url":
+					unsafe = tape.SensitiveLabel(before.registry, label) || before.registry != nil && before.registry.UnsafeRequestURI(label)
 				default:
 					unsafe = tape.SensitiveLabel(before.registry, label)
 				}
@@ -477,6 +527,58 @@ func (p exportPublication) MarshalJSON() ([]byte, error) {
 		return json.Marshal(toolResult("tape_export", fail("EXPORT_BLOCKED", "export changed before publication")))
 	}
 	return data, err
+}
+
+type guardedTapePublication struct {
+	publication tapePublication
+	safe        *bool
+}
+
+func (p guardedTapePublication) MarshalJSON() ([]byte, error) {
+	if p.safe != nil && *p.safe {
+		original := p.publication.value
+		value := make(map[string]any)
+		for _, key := range []string{"ok", "exit_code"} {
+			switch v := original[key].(type) {
+			case bool, int:
+				value[key] = v
+			}
+		}
+		if summary, ok := original["summary"].(map[string]any); ok {
+			counts := make(map[string]any)
+			for _, key := range []string{"assertions_total", "assertions_failed", "assertions_passed", "requests_total", "faults_triggered"} {
+				switch count := summary[key].(type) {
+				case int, uint64:
+					counts[key] = count
+				}
+			}
+			value["summary"] = counts
+		}
+		if entries, ok := original["assertions"].([]any); ok {
+			assertions := make([]any, 0, len(entries))
+			for _, entry := range entries {
+				if item, ok := entry.(map[string]any); ok {
+					if passed, ok := item["passed"].(bool); ok {
+						assertions = append(assertions, map[string]any{"passed": passed})
+					}
+				}
+			}
+			value["assertions"] = assertions
+		}
+		name := p.publication.name
+		if name == "" {
+			name = "tape_run"
+		}
+		if _, ok := original["error"].(map[string]string); ok {
+			if name == "exec_run" {
+				value["error"] = map[string]string{"code": "EXEC_RUN_FAILED", "message": "exec run failed"}
+			} else {
+				value["error"] = map[string]string{"code": "TAPE_RUN_FAILED", "message": "tape run failed"}
+			}
+		}
+		return json.Marshal(toolResult(name, value))
+	}
+	return p.publication.MarshalJSON()
 }
 
 type wirePublication struct {
@@ -646,6 +748,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			cfg.Seed = *a.Seed
 		}
 		var ignoreJSONPaths []string
+		var scheduled [][]fault.Rule
 		if a.TapePath != "" {
 			data, e := s.readTapeBytes(a.TapePath)
 			if e != nil {
@@ -657,6 +760,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			}
 			cfg = fault.Config{Seed: t.Seed, Rules: t.Rules}
 			ignoreJSONPaths = t.IgnoreJSONPaths
+			scheduled = t.ScheduledRules()
 		}
 		if err := fault.CheckProxyDebug(); err != nil {
 			return fail("INVALID_TAPE", err.Error()), nil
@@ -685,6 +789,11 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		s.bus = telemetry.New()
 		s.setProxy(proxy.New(u, cfg, s.bus))
 		s.p.SetOptions(proxy.Options{Demo: s.isDemo})
+		serve, e := s.p.PrepareServe(l, scheduled...)
+		if e != nil {
+			s.stop()
+			return fail("INVALID_TAPE", e.Error()), nil
+		}
 		if s.isDemo {
 			s.app = &http.Server{Handler: demo.NewWithSigning(s.p.SigningSensitive), Protocols: demo.Protocols()}
 			go s.app.Serve(s.appListener)
@@ -699,7 +808,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			}
 			s.recording.Start(s.p)
 		}
-		go s.p.Serve(l)
+		go serve()
 		publicTarget := target
 		registry := s.p.SigningSensitive()
 		if registry.UnsafeRequestURI(target) {
@@ -779,7 +888,10 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
 			return fail("INVALID_RULE", err.Error()), nil
 		}
-		seq := s.p.SetConfigAt(cfg)
+		seq, err := s.p.SetConfigAt(cfg)
+		if err != nil {
+			return fail("INVALID_RULE", err.Error()), nil
+		}
 		if s.recording != nil {
 			s.recording.ConfigChanged(seq, cfg)
 		}
@@ -809,7 +921,10 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			}
 		}
 		cfg.Rules = kept
-		seq := s.p.SetConfigAt(cfg)
+		seq, err := s.p.SetConfigAt(cfg)
+		if err != nil {
+			return fail("INVALID_RULE", err.Error()), nil
+		}
 		if a.ResetBus {
 			s.bus.Clear()
 		}
@@ -965,7 +1080,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		var a struct {
 			Name          string `json:"name"`
 			OutPath       string `json:"out_path"`
-			RedactSecrets bool   `json:"redact_secrets"`
+			RedactSecrets *bool  `json:"redact_secrets"`
 			Format        string `json:"format"`
 		}
 		if json.Unmarshal(raw, &a) != nil {
@@ -974,6 +1089,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if s.p == nil || s.recording == nil {
 			return fail("PROXY_NOT_RUNNING", "start recording first"), nil
 		}
+		screened := s.tapeRegistry()
 		t, e := s.recording.Export(a.Name)
 		if e != nil {
 			var blocked *tape.ExportBlockedError
@@ -988,7 +1104,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		} else {
 			t.Target = s.target
 		}
-		t, e = tape.PrepareExport(t, a.RedactSecrets)
+		t, e = tape.PrepareExport(t.WithAdditionalSigningProtection(screened.registry), a.RedactSecrets == nil || *a.RedactSecrets)
 		if e != nil {
 			var blocked *tape.ExportBlockedError
 			if errors.As(e, &blocked) {
@@ -1043,7 +1159,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 		if a.OutPath == "" {
 			res["yaml"] = b
 		} else {
-			registry := s.p.SigningSensitive()
+			registry := screened.registry
 			unsafePath := func(path string) bool {
 				wire := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
 				return tape.SensitiveLabel(registry, path) || registry.UnsafeRequestURI(wire)
@@ -1073,7 +1189,7 @@ func (s *Server) call(name string, raw []byte) (map[string]any, *paramError) {
 			if unsafePath(path) || unsafePath(relative) {
 				return fail("INVALID_PATH", "invalid output path"), nil
 			}
-			if e = s.writeTape(path, []byte(b)); e != nil {
+			if e = s.writeTape(path, []byte(b), screened); e != nil {
 				return fail("INVALID_PATH", "invalid output path"), nil
 			}
 			res["out_path"] = path
@@ -1488,7 +1604,7 @@ func (s *Server) openTapeFile(path string, maxSize int64) (*os.File, error) {
 	return f, nil
 }
 
-func (s *Server) writeTape(path string, data []byte) error {
+func (s *Server) writeTape(path string, data []byte, snapshots ...tapeRegistrySnapshot) error {
 	base := s.opts.Workdir
 	if base == "" {
 		base = "."
@@ -1523,7 +1639,30 @@ func (s *Server) writeTape(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return root.Rename(tmp, rel)
+	if len(snapshots) == 0 {
+		return root.Rename(tmp, rel)
+	}
+	snapshot := snapshots[0]
+	s.proxyMu.RLock()
+	defer s.proxyMu.RUnlock()
+	if s.proxyGeneration != snapshot.generation || s.p == nil || snapshot.registry == nil {
+		return errors.New("stale export")
+	}
+	committed := false
+	matched, err := s.p.WithSigningRegistry(snapshot.registry, func() error {
+		var err error
+		committed, err = snapshot.registry.WithRevision(snapshot.revision, func() error {
+			return root.Rename(tmp, rel)
+		})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if !matched || !committed {
+		return errors.New("stale export")
+	}
+	return nil
 }
 
 func (s *Server) outputPath(p string) (string, error) {

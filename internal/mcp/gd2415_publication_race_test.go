@@ -112,6 +112,7 @@ func TestGD2415FaultBatchWithLateSigningKey(t *testing.T) {
 			s := NewServer(bytes.NewReader(append(batch, '\n')), &out, Options{})
 			s.bus = telemetry.New()
 			s.setProxy(proxy.New(nil, fault.Config{Rules: []fault.Rule{{ID: secret, Enabled: true, Fault: fault.Fault{Type: "tcp-rst"}}}}, s.bus))
+			prepareLoopbackProxy(t, s.p)
 			if err := s.Serve(); err != nil {
 				t.Fatal(err)
 			}

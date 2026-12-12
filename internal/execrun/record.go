@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hardw00t/glitchdeck/internal/proxy"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/ui"
 )
@@ -23,7 +24,7 @@ func (o Options) ValidateMode() error {
 		}
 		return nil
 	case "", "passthrough", "replay":
-		if o.TapeOut != "" || o.RedactSecrets {
+		if o.TapeOut != "" || o.RedactSecrets != nil && *o.RedactSecrets {
 			return fmt.Errorf("--tape-out and --redact-secrets require --mode record")
 		}
 		return nil
@@ -32,11 +33,15 @@ func (o Options) ValidateMode() error {
 	}
 }
 
-func writeRecording(recording *ui.Recording, input tape.Tape, o Options) error {
+func writeRecording(recording *ui.Recording, p *proxy.Proxy, input tape.Tape, o Options) error {
+	live := p.SigningSensitive()
+	_, revision := live.State()
 	doc, err := recording.Export(input.Name)
 	if err != nil {
 		return err
 	}
+	capture := doc.ExportSigningRegistry()
+	_, captureRevision := capture.State()
 	if doc.Version < 2 {
 		doc.Version = 2
 	}
@@ -54,7 +59,16 @@ func writeRecording(recording *ui.Recording, input tape.Tape, o Options) error {
 		}
 	}
 	doc.TLSPassthrough = append(append([]string(nil), input.TLSPassthrough...), o.TLSPassthrough...)
-	if o.RedactSecrets {
+	redact := o.RedactSecrets == nil || *o.RedactSecrets
+	var fence func([]byte, func() error) (bool, error)
+	if o.RecordSigningGuard != nil {
+		fence, err = o.RecordSigningGuard(doc, redact)
+		if err != nil {
+			return err
+		}
+	}
+	doc = doc.WithAdditionalSigningProtection(live)
+	if redact {
 		doc, err = tape.PrepareExport(doc, true)
 		if err != nil {
 			return err
@@ -69,13 +83,40 @@ func writeRecording(recording *ui.Recording, input tape.Tape, o Options) error {
 			return fmt.Errorf("recorded tape is not replayable: %w", err)
 		}
 	}
-	if o.TapeDestination != nil {
-		return o.TapeDestination.Write(encoded.Bytes())
+	destination := o.TapeDestination
+	if destination == nil {
+		destination, err = OpenDestination(o.TapeOut)
+		if err != nil {
+			return err
+		}
+		defer destination.Close()
 	}
-	destination, err := OpenDestination(o.TapeOut)
-	if err != nil {
+	write := func() error { return destination.Write(encoded.Bytes()) }
+	if fence != nil {
+		commit := write
+		write = func() error {
+			published, err := fence(encoded.Bytes(), commit)
+			if !published && err == nil {
+				return &tape.ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
+			}
+			return err
+		}
+	}
+	written := false
+	_, err = p.WithSigningRegistry(live, func() error {
+		_, err := live.WithRevision(revision, func() error {
+			if capture == nil || capture == live {
+				written = true
+				return write()
+			}
+			var err error
+			written, err = capture.WithRevision(captureRevision, write)
+			return err
+		})
 		return err
+	})
+	if !written {
+		return &tape.ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
 	}
-	defer destination.Close()
-	return destination.Write(encoded.Bytes())
+	return err
 }

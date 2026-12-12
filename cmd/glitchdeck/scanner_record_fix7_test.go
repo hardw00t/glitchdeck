@@ -67,8 +67,8 @@ func TestRecordRejectsFilteredRepresentationMetadata(t *testing.T) {
 				}
 				t.Setenv("GD_FIX7_RECORD_CHILD", direction)
 				args := []string{"exec", "--tape", input, "--json", "--grace", "3s", "--mode", "record", "--tape-out", output}
-				if redact {
-					args = append(args, "--redact-secrets")
+				if !redact {
+					args = append(args, "--redact-secrets=false")
 				}
 				args = append(args, "--", os.Args[0], "-test.run=^TestRecordRejectsFilteredRepresentationMetadata$")
 				code, report := launchOutput(t, args...)

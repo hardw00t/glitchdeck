@@ -181,7 +181,7 @@ func checkSSEPrivateKey(s, field string, budget *scanBudget, depth int) error {
 		return unsupportedBody(field)
 	}
 	for _, pattern := range signing.CredentialPatterns {
-		if pattern.Kind == "private_key" && pattern.Regexp.MatchString(s) {
+		if pattern.Kind == "private_key" && pattern.MatchString(s) {
 			return &ExportBlockedError{Kind: pattern.Kind, Field: field}
 		}
 	}
@@ -346,6 +346,12 @@ func checkJSONCredentialNames(body, field string, redact, generatedMarker bool, 
 	if !json.Valid([]byte(body)) {
 		return nil
 	}
+	if signing.GraphQLEnvelopeCredential(body, &budget.remaining) {
+		if budget.remaining < 0 {
+			return unsupportedBody(field)
+		}
+		return &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
 	allow := func(text string) bool {
 		if (budget.generatedMarkers || generatedMarker) && text == "REDACTED" {
 			return true
@@ -393,6 +399,42 @@ func checkPollingFormPackets(value, field string, budget *scanBudget) error {
 	budget.remaining -= len(value)
 	return checkPollingPackets(signing.DecodeSocketIOPollingNewlines(value), field, budget)
 }
+func checkUntypedFormCredentials(body, field string, budget *scanBudget, semicolonOnly bool) error {
+	if !strings.ContainsRune(body, '=') {
+		return nil
+	}
+	if len(body) > budget.remaining {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= len(body)
+	for section := range strings.SplitSeq(body, "&") {
+		if semicolonOnly {
+			_, section, _ = strings.Cut(section, ";")
+		}
+		for part := range strings.FieldsFuncSeq(section, func(r rune) bool { return r == ';' || r == '\r' || r == '\n' }) {
+			key, value, ok := strings.Cut(part, "=")
+			if !ok || value == "" {
+				continue
+			}
+			key, err := url.QueryUnescape(strings.TrimSpace(key))
+			if err == nil && signing.SensitiveQueryName(key) && !(budget.generatedMarkers && value == "REDACTED") {
+				return &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
+			if decoded, err := url.QueryUnescape(value); err == nil {
+				if budget.httpBody && signing.FormURLHasCredential(decoded) {
+					return &ExportBlockedError{Kind: "credential_form", Field: field}
+				}
+				if budget.httpBody && signing.MatchesBearerHeader(decoded) {
+					return &ExportBlockedError{Kind: "bearer_auth", Field: field}
+				}
+				if err := checkJSONCredentialNames(decoded, field, false, false, budget); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
 
 func hasXHTMLInputCredential(element xml.StartElement) bool {
 	if element.Name.Local != "input" || element.Name.Space != "" && element.Name.Space != "http://www.w3.org/1999/xhtml" {
@@ -406,6 +448,8 @@ func hasXHTMLInputCredential(element xml.StartElement) bool {
 		switch attr.Name.Local {
 		case "name":
 			credential = credential || signing.SensitiveQueryName(attr.Value)
+		case "type":
+			credential = credential || strings.EqualFold(strings.TrimSpace(attr.Value), "password")
 		case "value":
 			nonempty = nonempty || attr.Value != ""
 		}
@@ -413,8 +457,40 @@ func hasXHTMLInputCredential(element xml.StartElement) bool {
 	return credential && nonempty
 }
 
+const wsSecurityNamespace = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+
+func xmlCredentialElement(element xml.StartElement) bool {
+	if element.Name.Local != "Password" || element.Name.Space != wsSecurityNamespace {
+		return signing.SensitiveJSONMember(element.Name.Local, "")
+	}
+	const digestURI = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest"
+	digest := false
+	for _, attr := range element.Attr {
+		if attr.Name.Local != "Type" || (attr.Name.Space != "" && attr.Name.Space != wsSecurityNamespace) {
+			continue
+		}
+		value := strings.TrimSpace(attr.Value)
+		if value == "PasswordText" || strings.HasSuffix(value, "#PasswordText") {
+			return true
+		}
+		digest = digest || attr.Name.Space == "" && (value == "PasswordDigest" || value == digestURI)
+	}
+	return !digest
+}
+
 func scanClassifiedBody(class exportBodyClass, original, field string, redact bool, depth int, budget *scanBudget) (out string, changed bool, err error) {
 	body, media := class.text, class.media
+	if budget.partialBody && (partialJSONMedia(media) || media == "application/x-www-form-urlencoded") {
+		return "", false, unsupportedBody(field)
+	}
+	if budget.partialBody && media == "" {
+		// Keep existing whole-body replacement errors, but never publish the range bytes.
+		defer func() {
+			if err == nil {
+				out, changed, err = "", false, unsupportedBody(field)
+			}
+		}()
+	}
 	if budget.polling && class.kind == exportCleanText {
 		if err := checkPollingPackets(body, field, budget); err != nil {
 			return "", false, err
@@ -437,8 +513,15 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		}
 	}
 	untypedHTTP := budget.httpBody && media == ""
-	if (media == "text/plain" || untypedHTTP) && signing.HasPlainFormCredential(body) {
+	if (media == "text/plain" || untypedHTTP) && signing.HasPlainFormCredential(body) ||
+		budget.multipartFormValue && (media == "" || strings.HasPrefix(media, "text/")) &&
+			signing.FormURLHasCredential(strings.TrimPrefix(body, "\ufeff")) {
 		return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+	}
+	if untypedHTTP && strings.ContainsRune(body, ';') {
+		if err := checkUntypedFormCredentials(body, field, budget, true); err != nil {
+			return "", false, err
+		}
 	}
 	strictForm := media == "application/x-www-form-urlencoded"
 	if strictForm || untypedHTTP && strings.ContainsRune(body, '=') {
@@ -455,6 +538,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					return "", false, unsupportedBody(field)
 				}
 				if err == nil {
+					if budget.httpBody && signing.FormURLHasCredential(decoded) {
+						return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+					}
 					if budget.httpBody && signing.MatchesBearerHeader(decoded) {
 						return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
 					}
@@ -482,8 +568,8 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			rest = next
 		}
 	}
+	xmlMedia := xmlMarkupMedia(media)
 	if budget.protectSigning {
-		xmlMedia := xmlMarkupMedia(media)
 		xmlEntity := (xmlMedia || looksLikeXML(body)) &&
 			(strings.Contains(body, "<![CDATA[") || strings.Contains(body, "<!--") || xmlReference.MatchString(body) || hasXMLProcessingInstruction(body))
 		if xmlMedia {
@@ -522,7 +608,9 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 			}
 		}()
 	}
-	if xmlMarkupMedia(media) && media != "image/svg+xml" {
+	xmlView := xmlMedia && media != "image/svg+xml"
+	htmlView := htmlMarkup(media, body)
+	if xmlView || budget.httpBody && looksLikeXML(body) {
 		for _, mode := range []struct {
 			separator string
 			visible   bool
@@ -535,6 +623,10 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
 				var text strings.Builder
 				depth, hidden := 0, 0
+				var scriptText strings.Builder
+				scriptDepth := 0
+				textareaDepth := 0
+				var password xmlCredentialText
 				seenRoot := false
 				for {
 					token, err := d.Token()
@@ -542,15 +634,54 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 						return text.String(), nil
 					}
 					if err != nil {
-						if mode.visible {
-							return "", nil // Unsigned malformed XML retains its ordinary text scan.
-						}
-						return text.String(), nil
+						return "", err
 					}
 					switch token := token.(type) {
 					case xml.StartElement:
-						if budget.httpBody && media == "application/xhtml+xml" && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
+						if (budget.httpBody || budget.recordedMessage) && !mode.visible && mode.separator == "" && hasXMLCredentialAttribute(token) {
 							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
+						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") {
+							var equiv, content string
+							for _, attr := range token.Attr {
+								name := attr.Name.Local
+								if attr.Name.Space == "http://www.w3.org/1999/xlink" {
+									name = "xlink:" + name
+								} else if attr.Name.Space != "" {
+									continue
+								}
+								if unsafeHTMLURLAttribute(name, attr.Value) {
+									return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+								}
+								if name == "http-equiv" {
+									equiv = attr.Value
+								} else if name == "content" {
+									content = attr.Value
+								} else if token.Name.Local == "textarea" && name == "name" && signing.SensitiveQueryName(attr.Value) {
+									textareaDepth = depth + 1
+								}
+							}
+							if token.Name.Local == "meta" && strings.EqualFold(strings.TrimSpace(equiv), "refresh") && unsafeHTMLRefresh(content) {
+								return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+							}
+						}
+						if budget.httpBody && !mode.visible && mode.separator == "" && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && token.Name.Local == "script" {
+							for _, attr := range token.Attr {
+								if attr.Name.Space == "" && attr.Name.Local == "type" {
+									scriptMedia, _, err := mime.ParseMediaType(attr.Value)
+									if err == nil && (scriptMedia == "application/json" || strings.HasSuffix(scriptMedia, "+json")) {
+										scriptDepth = depth + 1
+										scriptText.Reset()
+									}
+									break
+								}
+							}
+						}
+						if budget.httpBody && (media == "application/xhtml+xml" || token.Name.Space == "http://www.w3.org/1999/xhtml") && !mode.visible && mode.separator == "" && hasXHTMLInputCredential(token) {
+							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
+						if (budget.httpBody || budget.recordedMessage) && !mode.visible && mode.separator == "" {
+							password.start(token, depth+1)
 						}
 						if mode.visible && depth == 0 && seenRoot {
 							return "", nil
@@ -569,11 +700,27 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 							}
 						}
 					case xml.EndElement:
+						password.end(depth)
+						if textareaDepth == depth {
+							textareaDepth = 0
+						}
+						if scriptDepth == depth {
+							if err := checkJSONCredentialNames(scriptText.String(), field, redact, false, budget); err != nil {
+								return "", err
+							}
+							scriptDepth = 0
+						}
 						if hidden == depth {
 							hidden = 0
 						}
 						depth--
 					case xml.CharData:
+						if textareaDepth != 0 && len(token) != 0 || password.populated(token) {
+							return "", &ExportBlockedError{Kind: "credential_form", Field: field}
+						}
+						if scriptDepth != 0 {
+							scriptText.Write(token)
+						}
 						if mode.visible && depth == 0 && strings.Trim(string(token), " \t\r\n") != "" {
 							return "", nil
 						}
@@ -595,14 +742,27 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 				if _, ok := err.(*ExportBlockedError); ok {
 					return "", false, err
 				}
+				if strings.Contains(body, "<!") && xmlEntityDeclaration.MatchString(body) {
+					return "", false, &ExportBlockedError{Kind: "unscannable_xml_entity", Field: field}
+				}
+				// Keep HTML fragment compatibility, including unsigned XHTML-labelled
+				// fragments without an XML declaration or namespace.
+				if (htmlView || media == "application/xhtml+xml" && !budget.protectSigning) &&
+					!strings.Contains(body, "xmlns") && !strings.Contains(body, "<?xml") {
+					htmlView = true
+					break
+				}
 				return "", false, &ExportBlockedError{Kind: "unscannable_markup", Field: field}
+			}
+			if !xmlView {
+				break
 			}
 			if err := checkDerived(body, view, field, redact, budget, decode); err != nil {
 				return "", false, err
 			}
 		}
 	}
-	if htmlMarkup(media, body) {
+	if htmlView {
 		for _, mode := range []struct {
 			separator string
 			visible   bool
@@ -794,7 +954,7 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 					return "", false, &ExportBlockedError{Kind: pattern.Kind, Field: field}
 				}
 				rest = rest[match[1]:]
-				match = pattern.Regexp.FindStringIndex(rest)
+				match = pattern.FindStringIndex(rest)
 			}
 		}
 		var output strings.Builder
@@ -903,12 +1063,15 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 	case "application/json-seq":
 		separator = "\x1e"
 	}
+	if untypedHTTP && strings.HasPrefix(strings.TrimLeft(body, "\ufeff \t\r\n"), "\x1e") {
+		separator = "\x1e"
+	}
 	checkRecord := func(record string) error {
 		return checkJSONCredentialNames(record, field, redact && c, false, budget)
 	}
 	if separator == "" {
 		err = checkRecord(body)
-		if err == nil && media == "text/plain" {
+		if err == nil && (media == "text/plain" || untypedHTTP) {
 			for rest := body; rest != ""; {
 				end := strings.IndexAny(rest, "\r\n")
 				if end < 0 {
@@ -944,4 +1107,107 @@ func scanClassifiedBody(class exportBodyClass, original, field string, redact bo
 		return "", false, err
 	}
 	return clean, c || body != class.text, nil
+}
+
+func partialJSONMedia(media string) bool {
+	switch media {
+	case "application/json", "application/json-seq", "application/x-ndjson", "text/x-ndjson", "application/jsonl", "application/x-jsonlines":
+		return true
+	default:
+		return strings.HasSuffix(media, "+json")
+	}
+}
+
+func hasXMLCredentialAttribute(element xml.StartElement) bool {
+	for _, attr := range element.Attr {
+		if attr.Value != "" && attr.Name.Space != "xmlns" && signing.SensitiveJSONMember(attr.Name.Local, attr.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+type xmlCredentialText int
+
+func (p *xmlCredentialText) start(element xml.StartElement, depth int) {
+	if *p == 0 && xmlCredentialElement(element) {
+		*p = xmlCredentialText(depth)
+	}
+}
+
+func (p *xmlCredentialText) end(depth int) {
+	if *p == xmlCredentialText(depth) {
+		*p = 0
+	}
+}
+
+func (p xmlCredentialText) populated(text xml.CharData) bool {
+	return p != 0 && len(text) != 0
+}
+
+type xmlCredentialAttributeReader struct {
+	*xml.Decoder
+	field string
+}
+
+func (r xmlCredentialAttributeReader) Token() (xml.Token, error) {
+	token, err := r.RawToken()
+	if element, ok := token.(xml.StartElement); ok && hasXMLCredentialAttribute(element) {
+		return nil, &ExportBlockedError{Kind: "credential_form", Field: r.field}
+	}
+	return token, err
+}
+
+func checkXMLCredentials(body, field string, budget *scanBudget) error {
+	if !looksLikeXML(body) {
+		return nil
+	}
+	if len(body) > budget.remaining {
+		return unsupportedBody(field)
+	}
+	budget.remaining -= len(body)
+	d := xml.NewDecoder(strings.NewReader(strings.TrimPrefix(body, "\ufeff")))
+	// Keep screening XML fragments without expanding custom entities.
+	d.Strict = false
+	d.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	raw := xmlCredentialAttributeReader{d, field}
+	namespaceAware := budget.httpBody || budget.recordedMessage
+	next := raw.Token
+	if namespaceAware {
+		resolved := xml.NewTokenDecoder(raw)
+		resolved.Strict = false
+		next = resolved.Token
+	}
+	var password xmlCredentialText
+	depth := 0
+	for {
+		token, err := next()
+		if err != nil {
+			if blocked, ok := err.(*ExportBlockedError); ok {
+				return blocked
+			}
+			if namespaceAware && err != io.EOF {
+				// Preserve attribute screening past an unmatched end tag.
+				namespaceAware = false
+				next = raw.Token
+				password = 0
+				continue
+			}
+			return nil
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			depth++
+			if namespaceAware {
+				password.start(token, depth)
+			}
+		case xml.EndElement:
+			password.end(depth)
+			depth--
+		case xml.CharData:
+			if password.populated(token) {
+				return &ExportBlockedError{Kind: "credential_form", Field: field}
+			}
+		}
+	}
 }

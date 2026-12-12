@@ -21,6 +21,7 @@ import (
 	"github.com/hardw00t/glitchdeck/internal/fault"
 	"github.com/hardw00t/glitchdeck/internal/localweb"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 	"github.com/hardw00t/glitchdeck/internal/telemetry"
 )
@@ -72,6 +73,8 @@ func New(p *proxy.Proxy, bus *telemetry.Bus, opts Options) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		registry := c.p.SigningSensitive()
+		_, revision := registry.State()
 		cfg := c.p.Config()
 		tls, fingerprint := c.p.TLSInfo()
 		var ca any
@@ -82,11 +85,11 @@ func New(p *proxy.Proxy, bus *telemetry.Bus, opts Options) http.Handler {
 		if u, err := url.Parse(c.Target); err == nil && u.Scheme != "" && u.Host != "" {
 			target = u.Scheme + "://" + u.Host
 		}
-		respond(w, c.p.PublicFaultState(map[string]any{
+		c.respondFaultState(w, registry, revision, map[string]any{
 			"target": target, "listen": c.Listen, "ui": c.UI, "demo_mode": c.DemoURL != "",
 			"seed": cfg.Seed, "seq": c.p.Seq(), "rules": rules(cfg), "tls_mitm": tls,
 			"capabilities": map[string]any{"sse": true, "h2": true, "grpc": true, "tls_mitm": tls, "ca_fingerprint": ca},
-		}))
+		})
 	})
 	mux.HandleFunc("GET /api/history", c.history)
 	mux.HandleFunc("GET /api/events", c.events)
@@ -185,6 +188,27 @@ func respondStatus(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func (c *control) respondFaultState(w http.ResponseWriter, registry *signing.Sensitive, revision uint64, state map[string]any) {
+	data, err := json.Marshal(c.p.PublicFaultState(state))
+	if err != nil {
+		http.Error(w, "unable to encode fault state", http.StatusInternalServerError)
+		return
+	}
+	written, _ := c.publishScreened(registry, revision, nil, 0, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if _, err := w.Write(append(data, '\n')); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
+	}
+}
+
 func readJSON(w http.ResponseWriter, r *http.Request, dest any) error {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxInput))
 	d.DisallowUnknownFields()
@@ -222,7 +246,25 @@ func (c *control) history(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	respond(w, c.bus.History(limit))
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
+	data, err := json.Marshal(c.bus.History(limit))
+	if err != nil {
+		http.Error(w, "unable to encode history", http.StatusInternalServerError)
+		return
+	}
+	written, _ := c.publishScreened(registry, revision, nil, 0, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(append(data, '\n')); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
+	}
 }
 
 func (c *control) events(w http.ResponseWriter, r *http.Request) {
@@ -237,10 +279,17 @@ func (c *control) events(w http.ResponseWriter, r *http.Request) {
 		return err == nil && rc.Flush() == nil
 	}
 	writeEvent := func(e telemetry.Event) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		registry := c.p.SigningSensitive()
+		_, revision := registry.State()
 		e = c.bus.Filter(e)
-		_, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
-		return err == nil && rc.Flush() == nil
+		written, err := c.publishScreened(registry, revision, nil, 0, func() error {
+			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data); err != nil {
+				return err
+			}
+			return rc.Flush()
+		})
+		return written && err == nil
 	}
 	if !write(": connected\n\n") {
 		return
@@ -278,7 +327,7 @@ func (c *control) changed(cfg fault.Config) map[string]any {
 
 var errLiveSigning = errors.New("live signing requires child output protection; start exec with a signing-enabled tape")
 
-func (c *control) set(cfg fault.Config) (map[string]any, error) {
+func (c *control) set(cfg fault.Config, scheduled ...[]fault.Rule) (map[string]any, error) {
 	if err := fault.CheckSigningDebug(cfg.Rules); err != nil {
 		return nil, err
 	}
@@ -288,7 +337,10 @@ func (c *control) set(cfg fault.Config) (map[string]any, error) {
 	if err := fault.Validate(cfg); err != nil {
 		return nil, err
 	}
-	before := c.p.SetConfigAt(cfg)
+	before, err := c.p.SetConfigAt(cfg, scheduled...)
+	if err != nil {
+		return nil, err
+	}
 	c.rec.changed(before, cfg)
 	return c.changed(cfg), nil
 }
@@ -407,9 +459,50 @@ func (c *control) reset(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]bool{"ok": true})
 }
 
+func (c *control) publishScreened(registry *signing.Sensitive, revision uint64, capture *signing.Sensitive, captureRevision uint64, publish func() error) (bool, error) {
+	written := false
+	_, err := c.p.WithSigningRegistry(registry, func() error {
+		writeCapture := func() error {
+			if capture == nil || capture == registry {
+				written = true
+				return publish()
+			}
+			var err error
+			written, err = capture.WithRevision(captureRevision, publish)
+			return err
+		}
+		if registry == nil {
+			return writeCapture()
+		}
+		_, err := registry.WithRevision(revision, writeCapture)
+		return err
+	})
+	return written, err
+}
+
+func (c *control) publishExport(registry *signing.Sensitive, revision uint64, capture *signing.Sensitive, captureRevision uint64, originalCapture *signing.Sensitive, started bool, publish func() error) (bool, error) {
+	c.rec.mu.Lock()
+	defer c.rec.mu.Unlock()
+	if c.rec.signingCapture != originalCapture || !c.rec.started.IsZero() != started {
+		return false, nil
+	}
+	return c.publishScreened(registry, revision, capture, captureRevision, publish)
+}
+
 func (c *control) export(w http.ResponseWriter, r *http.Request) {
+	registry := c.p.SigningSensitive()
+	_, revision := registry.State()
 	c.cfgMu.Lock()
-	doc := c.rec.tape(c.p.Config())
+	c.rec.mu.Lock()
+	originalCapture := c.rec.signingCapture
+	capture := originalCapture
+	started := !c.rec.started.IsZero()
+	if !started {
+		capture = registry
+	}
+	_, captureRevision := capture.State()
+	doc := c.rec.tapeLocked(c.p.Config())
+	c.rec.mu.Unlock()
 	c.cfgMu.Unlock()
 	doc.Name, doc.Target = "glitchdeck-recording", c.Target
 	if doc.Version < 3 {
@@ -421,7 +514,14 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 			doc.Assertions = []tape.Assertion{{Name: "demo invariants", HTTPGet: "/api/state", Direct: true, ExpectStatus: 200, JSONEq: map[string]any{"duplicate_charges": 0, "ws_broken": false}}}
 		}
 	}
-	doc, err := tape.PrepareExport(doc, r.URL.Query().Get("redact_secrets") == "true")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values, present := query["redact_secrets"]
+	if err != nil || present && (len(values) != 1 || values[0] != "true" && values[0] != "false") {
+		http.Error(w, "invalid redact_secrets", http.StatusBadRequest)
+		return
+	}
+	redact := !present || values[0] == "true"
+	doc, err = tape.PrepareExport(doc.WithAdditionalSigningProtection(registry), redact)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -431,15 +531,25 @@ func (c *control) export(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-yaml")
-	w.Header().Set("Content-Disposition", `attachment; filename="tape.yaml"`)
-	w.Header().Set("Cache-Control", "no-store")
-	if doc.Truncated {
-		w.Header().Set("X-Glitchdeck-Truncated", "true")
-		w.Header().Set("X-Glitchdeck-Dropped-Entries", strconv.Itoa(doc.DroppedEntries))
-		log.Printf("tape export truncated: dropped_entries=%d", doc.DroppedEntries)
+	written, _ := c.publishExport(registry, revision, capture, captureRevision, originalCapture, started, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/x-yaml")
+		w.Header().Set("Content-Disposition", `attachment; filename="tape.yaml"`)
+		w.Header().Set("Cache-Control", "no-store")
+		if doc.Truncated {
+			w.Header().Set("X-Glitchdeck-Truncated", "true")
+			w.Header().Set("X-Glitchdeck-Dropped-Entries", strconv.Itoa(doc.DroppedEntries))
+			log.Printf("tape export truncated: dropped_entries=%d", doc.DroppedEntries)
+		}
+		if _, err := data.WriteTo(w); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
 	}
-	_, _ = data.WriteTo(w)
 }
 
 func (c *control) importTape(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +563,7 @@ func (c *control) importTape(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.cfgMu.Lock()
-	state, err := c.set(fault.Config{Seed: doc.Seed, Rules: doc.Rules})
+	state, err := c.set(fault.Config{Seed: doc.Seed, Rules: doc.Rules}, doc.ScheduledRules()...)
 	c.cfgMu.Unlock()
 	c.respondConfig(w, state, err)
 }

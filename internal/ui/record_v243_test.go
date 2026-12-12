@@ -18,6 +18,7 @@ func TestPartialIdentityCassetteOmitsBodyOnlyWithProtection(t *testing.T) {
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Range", "bytes 0-62/64")
 		w.Header().Set("Content-Encoding", "identity")
+		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = io.WriteString(w, prefix)
 	}))

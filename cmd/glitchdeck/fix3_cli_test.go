@@ -79,7 +79,7 @@ func TestRecordLoggerAndLiveStdio(t *testing.T) {
 			defer cancel()
 			args := []string{"-test.run=^TestFix3CLIHelper$", "--", "exec", "--tape", input, "--report", report, "--mode", mode}
 			if mode == "record" {
-				args = append(args, "--tape-out", filepath.Join(dir, "output.yaml"))
+				args = append(args, "--tape-out", filepath.Join(dir, "output.yaml"), "--redact-secrets=false")
 			}
 			args = append(args, "--", os.Args[0], "-test.run=^TestRecordLoggerAndLiveStdio$")
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)

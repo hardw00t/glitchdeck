@@ -64,7 +64,7 @@ func TestBlockedEnvelopeContainsNoUserData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(secret)) }))
 	defer server.Close()
 	doc := tape.Tape{Version: 2, Target: server.URL, Assertions: []tape.Assertion{{HTTPGet: "/", ExpectStatus: 200}}}
-	result := Run(context.Background(), doc, Options{Mode: "record", TapeOut: filepath.Join(t.TempDir(), secret), TapePath: secret, Command: []string{"true", secret}, JSON: true, AllowZeroTraffic: true})
+	result := Run(context.Background(), doc, Options{Mode: "record", TapeOut: filepath.Join(t.TempDir(), secret), TapePath: secret, Command: []string{"true", secret}, JSON: true, AllowZeroTraffic: true, RedactSecrets: new(false)})
 	data, _ := json.Marshal(result)
 	if result.ExitCode != 2 || strings.Contains(string(data), secret) {
 		t.Fatalf("unsafe blocked envelope: %s", data)

@@ -283,6 +283,23 @@ func (t Tape) WithSigningProtection(sensitive *signing.Sensitive) Tape {
 	return t
 }
 
+// WithAdditionalSigningProtection combines evidence for a scan; publication still fences the source registries.
+func (t Tape) WithAdditionalSigningProtection(sensitive *signing.Sensitive) Tape {
+	if sensitive == t.signingSensitive || !sensitive.Active() {
+		return t
+	}
+	if !t.signingSensitive.Active() {
+		return t.WithSigningProtection(sensitive)
+	}
+	merged := new(signing.Sensitive)
+	merged.MergeFrom(t.signingSensitive)
+	merged.MergeFrom(sensitive)
+	return t.WithSigningProtection(merged)
+}
+
+// ExportSigningRegistry returns the registry attached to this tape snapshot.
+func (t Tape) ExportSigningRegistry() *signing.Sensitive { return t.signingSensitive }
+
 // WithUnprotectedClippedBodies prevents a snapshot from outliving its unsigned status.
 func (t Tape) WithUnprotectedClippedBodies() Tape {
 	t.unprotectedClippedBodies = true

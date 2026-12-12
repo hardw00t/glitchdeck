@@ -56,6 +56,7 @@ func TestGD2415WireBatchWithLateSigningKey(t *testing.T) {
 	s := NewServer(bytes.NewReader(append(batch, '\n')), &out, Options{})
 	s.bus = telemetry.New()
 	s.setProxy(proxy.New(nil, fault.Config{}, s.bus))
+	prepareLoopbackProxy(t, s.p)
 	s.bus.Publish("http_req", map[string]any{"path": "/old/" + secret})
 	if err := s.Serve(); err != nil {
 		t.Fatal(err)

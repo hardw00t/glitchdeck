@@ -14,7 +14,7 @@ func TestGD248_T12_ExecIncompleteError(t *testing.T) {
 		t.Fatal("write failed")
 	}
 	code, out := launchOutput(t, "exec", "--json", "--tape", path, "--", "true")
-	if code != 2 || strings.Contains(out, secret) || !strings.Contains(out, "invalid tape: [redacted]") {
+	if code != 2 || strings.Contains(out, secret) || strings.Contains(out, "[redacted]") || !strings.Contains(out, `"message":"incomplete tape"`) {
 		t.Fatal("incomplete exec error was not fixed")
 	}
 }

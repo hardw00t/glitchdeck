@@ -246,7 +246,28 @@ func (c *control) demoGRPC(w http.ResponseWriter, r *http.Request) {
 		result["h2_error"] = err.Error()
 	}
 	c.screenDemoGRPCResult(result, registry, revision)
-	respond(w, result)
+	c.respondDemoGRPC(w, result, registry, revision)
+}
+
+func (c *control) respondDemoGRPC(w http.ResponseWriter, result map[string]any, registry *signing.Sensitive, revision uint64) {
+	data, err := json.Marshal(result)
+	if err != nil {
+		http.Error(w, "unable to encode result", http.StatusInternalServerError)
+		return
+	}
+	written, _ := c.publishScreened(registry, revision, nil, 0, func() error {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if _, err := w.Write(append(data, '\n')); err != nil {
+			return err
+		}
+		return rc.Flush()
+	})
+	if !written {
+		http.Error(w, "signing registry changed", http.StatusConflict)
+	}
 }
 
 func (c *control) screenDemoGRPCResult(result map[string]any, registry *signing.Sensitive, revision uint64) {

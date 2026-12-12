@@ -66,8 +66,8 @@ func TestRecordXMLExport(t *testing.T) {
 					t.Fatal(err)
 				}
 				args := []string{"-test.run=^TestRecordXMLExport$", "--", "exec", "--json", "--tape", input, "--report", report, "--mode", "record", "--tape-out", output, "--grace", "3s"}
-				if redact {
-					args = append(args, "--redact-secrets")
+				if !redact {
+					args = append(args, "--redact-secrets=false")
 				}
 				cmd := exec.Command(os.Args[0], append(args, "--", os.Args[0], "-test.run=^TestFix8XMLClient$")...)
 				cmd.Env = append(os.Environ(), "GD_FIX8_XML="+tc.payload)

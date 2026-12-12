@@ -29,6 +29,7 @@ func TestDisabledFreshSigningKeyIsProtected(t *testing.T) {
 			initial = config
 		}
 		p := New(nil, initial, nil)
+		bindGD250Loopback(t, p)
 		if !startup {
 			p.SetConfig(config)
 		}

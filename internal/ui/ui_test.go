@@ -78,7 +78,7 @@ func TestConsoleExportBlocksOrRedactsCassetteSecrets(t *testing.T) {
 	for _, tc := range []struct {
 		query  string
 		status int
-	}{{"", 400}, {"?redact_secrets=true", 200}} {
+	}{{"", 200}, {"?redact_secrets=true", 200}, {"?redact_secrets=false", 400}} {
 		req := httptest.NewRequest("GET", "/api/tape/export"+tc.query, nil)
 		req.Host, req.RemoteAddr = "localhost", "127.0.0.1:12345"
 		w := httptest.NewRecorder()
