@@ -146,7 +146,7 @@ An explicit `Proxy::https` does not automatically honor `NO_PROXY` or `--no-prox
 glitchdeck test --mode replay examples/tapes/your-app-openai-sse-cassette.tape.yaml
 ```
 
-Record and export rewrite supported credentials to `REDACTED`, rescan, then publish. Clean tapes are unchanged. Use `--redact-secrets=false` in record mode, uncheck **Redact secrets** in the console, or set MCP `redact_secrets: false` to block on detection instead. Neither mode disables the [secret scanner](docs/v2.3.0.md). Review tapes before sharing; no fixed pattern set finds every credential.
+Record and export rewrite supported credentials to `REDACTED`, rescan, then publish. Clean tapes are unchanged. Use `--redact-secrets=false` in record mode, uncheck **Redact secrets** in the console, or set MCP `redact_secrets: false` to block on detection instead. Neither mode disables the [secret scanner](CHANGELOG.md#export-secret-gate). Review tapes before sharing; no fixed pattern set finds every credential.
 
 Export checks include recognizable compressed payloads inside Base64 and credential patterns split by HTML or XML markup or calendar line folding. An export is blocked if recognized compressed content cannot be fully inspected within the scan limits.
 
@@ -188,7 +188,7 @@ glitchdeck exec --tape examples/tapes/your-app-anthropic-sse-cut.tape.yaml --jso
   curl -q -fsSN --max-time 5 -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" -d '\''{"model":"local","max_tokens":32,"messages":[{"role":"user","content":"Hi"}],"stream":true}'\'' "$ANTHROPIC_BASE_URL/v1/messages"'
 ```
 
-These tapes close cleanly after three events. **Your SDK may not raise:** in [loopback SDK tests](docs/v2.2.0.md), OpenAI returned `"tok0 tok1 tok2"` with `error: null`, and Anthropic returned `stop_reason: null`. Assert a successful `finish_reason` or `stop_reason` in your application; a clean HTTP close can make curl exit 0. The tape's `min_applied: 1` expectation fails if the fault did not fire. A non-zero `exec` can have other causes and is not proof it fired. For Python or Node SDKs, replace curl with your app command and use the exported base URL (or configure the SDK explicitly). Use a model and credentials accepted by your service.
+These tapes close cleanly after three events. **Your SDK may not raise:** in [loopback SDK tests](CHANGELOG.md#loopback-sdk-smoke-tests), OpenAI returned `"tok0 tok1 tok2"` with `error: null`, and Anthropic returned `stop_reason: null`. Assert a successful `finish_reason` or `stop_reason` in your application; a clean HTTP close can make curl exit 0. The tape's `min_applied: 1` expectation fails if the fault did not fire. A non-zero `exec` can have other causes and is not proof it fired. For Python or Node SDKs, replace curl with your app command and use the exported base URL (or configure the SDK explicitly). Use a model and credentials accepted by your service.
 
 | Stream fault or parameter | Use |
 | --- | --- |
@@ -211,7 +211,7 @@ glitchdeck test --json --target http://127.0.0.1:3000 examples/tapes/your-app-st
 
 Stripe checks the signature timestamp, so an old header can fail before the receiver tests idempotency. Set `signing: {scheme: stripe, secret_env: STRIPE_WEBHOOK_SECRET}` on `script[].http` and on `dup-webhook` `fault.params`. The default `mode: fresh` signs the exact body at send time. A replay rule signs only copies, not the original. Use `mode: preserve` to keep the caller’s `Stripe-Signature` unchanged, without reading the environment, for stale-signature tests. Missing or empty secrets produce `signing_secret_missing` with the variable name only; that delivery is not sent or counted as an applied fault. Signatures are not included in replay reports or captures.
 
-`proxy`, `demo`, and `exec` require `--ingress-token-env NAME` for fresh replay signing on shared listeners. `NAME` names an environment variable holding a dedicated token, not the outbound signing secret. Send it over a confidential transport in `X-Glitchdeck-Ingress-Token`. It authorizes a copy, not a new recipient, and is stripped before forwarding or recording. Without valid proof, the original continues as configured and the copy is skipped (`signing_ingress_unauthenticated`). Unconfigured loopback listeners retain their local behavior; explicit tokens are enforced there too. See [v2.5.0 migration](docs/v2.5.0.md).
+`proxy`, `demo`, and `exec` require `--ingress-token-env NAME` for fresh replay signing on shared listeners. `NAME` names an environment variable holding a dedicated token, not the outbound signing secret. Send it over a confidential transport in `X-Glitchdeck-Ingress-Token`. It authorizes a copy, not a new recipient, and is stripped before forwarding or recording. Without valid proof, the original continues as configured and the copy is skipped (`signing_ingress_unauthenticated`). Unconfigured loopback listeners retain their local behavior; explicit tokens are enforced there too. See [v2.5.0 migration](CHANGELOG.md#v250).
 
 Run against a local endpoint accepting this test payload; use a valid signed fixture if signature verification is enabled:
 
