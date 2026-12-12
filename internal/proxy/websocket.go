@@ -96,7 +96,7 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 		}
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
 		w.Header().Set(TransportErrorHeader, "1")
-		http.Error(w, "upstream unavailable", 502)
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}
 	defer up.Close()
@@ -125,7 +125,7 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 	if err = q.Write(up); err != nil {
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
 		w.Header().Set(TransportErrorHeader, "1")
-		http.Error(w, "upstream handshake failed", 502)
+		http.Error(w, "upstream handshake failed", http.StatusBadGateway)
 		return
 	}
 	reader := bufio.NewReader(up)
@@ -135,7 +135,7 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 		if err != nil {
 			p.outcome(gen, Outcome{Seq: seq, Err: err})
 			w.Header().Set(TransportErrorHeader, "1")
-			http.Error(w, "upstream handshake failed", 502)
+			http.Error(w, "upstream handshake failed", http.StatusBadGateway)
 			return
 		}
 		p.observeResponseSigning(resp)
@@ -173,7 +173,7 @@ func (p *Proxy) serveWS(w http.ResponseWriter, r *http.Request, gen uint64, matc
 		err := fmt.Errorf("unsupported upstream websocket handshake")
 		p.outcome(gen, Outcome{Seq: seq, Err: err})
 		w.Header().Set(TransportErrorHeader, "1")
-		http.Error(w, err.Error(), 502)
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	p.innerUsable.Add(1)
