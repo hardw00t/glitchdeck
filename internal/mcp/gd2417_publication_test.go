@@ -34,6 +34,7 @@ func TestGD2417BatchRescreensValidationAndExportLabels(t *testing.T) {
 			s := NewServer(bytes.NewReader(batch), writer, Options{Workdir: t.TempDir()})
 			s.bus = telemetry.New()
 			s.setProxy(proxy.New(nil, fault.Config{}, s.bus))
+			prepareLoopbackProxy(t, s.p)
 			s.recording = ui.NewRecorder()
 			s.target = "http://127.0.0.1:1234"
 			if err := s.Serve(); err != nil {

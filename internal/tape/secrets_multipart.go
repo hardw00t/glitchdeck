@@ -15,7 +15,7 @@ import (
 
 func scanExportMultipart(body, media, boundary, field string, normalized *string, redact bool, depth int, budget *scanBudget) error {
 	blocked := func() error { return &ExportBlockedError{Kind: "unscannable_encoding", Field: field} }
-	if budget == nil || budget.remaining < 0 || depth < 0 || depth > 8 || len(body) > 4<<20 || boundary == "" || media == "multipart/digest" {
+	if budget == nil || budget.remaining < 0 || depth < 0 || depth > 8 || len(body) > 4<<20 || len(boundary) == 0 || len(boundary) > 70 || media == "multipart/digest" {
 		return blocked()
 	}
 	if len(body) > budget.remaining/32 {
@@ -23,6 +23,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 	}
 	budget.remaining -= len(body) * 32
 	delimiter := "--" + boundary
+	closingDelimiter := delimiter + "--"
 	first, _, _ := strings.Cut(body, "\n")
 	first = strings.TrimSuffix(first, "\r")
 	if !strings.HasPrefix(first, delimiter) || (strings.Trim(first[len(delimiter):], " \t") != "" && strings.Trim(first[len(delimiter):], " \t") != "--") {
@@ -32,7 +33,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 	for rest := body; rest != ""; {
 		line, next, _ := strings.Cut(rest, "\n")
 		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, delimiter+"--") && strings.Trim(line[len(delimiter)+2:], " \t") == "" {
+		if strings.HasPrefix(line, closingDelimiter) && strings.Trim(line[len(closingDelimiter):], " \t") == "" {
 			if strings.Trim(next, " \t\r\n\v\f") != "" {
 				return blocked()
 			}
@@ -45,9 +46,9 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		return blocked()
 	}
 	type part struct {
-		body, raw, contentType string
-		headers                textproto.MIMEHeader
-		charsetField           bool
+		body, raw, contentType           string
+		headers                          textproto.MIMEHeader
+		charsetField, formValue, csvHint bool
 	}
 	var parts []part
 	var charset string
@@ -62,16 +63,26 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if err != nil {
 			return blocked()
 		}
+		ct := p.Header.Get("Content-Type")
+		if media == "multipart/byteranges" && ct == "" {
+			return blocked()
+		}
 		for k, values := range p.Header {
 			switch strings.ToLower(k) {
-			case "content-disposition", "content-type", "content-transfer-encoding", "content-encoding", "grpc-encoding", "transfer-encoding":
+			case "content-disposition", "content-type", "content-range", "content-transfer-encoding", "content-encoding", "grpc-encoding", "transfer-encoding":
 				if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
 					return blocked()
 				}
 			}
 			for i, v := range values {
 				nameField := field + ".part.headers"
+				locationHeader := strings.EqualFold(k, "Location") || strings.EqualFold(k, "Content-Location")
 				clean, _, err := scanExportHeader(k, v, nameField, false, budget)
+				if e, ok := err.(*ExportBlockedError); ok && e.Kind == "credential_form" && redact && locationHeader {
+					if _, _, err = scanTextDepth(v, nameField+".form", false, 0, budget); err == nil {
+						clean, _, err = scanExportHeader(k, v, nameField, true, budget)
+					}
+				}
 				if e, ok := err.(*ExportBlockedError); ok && e.Kind == "credential_form" && redact && signing.SensitiveHeader(k) {
 					clean, err = "REDACTED", nil
 				}
@@ -81,7 +92,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 					}
 					return err
 				}
-				if strings.EqualFold(k, "Location") || strings.EqualFold(k, "Content-Location") {
+				if locationHeader {
 					location, err := url.Parse(v)
 					if err != nil || location.User != nil || location.Opaque != "" || strings.ContainsRune(v, '\\') || strings.HasPrefix(v, "///") {
 						return unsupportedBody(nameField)
@@ -133,8 +144,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			}
 			budget.remaining -= len(data)
 		}
-		ct := p.Header.Get("Content-Type")
-		isCharset := false
+		var isCharset, formValue, csvHint bool
 		if disposition := p.Header.Get("Content-Disposition"); disposition != "" {
 			kind, params, err := mime.ParseMediaType(disposition)
 			if err != nil {
@@ -143,6 +153,9 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 			if media == "multipart/form-data" && kind == "form-data" && len(data) != 0 && signing.SensitiveQueryName(params["name"]) {
 				return &ExportBlockedError{Kind: "credential_form", Field: field}
 			}
+			_, file := params["filename"]
+			csvHint = file && ct == "" && strings.HasSuffix(strings.ToLower(params["filename"]), ".csv")
+			formValue = media == "multipart/form-data" && kind == "form-data" && params["name"] != "" && !file
 			if media == "multipart/form-data" && kind == "form-data" && params["name"] == "_charset_" {
 				if charsetSeen {
 					return blocked()
@@ -162,7 +175,7 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if transfer == "quoted-printable" {
 			decoded = string(data)
 		}
-		parts = append(parts, part{decoded, rawBody, ct, p.Header, isCharset})
+		parts = append(parts, part{decoded, rawBody, ct, p.Header, isCharset, formValue, csvHint})
 	}
 	changed := headersChanged
 	for i := range parts {
@@ -171,7 +184,19 @@ func scanExportMultipart(body, media, boundary, field string, normalized *string
 		if p.charsetField {
 			inherited = ""
 		}
+		previousFormValue := budget.multipartFormValue
+		budget.multipartFormValue = p.formValue && !p.charsetField
+		previousPartial := budget.partialBody
+		_, hasRange := p.headers["Content-Range"]
+		budget.partialBody = previousPartial || media == "multipart/byteranges" || hasRange
 		clean, c, err := scanExportBodyBytes(p.body, p.contentType, p.headers.Get("Content-Encoding"), "", inherited, field, redact, depth+1, budget)
+		if err == nil && p.csvHint {
+			var csvChanged bool
+			clean, csvChanged, err = scanExportBodyBytes(clean, "text/csv", "", "", inherited, field, redact, depth+1, budget)
+			c = c || csvChanged
+		}
+		budget.multipartFormValue = previousFormValue
+		budget.partialBody = previousPartial
 		if err != nil {
 			return err
 		}

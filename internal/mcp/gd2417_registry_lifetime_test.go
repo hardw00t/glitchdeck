@@ -33,6 +33,7 @@ func TestGD2417BatchLabelsRetainOriginRegistry(t *testing.T) {
 			s := NewServer(bytes.NewReader(input), &out, Options{Workdir: t.TempDir()})
 			s.bus = telemetry.New()
 			s.setProxy(proxy.New(nil, fault.Config{}, s.bus))
+			prepareLoopbackProxy(t, s.p)
 			s.recording = ui.NewRecorder()
 			s.target = "http://127.0.0.1:1234"
 			if err := s.Serve(); err != nil {

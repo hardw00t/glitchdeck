@@ -1,6 +1,7 @@
 package execrun
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/hardw00t/glitchdeck/internal/signing"
@@ -31,6 +32,257 @@ func powershellHostOperand(param string) bool {
 	return false
 }
 
+func niceCommandIndex(args []string, start int) int {
+	for i := start; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return i + 1
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			return i
+		case arg == "-n" || arg == "--adjustment":
+			i++
+			if i == len(args) {
+				return -1
+			}
+			arg = args[i]
+		case strings.HasPrefix(arg, "--adjustment="):
+			arg = strings.TrimPrefix(arg, "--adjustment=")
+		case strings.HasPrefix(arg, "-n"):
+			arg = arg[2:]
+		default:
+			arg = arg[1:]
+		}
+		if _, err := strconv.Atoi(arg); err != nil {
+			return -1
+		}
+	}
+	return len(args)
+}
+
+func redisQuotedAuth(arg string) bool {
+	arg = strings.Trim(arg, " \t\r\n\v\f")
+	open := strings.IndexAny(arg, `"'`)
+	if open < 0 {
+		return strings.EqualFold(arg, "AUTH")
+	}
+	quote := arg[open]
+	if open > len("AUTH") || len(arg) < open+2 || arg[len(arg)-1] != quote {
+		return false
+	}
+	var decoded [len("AUTH")]byte
+	n := copy(decoded[:], arg[:open])
+	for i := open + 1; i < len(arg)-1; i++ {
+		c := arg[i]
+		if c == '\\' && quote == '"' {
+			i++
+			if i >= len(arg)-1 {
+				return false
+			}
+			c = arg[i]
+			if c == 'x' && i+2 < len(arg)-1 {
+				if v, err := strconv.ParseUint(arg[i+1:i+3], 16, 8); err == nil {
+					c = byte(v)
+					i += 2
+				}
+			} else if strings.ContainsRune("nrtba", rune(c)) {
+				return false
+			}
+		} else if c == quote {
+			return false
+		}
+		if n == len(decoded) {
+			return false
+		}
+		decoded[n] = c
+		n++
+	}
+	return n == len(decoded) && strings.EqualFold(string(decoded[:]), "AUTH")
+}
+
+func redactRedisAuth(args, report []string, quoted bool) {
+	if (len(args) == 2 || len(args) == 3) &&
+		(strings.EqualFold(args[0], "AUTH") || quoted && redisQuotedAuth(args[0])) {
+		report[len(args)-1] = "[redacted]"
+	}
+}
+
+var clientOperandFlags = map[string][2]string{
+	"wget":      {"--post-data", "--body-data"},
+	"redis-cli": {"-a", "--pass"},
+	"docker":    {"-p", "--password"},
+	"http":      {"-a", "--auth"},
+	"https":     {"-a", "--auth"},
+	"sshpass":   {"-p", ""},
+}
+
+func clientCredentialOperand(arg string, flags [2]string) (separate, attached bool) {
+	name, _, hasValue := strings.Cut(arg, "=")
+	if name == flags[0] || flags[1] != "" && name == flags[1] {
+		return !hasValue, hasValue
+	}
+	return false, len(flags[0]) == 2 && strings.HasPrefix(arg, flags[0])
+}
+
+func httpieAuthOperand(arg string) (separate, attached bool) {
+	if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+		// Only operand-free options can precede -a in a cluster.
+		arg = strings.TrimLeft(arg[1:], "jfxhmbvSdcqFI")
+		if operand, ok := strings.CutPrefix(arg, "a"); ok {
+			return operand == "", operand != ""
+		}
+	}
+	return false, false
+}
+
+func redactEnvAssignment(args, report []string, name string) {
+	for i, arg := range args {
+		if key, _, ok := strings.Cut(arg, "="); ok && key == name {
+			report[i] = "[redacted]"
+		}
+	}
+}
+
+func sshpassCommandIndex(args, report []string, wrapper int) int {
+	for i := wrapper + 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return i + 1
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			return i
+		}
+		short := strings.TrimLeft(arg[1:], "v")
+		if suffix, ok := strings.CutPrefix(short, "e"); ok {
+			name := suffix
+			if name == "" {
+				name = "SSHPASS"
+			}
+			redactEnvAssignment(args[:wrapper], report[:wrapper], name)
+			if legacy := strings.TrimLeft(suffix, "ev"); legacy != "" && strings.ContainsRune("pdfP", rune(legacy[0])) {
+				// Older sshpass treats the suffix as flags; newer versions accept an environment name.
+				for j := i; j < len(report); j++ {
+					report[j] = "[redacted]"
+				}
+				return len(args)
+			}
+		}
+		separate, attached := clientCredentialOperand("-"+short, clientOperandFlags["sshpass"])
+		switch {
+		case separate:
+			if i+1 < len(args) {
+				i++
+				report[i] = "[redacted]"
+			}
+		case attached:
+			report[i] = "[redacted]"
+		case short == "d" || short == "f" || short == "P":
+			i++
+		}
+	}
+	return len(args)
+}
+
+func redactClientOperands(program string, args, report []string) {
+	flags, ok := clientOperandFlags[program]
+	if !ok {
+		return
+	}
+	if program == "docker" {
+		for len(args) != 0 && strings.HasPrefix(args[0], "-") {
+			name, _, attached := strings.Cut(args[0], "=")
+			args, report = args[1:], report[1:]
+			if name == "--" {
+				break
+			}
+			switch {
+			case name == "--config" || name == "--context" || name == "--host" || name == "--log-level" || name == "--tlscacert" || name == "--tlscert" || name == "--tlskey":
+				if !attached && len(args) != 0 {
+					args, report = args[1:], report[1:]
+				}
+			case strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--"):
+				if j := strings.IndexAny(name[1:], "cHl"); j >= 0 && j+2 == len(name) && !attached && len(args) != 0 {
+					args, report = args[1:], report[1:]
+				}
+			}
+		}
+		if len(args) == 0 || args[0] != "login" {
+			return
+		}
+		args, report = args[1:], report[1:]
+	}
+	redisCluster, redisClusterCall := false, false
+	quotedInput := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if redisClusterCall && !strings.HasPrefix(arg, "-") {
+			first, end := i+1, i+1 // Skip the cluster node operand.
+			for end < len(args) && !strings.HasPrefix(args[end], "-") {
+				end++
+			}
+			redactRedisAuth(args[first:end], report[first:end], quotedInput)
+			redisClusterCall = false
+			i = end - 1
+			continue
+		}
+		if arg == "--" && program != "wget" || program == "redis-cli" && !redisCluster && !strings.HasPrefix(arg, "-") {
+			auth := i
+			if arg == "--" {
+				auth++
+			}
+			if program == "redis-cli" {
+				redactRedisAuth(args[auth:], report[auth:], quotedInput)
+			}
+			break
+		}
+		name, _, attached := strings.Cut(arg, "=")
+		separate, credentialAttached := clientCredentialOperand(arg, flags)
+		if (program == "http" || program == "https") && !separate && !credentialAttached {
+			separate, credentialAttached = httpieAuthOperand(arg)
+		}
+		if program == "wget" && len(name) > 2 && (strings.HasPrefix(flags[0], name) || strings.HasPrefix(flags[1], name)) ||
+			program == "redis-cli" && name == "--cluster-from-pass" {
+			separate, credentialAttached = !attached, attached
+		}
+		switch {
+		case separate:
+			if i+1 < len(args) {
+				report[i+1] = "[redacted]"
+				// An apparent Wget body flag may itself be another option's operand.
+				if program != "wget" {
+					i++
+				}
+			}
+		case credentialAttached:
+			report[i] = "[redacted]"
+		case !attached:
+			switch program {
+			case "docker":
+				if arg == "-u" || arg == "--username" {
+					i++
+				}
+			case "redis-cli":
+				switch arg {
+				case "--quoted-input":
+					quotedInput = true
+				case "--cluster":
+					redisCluster = true
+					redisClusterCall = i+1 < len(args) && strings.EqualFold(args[i+1], "call")
+					i++
+				case "-h", "-p", "-t", "-s", "-u", "-r", "-i", "-n", "-d", "-D", "-X", "--user",
+					"--sni", "--cacert", "--cacertdir", "--cert", "--key", "--tls-ciphers", "--tls-ciphersuites",
+					"--lru-test", "--pattern", "--quoted-pattern", "--count", "--intrinsic-latency", "--rdb",
+					"--functions-rdb", "--pipe-timeout", "--memkeys-samples", "--keystats-samples", "--cursor", "--top", "--eval",
+					"--cluster-replicas", "--cluster-master-id", "--cluster-from", "--cluster-to", "--cluster-from-user",
+					"--cluster-slots", "--cluster-timeout", "--cluster-pipeline", "--cluster-threshold",
+					"--test_hint", "--test_hint_file", "--show-pushes":
+					i++
+				}
+			}
+		}
+	}
+}
+
 func reportCommand(command []string) []string {
 	out := append([]string(nil), command...)
 	base := func(name string) string {
@@ -51,8 +303,42 @@ func reportCommand(command []string) []string {
 		return ok && (signing.SensitiveHeader(name) ||
 			nameContains(name, "auth", "token", "key", "secret", "session", "signature"))
 	}
-	programIndex := 0
-	for programIndex < len(command) && strings.EqualFold(strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe"), "env") {
+	positionalHeader := func(value string) bool {
+		name, _, ok := strings.Cut(value, ":")
+		if !ok || name == "" {
+			return false
+		}
+		for i := range len(name) {
+			c := name[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+				strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0) {
+				return false
+			}
+		}
+		return headerSensitive(value)
+	}
+	programIndex, curlAfter := 0, 0
+wrappers:
+	for programIndex < len(command) {
+		switch strings.TrimSuffix(strings.ToLower(base(command[programIndex])), ".exe") {
+		case "sshpass":
+			programIndex = sshpassCommandIndex(command, out, programIndex)
+			curlAfter = programIndex
+			continue
+		case "nice":
+			if next := niceCommandIndex(command, programIndex+1); next >= 0 {
+				programIndex = next
+				continue
+			}
+			for i := programIndex + 1; i < len(out); i++ {
+				out[i] = "[redacted]"
+			}
+			programIndex = len(command)
+			break wrappers
+		case "env":
+		default:
+			break wrappers
+		}
 		programIndex++
 		for programIndex < len(command) {
 			arg := command[programIndex]
@@ -87,8 +373,19 @@ func reportCommand(command []string) []string {
 	if programIndex < len(command) {
 		program = strings.ToLower(base(command[programIndex]))
 	}
-	curl := program == "curl" || program == "curl.exe"
 	shellName := strings.TrimSuffix(program, ".exe")
+	if shellName == "busybox" && programIndex+1 < len(command) && strings.EqualFold(command[programIndex+1], "wget") {
+		redactClientOperands("wget", command[programIndex+2:], out[programIndex+2:])
+	} else if programIndex < len(command) {
+		redactClientOperands(shellName, command[programIndex+1:], out[programIndex+1:])
+	}
+	if shellName == "timeout" || shellName == "gtimeout" ||
+		shellName == "busybox" && programIndex+1 < len(command) && command[programIndex+1] == "timeout" {
+		for i := programIndex + 1; i < len(out); i++ {
+			out[i] = "[redacted]"
+		}
+	}
+	curlProgram := program == "curl" || program == "curl.exe"
 	if shellName == "busybox" && programIndex+1 < len(command) {
 		applet := strings.ToLower(command[programIndex+1])
 		if applet == "sh" || applet == "ash" {
@@ -96,7 +393,7 @@ func reportCommand(command []string) []string {
 			programIndex++
 		}
 	}
-	shell := shellName == "sh" || shellName == "bash" || shellName == "dash" || shellName == "zsh" || shellName == "ksh" || shellName == "ash"
+	shell := shellName == "sh" || shellName == "bash" || shellName == "dash" || shellName == "zsh" || shellName == "ksh" || shellName == "ksh93" || shellName == "ash"
 	shellCommand := -1
 	if shell {
 		commandMode := false
@@ -116,8 +413,12 @@ func reportCommand(command []string) []string {
 			}
 			if !strings.HasPrefix(arg, "--") {
 				flags := arg[1:]
-				if arg[0] == '-' && strings.Contains(flags, "c") {
+				if pos := strings.IndexByte(flags, 'c'); arg[0] == '-' && pos >= 0 {
 					commandMode = true
+					if tail := flags[pos+1:]; tail != "" && tail != "o" && tail != "O" {
+						shellCommand = i
+						break
+					}
 				}
 				if pos := strings.IndexAny(flags, "oO"); pos >= 0 {
 					if pos != len(flags)-1 {
@@ -186,14 +487,30 @@ func reportCommand(command []string) []string {
 		}
 		return false, false
 	}
+	if len(command) != 0 {
+		if name, _, ok := strings.Cut(command[0], "="); ok && signing.SensitiveEnvName(name) {
+			out[0] = "[redacted]"
+		}
+	}
 	next := ""
 	uncertainCurl := false
 	for i := 1; i < len(out); i++ {
 		arg := command[i]
-		if i == shellCommand {
-			// Shell syntax cannot be safely split into arguments without interpreting it.
+		curl := curlProgram && i >= curlAfter
+		if shellCommand >= 0 && i >= shellCommand {
 			out[i] = "[redacted]"
 			continue
+		}
+		if shellName == "kubectl" && i > programIndex {
+			name, _, attached := strings.Cut(arg, "=")
+			switch name {
+			case "--token", "--docker-password", "--from-literal":
+				if attached {
+					out[i] = "[redacted]"
+				} else if i+1 < len(out) {
+					out[i+1] = "[redacted]"
+				}
+			}
 		}
 		option := arg
 		if curl && len(option) > 2 && option[0] == '-' && option[1] != '-' {
@@ -277,7 +594,8 @@ func reportCommand(command []string) []string {
 		pending := next
 		next = ""
 		redact = redact || pending == "value" || pending == "cert" && strings.Contains(arg, ":") ||
-			pending == "header" && headerSensitive(arg) || pending != "" && curl && attached
+			pending == "header" && headerSensitive(arg) ||
+			(shellName == "http" || shellName == "https") && i > programIndex && positionalHeader(arg) || pending != "" && curl && attached
 		// An unknown curl option may have consumed an option-looking token.
 		// Screen both interpretations of later flags.
 		if pending == "" || uncertainCurl {
@@ -314,7 +632,7 @@ func reportCommand(command []string) []string {
 			}
 		}
 		if name, _, ok := strings.Cut(arg, "="); ok && !strings.ContainsAny(name, " /?:#\t\r\n") &&
-			nameContains(name, "token", "key", "secret", "password", "auth") {
+			(signing.SensitiveEnvName(name) || nameContains(name, "token", "key", "secret", "password", "auth")) {
 			redact = true
 		}
 		if signing.RedactURL(arg) != arg || signing.MatchesCredential(arg) {

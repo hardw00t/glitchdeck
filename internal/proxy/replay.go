@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -308,6 +309,30 @@ func freshReplay(params map[string]any) bool {
 	return fault.String(fields, "mode", "") != "preserve"
 }
 
+func sameASCIIReplayHost(a, b string) bool {
+	if a == "" || len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		// The standard library does not expose the HTTP transport's IDNA lookup profile.
+		if a[i] <= ' ' || a[i] >= 0x7f || b[i] <= ' ' || b[i] >= 0x7f {
+			return false
+		}
+	}
+	return strings.ToLower(a) == strings.ToLower(b)
+}
+
+func sameReplayOrigin(recipient, target *url.URL) bool {
+	if target == nil || recipient.Opaque != "" || target.Opaque != "" {
+		return false
+	}
+	scheme := strings.ToLower(recipient.Scheme)
+	return (scheme == "http" || scheme == "https") &&
+		strings.EqualFold(scheme, target.Scheme) &&
+		sameASCIIReplayHost(recipient.Hostname(), target.Hostname()) &&
+		upstreamPort(scheme, recipient.Port()) == upstreamPort(scheme, target.Port())
+}
+
 type originalTrailerMetadataKey struct{}
 
 // sendReplay returns true when a late signing failure must stop a retry chain.
@@ -349,8 +374,20 @@ func (p *Proxy) sendReplay(ctx context.Context, r *http.Request, body []byte, se
 			p.replaySkipped(gen, seq, rule, mode, index, signing.HTTP2DebugRefusal, originalOutcome, committedStatus, "", metadata)
 			return false
 		}
+		if config.Mode != "preserve" && !p.replayIngressAllowed(r) {
+			p.replaySkipped(gen, seq, rule, mode, index, "signing_ingress_unauthenticated", originalOutcome, committedStatus, "", metadata)
+			return false
+		}
+		if config.Mode != "preserve" && p.options.InsecureUpstream && p.options.CassetteUpstream == nil {
+			p.replaySkipped(gen, seq, rule, mode, index, "invalid_signing", originalOutcome, committedStatus, "", metadata)
+			return false
+		}
 		if config.Mode != "preserve" && os.Getenv(config.SecretEnv) == "" {
 			p.replaySkipped(gen, seq, rule, mode, index, signing.MissingSecret, originalOutcome, committedStatus, config.SecretEnv, metadata)
+			return false
+		}
+		if config.Mode != "preserve" && p.options.CassetteUpstream == nil && !sameReplayOrigin(q.URL, p.target) {
+			p.replaySkipped(gen, seq, rule, mode, index, "signing_recipient_mismatch", originalOutcome, committedStatus, "", metadata)
 			return false
 		}
 		signed = true

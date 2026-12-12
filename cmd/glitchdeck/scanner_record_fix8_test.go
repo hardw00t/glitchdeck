@@ -73,8 +73,8 @@ func TestRecordUnscannableEncoding(t *testing.T) {
 				}
 				t.Setenv("GD_FIX8_RECORD_CHILD", "1")
 				args := []string{"exec", "--tape", input, "--json", "--report", report, "--grace", "3s", "--mode", "record", "--tape-out", output}
-				if redact {
-					args = append(args, "--redact-secrets")
+				if !redact {
+					args = append(args, "--redact-secrets=false")
 				}
 				args = append(args, "--", os.Args[0], "-test.run=^TestRecordUnscannableEncoding$")
 				cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestRecordXMLExport$", "--"}, args...)...)

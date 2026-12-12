@@ -7,11 +7,13 @@ import (
 	"strings"
 )
 
+var errIncompleteTape = errors.New("incomplete tape")
+
 // DecoderDiagnostic returns a path- and content-free tape loading diagnostic.
 func DecoderDiagnostic(err error) error {
 	message := err.Error()
-	if strings.HasPrefix(message, "incomplete tape:") {
-		return errors.New("incomplete tape: [redacted]")
+	if errors.Is(err, errIncompleteTape) {
+		return errIncompleteTape
 	}
 	lineText, ok := strings.CutPrefix(message, "yaml: line ")
 	if !ok {

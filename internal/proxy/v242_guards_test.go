@@ -125,6 +125,7 @@ func TestLiveFreshReplayRefusesHTTP2Debug(t *testing.T) {
 		calls++
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	}})
+	bindGD250Loopback(t, p)
 	params := map[string]any{"signing": map[string]any{"scheme": "stripe", "secret_env": env}}
 	rule := fault.Rule{ID: "fresh", Enabled: true, Fault: fault.Fault{Type: "dup-webhook", Params: params}}
 	p.SetConfig(fault.Config{Rules: []fault.Rule{rule}})

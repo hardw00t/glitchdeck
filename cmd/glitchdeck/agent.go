@@ -11,10 +11,13 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net/netip"
+	"net/url"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,7 +52,7 @@ func execCommand(args []string) int {
 	var o execrun.Options
 	f.StringVar(&o.Mode, "mode", "passthrough", "passthrough, record, or replay")
 	f.StringVar(&o.TapeOut, "tape-out", "", "output path for record mode")
-	f.BoolVar(&o.RedactSecrets, "redact-secrets", false, "redact detected secrets before tape export")
+	redactSecrets := f.Bool("redact-secrets", false, "redact detected secrets before tape export (default true in record mode)")
 	f.StringVar(&o.Target, "target", "", "target override")
 	f.StringVar(&o.Listen, "listen", "127.0.0.1:0", "proxy listener")
 	f.StringVar(&o.UI, "ui", "", "UI listener")
@@ -64,6 +67,7 @@ func execCommand(args []string) int {
 	f.BoolVar(&o.AllowLoopbackEgress, "allow-loopback-egress", false, "allow loopback, link-local and unspecified upstream addresses on non-loopback proxy listeners")
 	f.BoolVar(&o.AllowZeroTraffic, "allow-zero-traffic", false, "allow zero, TLS-rejected-only or egress-denied-only traffic, or zero triggered faults")
 	f.BoolVar(&o.ProxyAuth, "proxy-auth", false, "enable proxy authentication")
+	ingressEnv := f.String("ingress-token-env", "", "environment variable holding the fresh replay sender token")
 	var allow listFlag
 	f.Var(&allow, "upstream-allow", "allow upstream")
 	var passthrough listFlag
@@ -188,6 +192,14 @@ func execCommand(args []string) int {
 		return fail("USAGE_ERROR", errors.New("expected --tape, positive timeout and grace, and -- <command>"))
 	}
 	usageErr := f.Parse(args[:sep])
+	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "redact-secrets" {
+			o.RedactSecrets = redactSecrets
+		}
+		if flag.Name == "ingress-token-env" {
+			o.IngressTokenEnv = ingressEnv
+		}
+	})
 	if usageErr == nil {
 		recordRequested = o.Mode == "record"
 	}
@@ -287,11 +299,7 @@ func execCommand(args []string) int {
 	t, err := tape.Decode(file)
 	_ = file.Close()
 	if err != nil {
-		err = tape.DecoderDiagnostic(err)
-		if strings.HasPrefix(err.Error(), "incomplete tape:") {
-			err = errors.New("invalid tape: [redacted]")
-		}
-		return fail("TAPE_INVALID", err)
+		return fail("TAPE_INVALID", tape.DecoderDiagnostic(err))
 	}
 	registryReady = true
 	f.Visit(func(option *flag.Flag) {
@@ -490,8 +498,8 @@ func reportCommand(args []string) int {
 		}
 		return 3
 	}
+	e.ScreenSigningOutput(nil)
 	if *asJSON {
-		e.ScreenSigningOutput(nil)
 		_ = json.NewEncoder(os.Stdout).Encode(e)
 		return 0
 	}
@@ -556,9 +564,10 @@ func decodeImportedReport(data []byte, e *execrun.Envelope) error {
 	}
 	if e.Exec != nil {
 		e.Exec.Cmd = execrun.RedactCommand(e.Exec.Cmd)
+		e.Exec.ProxyURL = importedProxyURL(e.Exec.ProxyURL)
 	}
 	for key, count := range e.SigningSecretMissing {
-		if signing.MatchesCredential(key) {
+		if importedCredential(key) {
 			delete(e.SigningSecretMissing, key)
 			e.SigningSecretMissing["[redacted]"] += count
 		}
@@ -581,11 +590,68 @@ func decodeImportedReport(data []byte, e *execrun.Envelope) error {
 	return json.Unmarshal(data, e)
 }
 
+func importedProxyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	_, authority, _ := strings.Cut(raw, "://")
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		authority = authority[:end]
+	}
+	rawHost := authority[strings.LastIndexByte(authority, '@')+1:]
+	decodedHost, err := url.PathUnescape(rawHost)
+	if err != nil || decodedHost != u.Host {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" || strings.ContainsAny(host, "[]") {
+		return ""
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || strings.ContainsRune(ip.Zone(), ':') {
+			return ""
+		}
+	} else if strings.ContainsRune(host, ':') {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return ""
+		}
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+func importedCredential(value string) bool {
+	if signing.MatchesCredential(value) || signing.MatchesBearerHeader(value) {
+		return true
+	}
+	for line := range strings.SplitSeq(value, "\n") {
+		if len(line) > 0 && (line[0] == '+' || line[0] == '-') && signing.MatchesBearerHeader(line[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactImportedHeader(value any) any {
+	if items, ok := value.([]any); ok {
+		for i, item := range items {
+			items[i] = redactImportedHeader(item)
+		}
+		return items
+	}
+	return "[redacted]"
+}
+
 func screenImportedReport(value any) any {
 	const redacted = "[redacted]"
 	switch value := value.(type) {
 	case string:
-		if signing.MatchesCredential(value) {
+		if importedCredential(value) {
 			return redacted
 		}
 	case []any:
@@ -596,8 +662,14 @@ func screenImportedReport(value any) any {
 		var hidden any
 		var hiddenCount int
 		for key, item := range value {
+			// Header values are text; leave numeric report counts intact.
+			if _, count := item.(json.Number); !count &&
+				(strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Proxy-Authorization")) {
+				value[key] = redactImportedHeader(item)
+				continue
+			}
 			screened := screenImportedReport(item)
-			if signing.MatchesCredential(key) {
+			if importedCredential(key) {
 				delete(value, key)
 				hidden, hiddenCount = screened, hiddenCount+1
 			} else {

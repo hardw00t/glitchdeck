@@ -44,24 +44,35 @@ type tapeRunRegistry struct {
 }
 
 type tapePublication struct {
+	name   string
 	value  map[string]any
 	screen func() tapeRegistrySnapshot
+	origin *signing.Sensitive
 }
 
 func publicationToolResult(name string, value map[string]any) any {
+	if publication, ok := value["\x00tapePublication"].(tapePublication); ok {
+		delete(value, "\x00tapePublication")
+		publication.name, publication.value = name, value
+		return publication
+	}
 	if screen, ok := value["\x00tapePublication"].(func() tapeRegistrySnapshot); ok {
 		delete(value, "\x00tapePublication")
-		return tapePublication{value: value, screen: screen}
+		return tapePublication{name: name, value: value, screen: screen}
 	}
 	return toolResult(name, value)
 }
 
 func (p tapePublication) MarshalJSON() ([]byte, error) {
+	name := p.name
+	if name == "" {
+		name = "tape_run"
+	}
 	before := p.screen()
-	data, err := json.Marshal(toolResult("tape_run", p.value))
+	data, err := json.Marshal(toolResult(name, p.value))
 	// If coverage changed while encoding, discard those bytes and rebuild the screened reply.
 	if err == nil && p.screen() != before {
-		return json.Marshal(toolResult("tape_run", p.value))
+		return json.Marshal(toolResult(name, p.value))
 	}
 	return data, err
 }

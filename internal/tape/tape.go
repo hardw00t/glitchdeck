@@ -78,6 +78,16 @@ type ConfigChange struct {
 	Seed      uint64       `yaml:"seed" json:"seed"`
 	Rules     []fault.Rule `yaml:"rules" json:"rules"`
 }
+
+// ScheduledRules returns the rule sets that can replace the initial config.
+func (t Tape) ScheduledRules() [][]fault.Rule {
+	rules := make([][]fault.Rule, len(t.ConfigChanges))
+	for i, change := range t.ConfigChanges {
+		rules[i] = change.Rules
+	}
+	return rules
+}
+
 type Step struct {
 	Name    string  `yaml:"name" json:"name"`
 	Seq     uint64  `yaml:"seq,omitempty" json:"seq,omitempty"`
@@ -516,7 +526,7 @@ func validate(t Tape) error {
 		}
 	}
 	if t.Incomplete || t.Version == 3 && t.Truncated {
-		return fmt.Errorf("incomplete tape: %s", t.IncompleteReason)
+		return errIncompleteTape
 	}
 	if t.StartSeq == math.MaxUint64 {
 		return fmt.Errorf("invalid start sequence")
@@ -931,7 +941,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 				default:
 					r.Name = "fault " + id
 				}
-			} else if active && sensitive.Matches(r.Name) {
+			} else if active && proxy.UnsafeFaultLabel(sensitive, r.Name) {
 				r.Name = "REDACTED"
 			} else {
 				r.Name = ScreenAssertionName(r.Name)
@@ -1064,7 +1074,11 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 		return nil, err
 	}
 	defer listener.Close()
-	go p.Serve(listener)
+	serve, err := p.PrepareServe(listener, t.ScheduledRules()...)
+	if err != nil {
+		return nil, err
+	}
+	go serve()
 	serverURL := "http://" + listener.Addr().String()
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithCancel(ctx)
@@ -1092,8 +1106,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			if c.AtMS == nil {
 				due = seq >= c.BeforeSeq
 			}
-			if due {
-				p.SetConfig(fault.Config{Seed: c.Seed, Rules: c.Rules})
+			if due && p.SetConfig(fault.Config{Seed: c.Seed, Rules: c.Rules}) == nil {
 				applied[i] = true
 			}
 		}
@@ -1496,6 +1509,7 @@ func run(ctx context.Context, t Tape, targetOverride, caDir string, report *RunR
 			start := len(result.Failures)
 			var data map[string]any
 			decoder := json.NewDecoder(bytes.NewReader(body))
+			diagnostics.rawJSON = body
 			decoder.UseNumber()
 			e := decoder.Decode(&data)
 			if e == nil {
@@ -1629,7 +1643,7 @@ func checkAssertionJSON(body []byte, expected map[string]any, keys []string, red
 		}
 		return []string{"invalid JSON response: " + err.Error()}
 	}
-	budget := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redact, sensitive: sensitive}
+	budget := assertionDiagnostics{remaining: assertionDiagnosticBudget, redact: redact, sensitive: sensitive, rawJSON: body}
 	return budget.compare(data, expected, keys)
 }
 
@@ -1644,6 +1658,7 @@ type assertionDiagnostics struct {
 	onClip            func(int)
 	onPreview         func(int)
 	offset            int
+	rawJSON           []byte
 }
 
 func assertionValueMatches(matches func(string) bool, value any) bool {
@@ -1686,6 +1701,47 @@ func (d *assertionDiagnostics) matchesDecoded(value string) bool {
 		d.live.Active() && proxy.UnsafeMismatchValue(d.live, prefix)
 }
 
+func rawAssertionValue(raw []byte, parts []string) []byte {
+	for _, part := range parts {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(raw, &object) != nil {
+			return nil
+		}
+		raw = object[part]
+	}
+	return raw
+}
+
+func sensitiveHeaderPair(raw []byte, path string) bool {
+	parts := strings.Split(path, ".")
+	if parts[len(parts)-1] != "value" {
+		return false
+	}
+	raw = rawAssertionValue(raw, parts[:len(parts)-1])
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return false
+	}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return false
+		}
+		if name == "name" {
+			var header string
+			if json.Unmarshal(value, &header) == nil && signing.SensitiveHeader(header) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]any, keys []string) []string {
 	if keys == nil {
 		keys = make([]string, 0, len(expected))
@@ -1699,16 +1755,20 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 	for _, k := range keys {
 		var got any = data
 		present := true
+		sensitiveMember := false
 		for part := range strings.SplitSeq(k, ".") {
 			m, ok := got.(map[string]any)
 			if !ok {
 				present = false
 				break
 			}
+			keyType, _ := m["kty"].(string)
+			sensitiveMember = sensitiveMember || signing.SensitiveJWKMember(keyType, part)
 			got, present = m[part]
 			if !present {
 				break
 			}
+			sensitiveMember = sensitiveMember || signing.SensitiveJSONMember(part, got)
 		}
 		eb, _ := json.Marshal(expected[k])
 		var en any
@@ -1752,15 +1812,19 @@ func (d *assertionDiagnostics) compare(data map[string]any, expected map[string]
 		credential := func(value []byte) bool {
 			return len(value) != 0 && (value[0] == '{' || value[0] == '[') && signing.HasJSONCredential(string(value), nil)
 		}
-		if credential(eb) || credential(gb) {
-			hideActual, hideExpected = true, true
-		} else {
+		if !present && !sensitiveMember {
+			// Keep screening path names when there is no actual member to classify.
 			for part := range strings.SplitSeq(k, ".") {
-				if signing.SensitiveQueryName(part) {
-					hideActual, hideExpected = true, true
+				if signing.SensitiveJSONMember(part, en) {
+					sensitiveMember = true
 					break
 				}
 			}
+		}
+		leaf := k[strings.LastIndexByte(k, '.')+1:]
+		rawCredential := (len(gb) != 0 && (gb[0] == '{' || gb[0] == '[')) && credential(rawAssertionValue(d.rawJSON, strings.Split(k, ".")))
+		if sensitiveMember || sensitiveHeaderPair(d.rawJSON, k) || signing.SensitiveJSONMember(leaf, en) || credential(eb) || credential(gb) || rawCredential {
+			hideActual, hideExpected = true, true
 		}
 		if hideActual && present {
 			gb = []byte(marker)

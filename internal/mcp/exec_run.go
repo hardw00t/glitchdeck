@@ -15,6 +15,7 @@ import (
 
 	"github.com/hardw00t/glitchdeck/internal/execrun"
 	"github.com/hardw00t/glitchdeck/internal/proxy"
+	"github.com/hardw00t/glitchdeck/internal/signing"
 	"github.com/hardw00t/glitchdeck/internal/tape"
 )
 
@@ -33,7 +34,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		TapeYAML         *string  `json:"tape_yaml"`
 		Mode             string   `json:"mode"`
 		TapeOut          string   `json:"tape_out"`
-		RedactSecrets    bool     `json:"redact_secrets"`
+		RedactSecrets    *bool    `json:"redact_secrets"`
 		Cwd              string   `json:"cwd"`
 		Target           string   `json:"target"`
 		TLS              bool     `json:"tls"`
@@ -51,7 +52,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 	if a.Mode == "record" && a.TapeOut == "" {
 		return nil, nil, &paramError{Field: "arguments.tape_out", Reason: "required"}
 	}
-	if a.Mode != "record" && (a.TapeOut != "" || a.RedactSecrets) {
+	if a.Mode != "record" && (a.TapeOut != "" || a.RedactSecrets != nil && *a.RedactSecrets) {
 		field := "arguments.tape_out"
 		if a.TapeOut == "" {
 			field = "arguments.redact_secrets"
@@ -167,6 +168,7 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 		UpstreamAllow: s.opts.UpstreamAllow, RequireUpstreamAllow: requireAllow, TLS: a.TLS,
 		TLSPassthrough: a.TLSPassthrough, AllowZeroTraffic: a.AllowZeroTraffic, Seed: a.Seed,
 	}
+	initial := s.tapeRegistry()
 	return func(ctx context.Context) map[string]any {
 		if o.Mode == "record" {
 			root, err := os.OpenRoot(filepath.Clean(s.opts.Workdir))
@@ -181,14 +183,111 @@ func (s *Server) prepareExec(raw []byte) (jobRun, map[string]any, *paramError) {
 			defer destination.Close()
 			o.TapeDestination = destination
 			o.OmitRecordAllow = true
+			o.RecordSigningGuard = func(doc tape.Tape, redact bool) (func([]byte, func() error) (bool, error), error) {
+				return s.guardExecRecording(initial.registry, doc, redact)
+			}
 			// The standard HTTP transport can log raw unsolicited response bytes.
 			logger := log.Default()
 			previous := logger.Writer()
 			logger.SetOutput(io.Discard)
 			defer logger.SetOutput(previous)
 		}
-		return execResult(execrun.Run(ctx, t, o))
+		envelope := execrun.Run(ctx, t, o)
+		result := execResult(envelope)
+		screen := func() tapeRegistrySnapshot {
+			current := s.tapeRegistry()
+			envelope.ScreenSigningOutput(current.registry)
+			registries := []*signing.Sensitive{current.registry}
+			if initial.registry != current.registry {
+				envelope.ScreenSigningOutput(initial.registry)
+				registries = append(registries, initial.registry)
+			}
+			safe := execResult(envelope)
+			if (current.registry.Active() || initial.registry.Active()) && execReplyContainsSigningMaterial(safe, registries...) {
+				safe = map[string]any{"ok": envelope.OK, "exit_code": envelope.ExitCode}
+				if envelope.Error != nil {
+					safe["error"] = map[string]string{"code": "EXEC_RUN_FAILED", "message": "exec run failed"}
+				}
+			}
+			for key := range result {
+				if key != "\x00tapePublication" {
+					delete(result, key)
+				}
+			}
+			for key, value := range safe {
+				result[key] = value
+			}
+			return current
+		}
+		screen()
+		result["\x00tapePublication"] = tapePublication{screen: screen, origin: initial.registry}
+		return result
 	}, nil, nil
+}
+
+func (s *Server) guardExecRecording(origin *signing.Sensitive, doc tape.Tape, redact bool) (func([]byte, func() error) (bool, error), error) {
+	current := s.tapeRegistry()
+	_, originRevision := origin.State()
+	for _, registry := range []*signing.Sensitive{origin, current.registry} {
+		if registry.Active() {
+			if _, err := tape.PrepareExport(doc.WithAdditionalSigningProtection(registry), redact); err != nil {
+				return nil, err
+			}
+		}
+		if origin == current.registry {
+			break
+		}
+	}
+	return func(encoded []byte, commit func() error) (bool, error) {
+		if origin != nil || current.registry != nil {
+			text := string(encoded)
+			// Match before acquiring the fences to avoid nested registry read locks.
+			// A changed revision invalidates the check and prevents the write.
+			if origin != nil && origin.Matches(text) ||
+				current.registry != nil && current.registry != origin && current.registry.Matches(text) {
+				return false, &tape.ExportBlockedError{Kind: "signing_material", Field: "$"}
+			}
+		}
+		if origin == nil || origin == current.registry {
+			return s.withTapeRegistry(current, commit)
+		}
+		var published bool
+		_, err := origin.WithRevision(originRevision, func() error {
+			var err error
+			published, err = s.withTapeRegistry(current, commit)
+			return err
+		})
+		return published, err
+	}, nil
+}
+
+func execReplyContainsSigningMaterial(reply map[string]any, registries ...*signing.Sensitive) bool {
+	data, err := json.Marshal(reply)
+	if err != nil {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return err != io.EOF
+		}
+		switch value := token.(type) {
+		case string:
+			for _, registry := range registries {
+				if registry != nil && tape.SensitiveError(registry, value) {
+					return true
+				}
+			}
+		case json.Number:
+			for _, registry := range registries {
+				if registry != nil && registry.Matches(string(value)) {
+					return true
+				}
+			}
+		}
+	}
 }
 
 func execResult(e execrun.Envelope) map[string]any {

@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
+	"io"
 	"mime"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -26,14 +29,17 @@ func (e *ExportBlockedError) Error() string {
 }
 
 type scanBudget struct {
-	remaining        int
-	sensitive        *signing.Sensitive
-	protectSigning   bool
-	generatedMarkers bool
-	polling          bool
-	httpBody         bool
-	inflater         boundedinflate.Decoder
-	minDepth         int
+	remaining          int
+	sensitive          *signing.Sensitive
+	protectSigning     bool
+	generatedMarkers   bool
+	polling            bool
+	httpBody           bool
+	partialBody        bool
+	multipartFormValue bool
+	recordedMessage    bool
+	inflater           boundedinflate.Decoder
+	minDepth           int
 }
 
 func base64Byte(c byte) bool {
@@ -88,12 +94,17 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 			if b.sensitive != nil && b.sensitive.Matches(decoded) {
 				return &ExportBlockedError{Kind: "signing_material", Field: "$"}
 			}
-			if b.httpBody && signing.MatchesBearerHeader(decoded) {
+			if (b.httpBody || b.recordedMessage) && signing.MatchesBearerHeader(decoded) {
 				return &ExportBlockedError{Kind: "bearer_auth", Field: field}
 			}
 			for _, pattern := range signing.CredentialPatterns {
 				if pattern.MatchString(decoded) {
 					return &ExportBlockedError{Kind: pattern.Kind, Field: field}
+				}
+			}
+			if short && b.httpBody && utf8.ValidString(decoded) {
+				if err := checkUntypedFormCredentials(decoded, field, b, false); err != nil {
+					return err
 				}
 			}
 			if strings.HasPrefix(decoded, "\xff\xfe") || strings.HasPrefix(decoded, "\xfe\xff") {
@@ -128,12 +139,39 @@ func (b *scanBudget) checkSigningBase64(s, field string, depth int) error {
 					return unsupportedBody(field)
 				}
 				b.remaining -= len(decoded)
-				if utf8.ValidString(decoded) {
+				validUTF8 := utf8.ValidString(decoded)
+				if (b.httpBody || b.recordedMessage) && looksLikeXML(decoded) &&
+					(!validUTF8 || !allowedXMLDeclarations(decoded, nil)) {
+					return unsupportedBody(field)
+				}
+				if validUTF8 {
 					if _, _, err := scanTextDepth(decoded, field, false, depth+1, b); err != nil {
 						return err
 					}
 					if err := checkJSONCredentialNames(decoded, field, false, false, b); err != nil {
 						return err
+					}
+					if b.httpBody || b.recordedMessage {
+						if err := checkXMLCredentials(decoded, field, b); err != nil {
+							return err
+						}
+					}
+					if b.httpBody {
+						if strings.ContainsRune(decoded, '<') {
+							previousDepth := b.minDepth
+							b.minDepth = depth + 1
+							script, err := hasHTMLScriptMarkup(decoded, field, b, false)
+							b.minDepth = previousDepth
+							if script {
+								return &ExportBlockedError{Kind: "unscannable_script", Field: field}
+							}
+							if err != nil && err != io.EOF {
+								return err
+							}
+						}
+						if err := checkUntypedFormCredentials(decoded, field, b, false); err != nil {
+							return err
+						}
 					}
 				} else if err := b.checkSigningBase64(decoded, field, depth+1); err != nil {
 					return err
@@ -278,13 +316,15 @@ func prepareExport(t Tape, redact bool, scan func(reflect.Value, string, bool, b
 	if active && t.unprotectedClippedBodies {
 		return Tape{}, &ExportBlockedError{Kind: "signing_registry_changed", Field: "$"}
 	}
-	remaining := 32 << 20
-	if err := boundExport(reflect.ValueOf(t), &remaining, 0, nil); err != nil {
-		return Tape{}, err
-	}
 	var sensitive *signing.Sensitive
+	var match func(string) bool
 	if active {
 		sensitive = t.signingSensitive
+		match = sensitive.Matches
+	}
+	remaining := 32 << 20
+	if err := boundExport(reflect.ValueOf(t), &remaining, 0, match); err != nil {
+		return Tape{}, err
 	}
 	budget := scanBudget{remaining: 64 << 20, sensitive: sensitive, protectSigning: active || t.HasSigning(), generatedMarkers: t.exportGeneratedMarkers}
 	v, changed, err := scan(reflect.ValueOf(t), "$", false, t.exportGeneratedMarkers, &budget)
@@ -387,33 +427,29 @@ func boundExport(v reflect.Value, remaining *int, depth int, sensitive func(stri
 }
 
 var quotedString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
-var pemMarker = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9 ]* )?PRIVATE KEY)-----`)
 
-func checkPEMClosers(s, field string) error {
-	var opened string
+func screenPEM(s, field string, redact bool) (string, error) {
+	var clean strings.Builder
+	offset := 0
 	for {
-		match := pemMarker.FindStringSubmatchIndex(s)
-		if match == nil {
-			if opened == "" {
-				return nil
-			}
+		start, end := signing.PrivateKeyArmorSpan(s[offset:])
+		if start < 0 {
 			break
 		}
-		kind, label := s[match[2]:match[3]], s[match[4]:match[5]]
-		if kind == "BEGIN" {
-			if opened != "" {
-				break
-			}
-			opened = label
-		} else if opened != "" {
-			if opened != label {
-				break
-			}
-			opened = ""
+		if end < 0 {
+			return "", &ExportBlockedError{Kind: "private_key", Field: field}
 		}
-		s = s[match[1]:]
+		if redact {
+			clean.WriteString(s[offset : offset+start])
+			clean.WriteString("REDACTED")
+		}
+		offset += end
 	}
-	return &ExportBlockedError{Kind: "private_key", Field: field}
+	if redact && offset != 0 {
+		clean.WriteString(s[offset:])
+		return clean.String(), nil
+	}
+	return s, nil
 }
 
 func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
@@ -423,8 +459,25 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	if depth > 8 {
 		return "", false, &ExportBlockedError{Kind: "unsupported_encoding", Field: field}
 	}
-	if budget.httpBody && signing.MatchesBearerHeader(s) {
+	if (budget.httpBody || budget.recordedMessage) && signing.MatchesBearerHeader(s) {
 		return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
+	}
+	if budget.recordedMessage && strings.ContainsAny(s, "&%") {
+		view := s
+		for n := 0; ; n++ {
+			if n >= 8 || len(view) > budget.remaining/2 {
+				return "", false, unsupportedBody(field)
+			}
+			budget.remaining -= 2 * len(view)
+			next := decodeSSEPercent(html.UnescapeString(view))
+			if signing.MatchesBearerHeader(next) {
+				return "", false, &ExportBlockedError{Kind: "bearer_auth", Field: field}
+			}
+			if next == view {
+				break
+			}
+			view = next
+		}
 	}
 	if budget.sensitive != nil {
 		if budget.sensitive.Matches(s) {
@@ -434,17 +487,26 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 	if err := budget.checkSigningBase64(s, field, depth); err != nil {
 		return "", false, err
 	}
-	if redact {
-		if err := checkPEMClosers(s, field); err != nil {
-			return "", false, err
-		}
-	}
 	if depth == 0 && redact {
 		if _, _, err := scanTextDepth(s, field, false, 0, budget); err == nil {
 			return s, false, nil
 		}
 	}
 	if depth == 0 && (strings.HasSuffix(field, ".url") || strings.HasSuffix(field, ".path") || strings.HasSuffix(field, ".target") || strings.HasSuffix(field, ".http_get") || strings.HasSuffix(field, ".location") || strings.HasSuffix(field, ".form")) {
+		if !strings.HasSuffix(field, ".form") {
+			end := strings.IndexAny(s, "?#")
+			if end < 0 {
+				end = len(s)
+			}
+			clean := signing.RedactWebhookPath(s[:end])
+			if clean != s[:end] {
+				if !redact {
+					return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+				}
+				clean, _, err := scanTextDepth(clean+s[end:], field, true, 0, budget)
+				return clean, true, err
+			}
+		}
 		prefix, query, changed := "", s, false
 		if !strings.HasSuffix(field, ".form") {
 			i := strings.IndexByte(s, '?')
@@ -474,6 +536,13 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 				cleanValue, valueChanged, err = scanTextDepth(value, componentField, redact, 1, budget)
 				if err != nil {
 					return "", false, err
+				}
+				decoded, err := url.QueryUnescape(value)
+				if signing.RedactWebhookPath(value) != value || err == nil && signing.RedactWebhookPath(decoded) != decoded {
+					if !redact {
+						return "", false, &ExportBlockedError{Kind: "credential_form", Field: field}
+					}
+					cleanValue, valueChanged = "REDACTED", true
 				}
 			}
 			if rebuilding || keyChanged || valueChanged {
@@ -559,7 +628,7 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 				return part
 			}
 			if redact {
-				if err := checkPEMClosers(value, field); err != nil {
+				if _, err := screenPEM(value, field, false); err != nil {
 					scanErr = err
 					return part
 				}
@@ -586,6 +655,14 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 		if scanErr != nil {
 			return "", false, scanErr
 		}
+	}
+	if redact {
+		clean, err := screenPEM(s, field, true)
+		if err != nil {
+			return "", false, err
+		}
+		changed = changed || clean != s
+		s = clean
 	}
 	query := -1
 	if strings.HasSuffix(field, ".url") || strings.HasSuffix(field, ".path") || strings.HasSuffix(field, ".target") || strings.HasSuffix(field, ".form") || strings.HasSuffix(field, ".location") {

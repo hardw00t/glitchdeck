@@ -18,7 +18,7 @@ func TestGD248_T12_IncompleteRunError(t *testing.T) {
 		raw, _ := json.Marshal(map[string]string{"tape_yaml": doc})
 		_, result, problem := s.prepareTapeRun(raw)
 		out, _ := json.Marshal(result)
-		if problem != nil || strings.Contains(string(out), secret) || !strings.Contains(string(out), "invalid tape: [redacted]") {
+		if problem != nil || strings.Contains(string(out), secret) || strings.Contains(string(out), "[redacted]") || !strings.Contains(string(out), `"message":"incomplete tape"`) {
 			t.Fatal("incomplete run error was not fixed")
 		}
 	}
