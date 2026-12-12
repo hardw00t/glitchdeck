@@ -512,6 +512,11 @@ signing:
 - Export checks include decoded content, such as JSON strings in HTTP bodies and WebSocket messages. Retained wire events are checked again on read. Digest overflow blocks the affected recording without blocking a new one.
 - New recordings inherit known signing values without inheriting overflow. Stopped recordings keep their own guard. Exports fail closed if the guard changes during scanning, and event copies held across a filter rotation lose their payload.
 
+## v2.3.2
+
+- HTTP/2 fault reports now wait for pending frame writes to settle. A connection closing immediately after a frame was sent could previously leave the fault marked `not_triggered`.
+- CI adds Windows and cross-language checks for TLS interception and can now run on demand. The setup guide covers certificate trust and proxy bypass settings.
+
 ## v2.3.1
 
 - `rate-limit` accepts `provider: stripe` for a Stripe-shaped HTTP 429 with `Stripe-Rate-Limited-Reason: global-rate` and no `Retry-After` or `Retry-After-Ms`. See [the example tape](examples/tapes/stripe-api-rate-limit.tape.yaml).
@@ -719,3 +724,25 @@ Python OpenAI 3.60.0 and Anthropic 2.14.0 ran through `glitchdeck exec` against 
 | OpenAI tool arguments, truncate | The stream finished with `finish_reason: tool_calls`; `json.loads(arguments)` raised `JSONDecodeError`. |
 
 All six runs met their tape expectations. Assert the finish reason or stop reason when a short answer must not count as success.
+
+## v2.1.3
+
+- Uploads stream outside webhook replay. Exposed listeners restrict outbound traffic while keeping the configured reverse target reachable.
+- Runs fail when no traffic is observed and report rejected TLS connections. Recordings redact credentials and report truncated exports.
+- Tape validation rejects invalid targets and fault expectations, fractional fault bounds and inverted event counts.
+
+## v2.1.2
+
+Added XML test reports for CI and tape validation from standard input.
+
+## v2.1.1
+
+Standardized command help and added tape validation through the server.
+
+## v2.1.0
+
+Added tape validation and support for running child commands in CI. Clarified expected exit codes and run summaries.
+
+## v2.0.0
+
+Added streaming and RPC fault controls, demo tapes, automated tape checks, release binaries and an installer.
