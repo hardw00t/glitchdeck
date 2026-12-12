@@ -452,11 +452,6 @@ func screenPEM(s, field string, redact bool) (string, error) {
 	return s, nil
 }
 
-func scanText(s, field string, redact bool) (string, bool, error) {
-	budget := scanBudget{remaining: 64 << 20}
-	return scanTextDepth(s, field, redact, 0, &budget)
-}
-
 func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) (string, bool, error) {
 	if depth < budget.minDepth {
 		depth = budget.minDepth
@@ -765,15 +760,6 @@ func scanTextDepth(s, field string, redact bool, depth int, budget *scanBudget) 
 		}
 	}
 	return s, changed, nil
-}
-
-func scanBody(body string, encoded bool, encoding, contentType, transfer, field string, redact bool) (string, bool, error) {
-	budget := scanBudget{remaining: 64 << 20, httpBody: true}
-	return scanBodyBudget(body, encoded, encoding, contentType, transfer, field, redact, &budget)
-}
-
-func scanBodyBudget(body string, encoded bool, encoding, contentType, transfer, field string, redact bool, budget *scanBudget) (string, bool, error) {
-	return scanStoredExportBody(body, encoded, encoding, contentType, transfer, field, redact, budget)
 }
 
 func scanStoredExportBody(body string, storedBase64 bool, encoding, contentType, transfer, field string, redact bool, budget *scanBudget) (string, bool, error) {

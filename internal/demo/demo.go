@@ -36,10 +36,6 @@ type service struct {
 	ledgerSigning *signing.Sensitive
 }
 
-func New() http.Handler {
-	return NewWithSigning(nil)
-}
-
 func NewWithSigning(registry func() *signing.Sensitive) http.Handler {
 	s := &service{orders: []entry{}, charges: []entry{}, llm: map[string]int{}, sockets: map[net.Conn]struct{}{}, signing: registry}
 	mux := http.NewServeMux()

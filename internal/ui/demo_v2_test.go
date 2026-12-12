@@ -21,7 +21,7 @@ import (
 )
 
 func TestDemoV2TrafficGoesThroughProxy(t *testing.T) {
-	upstream := httptest.NewUnstartedServer(demo.New())
+	upstream := httptest.NewUnstartedServer(demo.NewWithSigning(nil))
 	upstream.Config.Protocols = demo.Protocols()
 	upstream.Start()
 	defer upstream.Close()
@@ -138,7 +138,7 @@ func TestDemoStreamDoesNotExposeProviderError(t *testing.T) {
 }
 
 func TestDemoConsoleRecordsAbsoluteTargetForReplay(t *testing.T) {
-	upstream := httptest.NewServer(demo.New())
+	upstream := httptest.NewServer(demo.NewWithSigning(nil))
 	defer upstream.Close()
 	target, err := proxy.ParseTarget(upstream.URL)
 	if err != nil {

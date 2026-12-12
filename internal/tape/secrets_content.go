@@ -334,10 +334,6 @@ func scanHeader(name, value, field string, redact bool, budget *scanBudget) (str
 	return clean, changed || c || urlChanged || queryChanged, err
 }
 
-func scanBodyText(body, contentType, field string, redact bool) (string, bool, error) {
-	return scanBody(body, false, "", contentType, "", field, redact)
-}
-
 func checkJSONCredentialNames(body, field string, redact, generatedMarker bool, budget *scanBudget) error {
 	body = strings.TrimLeft(body, "\ufeff \t\r\n")
 	if body == "" || body[0] != '{' && body[0] != '[' {

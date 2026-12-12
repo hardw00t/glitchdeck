@@ -14,6 +14,19 @@ import (
 	"time"
 )
 
+func Run(ctx context.Context, t Tape, targetOverride string) ([]Result, error) {
+	results, _, err := RunWithReport(ctx, t, targetOverride)
+	return results, err
+}
+
+func RunWithReport(ctx context.Context, t Tape, targetOverride string) ([]Result, RunReport, error) {
+	return RunWithOptions(ctx, t, targetOverride, "")
+}
+
+func RunWithOptions(ctx context.Context, t Tape, targetOverride, caDir string) ([]Result, RunReport, error) {
+	return RunWithTLS(ctx, t, targetOverride, caDir, false)
+}
+
 func TestRoundTrip(t *testing.T) {
 	original := Tape{Version: 1, Name: "checkout", Seed: 42, Target: "demo", Script: []Step{{Name: "send", HTTP: &HTTP{Method: "POST", Path: "/checkout", Body: `{}`}}}, Assertions: []Assertion{{Name: "state", HTTPGet: "/api/state", JSONEq: map[string]any{"duplicate_charges": 0}}}}
 	var b bytes.Buffer

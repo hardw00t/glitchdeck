@@ -72,14 +72,6 @@ type streamEvidence struct {
 	Inspected bool
 }
 
-func runStream(ctx context.Context, base string, s Stream, root ...*x509.CertPool) streamEvidence {
-	return runStreamWithTerminals(ctx, base, s, nil, root...)
-}
-
-func runStreamWithTerminals(ctx context.Context, base string, s Stream, extra []string, root ...*x509.CertPool) streamEvidence {
-	return runStreamWithAdmission(ctx, base, s, extra, "", nil, nil, false, nil, root...)
-}
-
 func runStreamWithAdmission(ctx context.Context, base string, s Stream, extra []string, runID string, admission <-chan []string, passthrough []string, intercept bool, sensitive *signing.Sensitive, root ...*x509.CertPool) streamEvidence {
 	result := streamEvidence{End: "eof", Terminal: "none", ValidJSON: true}
 	if s.MaxMS <= 0 {

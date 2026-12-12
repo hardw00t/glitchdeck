@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+func New() http.Handler {
+	return NewWithSigning(nil)
+}
+
 func TestCheckoutChargesOnlyWhenRequested(t *testing.T) {
 	h := New()
 	for _, body := range []string{`{"order_id":"a","amount_cents":100}`, `{"order_id":"a","amount_cents":100,"charge":true}`, `{"order_id":"a","amount_cents":100,"charge":true}`} {

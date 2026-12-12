@@ -124,7 +124,7 @@ expect:
 			t.Fatal("recorded original lost its env-only signing configuration")
 		}
 		before := signed.Load()
-		_, _, err = tape.RunWithReport(t.Context(), recorded, server.URL)
+		_, _, err = tape.RunWithTLS(t.Context(), recorded, server.URL, "", false)
 		if err != nil || signed.Load()-before != 2 {
 			t.Fatal("the recorded original and its replay must both be signed on playback")
 		}

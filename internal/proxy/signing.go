@@ -277,10 +277,6 @@ func safeFormComponents(preview string, changedOnly bool, unsafe func(string) bo
 var previewBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]+(?:[ \t\r\n\f]+[A-Za-z0-9+/_-]+)*`)
 var previewBase64Alphabet = strings.NewReplacer("-", "+", "_", "/", " ", "", "\t", "", "\r", "", "\n", "", "\f", "")
 
-func safeBodyPreview(sensitive *signing.Sensitive, preview string, form bool) bool {
-	return safeMediaBodyPreview(sensitive, preview, form, false, false, false)
-}
-
 func safeMediaBodyPreview(sensitive *signing.Sensitive, preview string, form, plainText, declaredJSON, polling bool) bool {
 	if len(preview) >= bodyPreviewLimit || (plainText || !form && !declaredJSON) && signing.HasPlainFormCredential(preview) {
 		return false
