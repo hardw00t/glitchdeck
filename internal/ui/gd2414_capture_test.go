@@ -10,7 +10,7 @@ import (
 
 func TestGD2414CaptureOmitsFastlyAndJFrogKeys(t *testing.T) {
 	secret := "fixture-" + "vendor-key"
-	headers := http.Header{"FASTLY-key": {secret}, "X-JFROG-Art-API": {secret}, "X-Ordinary": {"keep"}}
+	headers := map[string][]string{"FASTLY-key": {secret}, "X-JFROG-Art-API": {secret}, "X-Ordinary": {"keep"}}
 	var r recorder
 	r.start(0, 0, fault.Config{})
 	r.request(proxy.Record{Seq: 1, Method: "GET", Path: "/", Header: headers})

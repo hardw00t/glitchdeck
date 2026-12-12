@@ -319,7 +319,7 @@ func sameASCIIReplayHost(a, b string) bool {
 			return false
 		}
 	}
-	return strings.ToLower(a) == strings.ToLower(b)
+	return strings.EqualFold(a, b)
 }
 
 func sameReplayOrigin(recipient, target *url.URL) bool {
