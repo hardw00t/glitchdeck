@@ -553,6 +553,8 @@ func TestExecLegacyTerminalEvidence(t *testing.T) {
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		// Without a flush, net/http adds Content-Length and the child can exit before the proxy records the stream end.
+		w.(http.Flusher).Flush()
 		if r.URL.Path == "/stop" {
 			fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
 			return
